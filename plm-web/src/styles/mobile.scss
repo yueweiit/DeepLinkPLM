@@ -41,6 +41,10 @@
     margin: 0;
   }
 
+  .page-container > .page-panel:first-child:not(:has(.toolbar-actions > *)):not(:has(> :not(.page-panel-header))) {
+    display: none;
+  }
+
   .page-panel {
     padding: 12px;
   }

@@ -25,6 +25,7 @@ import {getMasterDataStatus,type MasterDataStatus} from '@/api/modules/masterDat
 import ProjectTimeRangeFilter, { type ProjectTimeRangeValue } from '@/components/ProjectTimeRangeFilter/index.vue'
 import SearchBar from '@/components/SearchBar/index.vue'
 import StatusTag from '@/components/StatusTag/index.vue'
+import type { CommonStatus } from '@/types/common'
 import { useTable } from '@/composables/useTable'
 import type { SearchField } from '@/types/common'
 import type {
@@ -497,7 +498,7 @@ function returnToCurrent() {
         </div>
       </div>
 
-      <FixedTableViewport v-slot="{ tableHeight }" :refresh-key="operationMasterRows">
+      <FixedTableViewport class="process-table-desktop" v-slot="{ tableHeight }" :refresh-key="operationMasterRows">
       <el-table :data="operationMasterRows" :height="tableHeight" border stripe>
         <el-table-column prop="processCode" :label='uiText("工序编码")' min-width="150" />
         <el-table-column prop="processName" :label='uiText("工序名称")' min-width="150" />
@@ -521,6 +522,25 @@ function returnToCurrent() {
         </el-table-column>
       </el-table>
       </FixedTableViewport>
+
+      <div class="process-mobile-list">
+        <article v-for="row in operationMasterRows" :key="row.processId" class="process-mobile-card">
+          <header>
+            <div><strong>{{ row.processName }}</strong><code>{{ row.processCode }}</code></div>
+            <StatusTag :status="row.status" object-type="process" />
+          </header>
+          <dl>
+            <div><dt>{{ uiText("工序分类") }}</dt><dd>{{ row.processCategory || '--' }}</dd></div>
+            <div><dt>{{ uiText("工序类型") }}</dt><dd>{{ row.operationType || '--' }}</dd></div>
+            <div><dt>{{ uiText("工艺编码") }}</dt><dd>{{ row.operationCraftCode || '--' }}</dd></div>
+            <div><dt>{{ uiText("默认工时") }}</dt><dd>{{ row.defaultStandardTimeMins ?? '--' }}</dd></div>
+            <div><dt>{{ uiText("需要工位") }}</dt><dd>{{ row.needWorkstation ? uiText('是') : uiText('否') }}</dd></div>
+            <div><dt>{{ uiText("工位类型") }}</dt><dd>{{ row.workstationType || '--' }}</dd></div>
+            <div class="process-mobile-card__wide"><dt>{{ uiText("默认质量要求") }}</dt><dd>{{ row.defaultQualityRequirement || '--' }}</dd></div>
+          </dl>
+        </article>
+        <el-empty v-if="!operationMasterLoading && !operationMasterRows.length" :description='uiText("暂无工序")' />
+      </div>
     </section>
 
     <section v-else-if="activeManagementTab === 'route-template'" class="page-panel route-table-panel" v-loading="routeTemplateLoading">
@@ -532,7 +552,7 @@ function returnToCurrent() {
         <el-button :icon="Refresh" circle :title='uiText("刷新标准工艺路线")' @click="loadRouteTemplateRows" />
       </div>
 
-      <FixedTableViewport v-slot="{ tableHeight }" :refresh-key="routeTemplateRows">
+      <FixedTableViewport class="process-table-desktop" v-slot="{ tableHeight }" :refresh-key="routeTemplateRows">
       <el-table :data="routeTemplateRows" :height="tableHeight" border stripe>
         <el-table-column prop="routeTemplateCode" :label='uiText("路线编码")' min-width="170" />
         <el-table-column prop="routeTemplateName" :label='uiText("路线名称")' min-width="180" />
@@ -553,11 +573,28 @@ function returnToCurrent() {
         </el-table-column>
         <el-table-column :label='uiText("状态")' width="110">
           <template #default="{ row }">
-            <StatusTag :status="row.status || 'confirmed'" object-type="process" />
+            <StatusTag :status="(row.status as CommonStatus) || 'confirmed'" object-type="process" />
           </template>
         </el-table-column>
       </el-table>
       </FixedTableViewport>
+
+      <div class="process-mobile-list">
+        <article v-for="row in routeTemplateRows" :key="row.routeTemplateCode" class="process-mobile-card">
+          <header>
+            <div><strong>{{ row.routeTemplateName }}</strong><code>{{ row.routeTemplateCode }}</code></div>
+            <StatusTag :status="(row.status as CommonStatus) || 'confirmed'" object-type="process" />
+          </header>
+          <dl>
+            <div><dt>{{ uiText("版本") }}</dt><dd>{{ row.versionNo }}</dd></div>
+            <div><dt>{{ uiText("适用产品") }}</dt><dd>{{ row.productCode || uiText('通用') }}</dd></div>
+            <div><dt>{{ uiText("默认") }}</dt><dd>{{ row.defaultTemplate ? uiText('是') : '--' }}</dd></div>
+            <div><dt>{{ uiText("工序数") }}</dt><dd>{{ row.operations?.length || 0 }}</dd></div>
+            <div class="process-mobile-card__wide"><dt>{{ uiText("工序组合") }}</dt><dd>{{ row.operations?.map((item: ProcessRouteTemplateOperationVO) => item.processName).join(' / ') || '--' }}</dd></div>
+          </dl>
+        </article>
+        <el-empty v-if="!routeTemplateLoading && !routeTemplateRows.length" :description='uiText("暂无标准工艺路线")' />
+      </div>
     </section>
 
     <SearchBar
@@ -581,7 +618,7 @@ function returnToCurrent() {
         <el-tag effect="light">{{ uiText("共 ") }}{{ table.filteredRows.value.length }}{{ uiText(" 条") }}</el-tag>
       </div>
 
-      <FixedTableViewport v-slot="{ tableHeight }" :refresh-key="table.filteredRows.value">
+      <FixedTableViewport class="process-table-desktop" v-slot="{ tableHeight }" :refresh-key="table.filteredRows.value">
       <el-table :data="table.filteredRows.value" :height="tableHeight" border stripe class="route-table">
         <el-table-column prop="routeCode" :label='uiText("路线编号")' min-width="170" />
         <el-table-column :label='uiText("所属项目")' min-width="230"><template #default="{ row }"><strong>{{ row.productName }}</strong></template></el-table-column>
@@ -614,6 +651,30 @@ function returnToCurrent() {
         </el-table-column>
       </el-table>
       </FixedTableViewport>
+
+      <div class="process-mobile-list">
+        <article v-for="row in table.filteredRows.value" :key="row.routeId" class="process-mobile-card">
+          <header>
+            <div><strong>{{ row.productName }}</strong><code>{{ row.routeCode }}</code></div>
+            <StatusTag :status="row.status" object-type="process" />
+          </header>
+          <p class="process-mobile-card__title">{{ row.routeName }}</p>
+          <dl>
+            <div><dt>{{ uiText("产品编码") }}</dt><dd>{{ row.productCode }}{{ row.model ? ` · ${row.model}` : '' }}</dd></div>
+            <div><dt>{{ uiText("版本") }}</dt><dd>{{ row.versionNo }}</dd></div>
+            <div><dt>{{ uiText("工序数") }}</dt><dd>{{ row.operationCount }}</dd></div>
+            <div><dt>{{ uiText("负责人") }}</dt><dd>{{ row.owner || '--' }}</dd></div>
+            <div><dt>{{ uiText("进程") }}</dt><dd>{{ row.currentGate || '--' }}</dd></div>
+            <div><dt>{{ uiText("成本") }}</dt><dd>{{ formatAmount(row.totalCost) }}</dd></div>
+            <div class="process-mobile-card__wide"><dt>{{ uiText("适用颜色") }}</dt><dd><span v-if="row.colors?.length" class="tag-wrap"><el-tag v-for="color in row.colors.slice(0, 3)" :key="`${row.routeId}-${color.colorCode || color.colorName}`" size="small" effect="light">{{ color.colorName }}</el-tag><el-tag v-if="row.colors.length > 3" size="small" effect="plain">+{{ row.colors.length - 3 }}</el-tag></span><span v-else class="subtle-text">{{ uiText("尚未关联颜色") }}</span></dd></div>
+          </dl>
+          <footer class="process-mobile-card__actions">
+            <el-button data-test="process-route-skus" link type="primary" @click="openRouteSkus(row)">{{ row.skuCount || 0 }}{{ uiText(" 个 SKU") }}</el-button>
+            <el-button data-test="process-route-detail" link type="primary" @click="openRouteRelation(row)">{{ uiText("详情") }}</el-button>
+          </footer>
+        </article>
+        <el-empty v-if="!loading && !table.filteredRows.value.length" :description='uiText("暂无项目工艺路线")' />
+      </div>
     </section>
 
     <article v-else-if="activeManagementTab === 'project-route' && activeDetail" class="page-panel detail-panel">
@@ -1228,6 +1289,80 @@ function returnToCurrent() {
   white-space: nowrap;
 }
 
+.process-mobile-list {
+  display: none;
+}
+
+.process-mobile-card {
+  min-width: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--plm-color-border-light);
+  overflow-wrap: anywhere;
+}
+
+.process-mobile-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.process-mobile-card > header > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.process-mobile-card code,
+.process-mobile-card__title {
+  color: var(--plm-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.process-mobile-card__title {
+  margin: 6px 0 0;
+  font-weight: 600;
+}
+
+.process-mobile-card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 10px 0;
+}
+
+.process-mobile-card dl > div {
+  min-width: 0;
+}
+
+.process-mobile-card dt {
+  color: var(--plm-color-text-secondary);
+  font-size: 11px;
+}
+
+.process-mobile-card dd {
+  min-width: 0;
+  margin: 2px 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.process-mobile-card__wide {
+  grid-column: 1 / -1;
+}
+
+.process-mobile-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.process-mobile-card__actions .el-button {
+  min-width: 44px;
+  min-height: 36px;
+  margin: 0;
+}
+
 @media (max-width: 1280px) {
   .overview-panel,
   .overview-detail-grid,
@@ -1242,6 +1377,15 @@ function returnToCurrent() {
 }
 
 @media (max-width: 720px) {
+  .process-table-desktop {
+    display: none;
+  }
+
+  .process-mobile-list {
+    display: grid;
+    gap: 0;
+  }
+
   .operation-master-form {
     grid-template-columns: 1fr;
   }
