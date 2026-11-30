@@ -34,6 +34,28 @@ npm run build
 
 真实钉钉写入、中央编码和外部派发使用各自的显式开关；开发与测试应使用本地数据库和模拟外部边界。
 
+## 本机内网访问
+
+以下步骤用于本机 Docker 联调。生产环境使用服务器自己的 Compose 和 `.env`。[生产部署说明](docs/production-deploy.md)
+
+首次启用内网访问时，启动 Docker Desktop，在项目根目录打开 PowerShell 并运行以下命令。
+
+```powershell
+.\docs\local-testing\start-plm-lan.ps1
+```
+
+脚本会将 `docs/local-testing/docker-compose.lan.yml` 叠加到原有 Compose 配置上。它自动识别内网 IPv4，把 IP 临时传给 Compose，并在终端显示 PLM 网页和 CRM 接口地址。
+
+服务在运行时，直接访问脚本输出的地址。换网导致 IP 变化，或需要重新启动本机内网入口时，再运行一次脚本。
+
+需要指定网卡地址时，可传入 `-LanIp 192.168.1.10`。`PLM_LAN_PORT` 默认取 `WEB_PORT`，`WEB_PORT` 默认是 `8111`。直接使用 Compose 时，在 `.env.local` 设置 `PLM_LAN_IP`，用 `--env-file .env.local` 加载该文件，并在原有的 `-f` 参数之后、`up` 之前加上 `-f docs/local-testing/docker-compose.lan.yml`。
+
+PLM 页面与 API 共用同一个内网入口。CRM 的基础地址在该入口后加 `/api/integrations/v3/crm`。
+
+本机的 CRM 参数统一放在私有 `.env.local` 中。使用这份本机覆盖文件启动 `server` 时，Compose 将 `PLM_INTEGRATIONS_CRM_OPENAPI_*` 传给 PLM 后端，用于设置开关、服务账号 ID、Token 摘要和签名密钥。CRM 后端使用其中的 `PLM_BASE_URL` 和 `PLM_API_TOKEN`，调用时带 `Authorization: Bearer <Token>`。
+
+已有后端运行时，启动脚本会更新网页容器的内网绑定。修改 CRM 服务端参数后，使用相同的 Compose 文件重新创建本机 `server`。
+
 ## 发布来源
 
 本仓库从已冻结和验收的源码建立，未复制旧Git历史。发布源码清单与验证结果见 `docs/release-source.md`。生产凭证、数据库备份、业务Excel/PDF、运行图片与附件、日志和缓存均不在仓库中。
