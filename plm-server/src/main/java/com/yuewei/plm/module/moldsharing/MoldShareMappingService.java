@@ -71,7 +71,27 @@ public class MoldShareMappingService {
         if(!text(query.get("status")).isEmpty()&&!"all".equals(query.get("status"))){where+=" and m.status=?";args.add(text(query.get("status")));}
         String keyword=text(query.get("keyword"));if(!keyword.isEmpty()){where+=" and concat_ws(' ',p.product_name,target.model_name,target_code.code_value,reference.model_name,reference_code.code_value,m.mapping_code,e.primary_code) ilike ?";args.add("%"+keyword+"%");}
         String select="select m.mapping_code as \"mappingCode\",e.primary_code as \"primaryCode\",m.mapping_code_id as id,m.status,m.material_code as \"materialCode\",m.hole_type as \"holeType\",m.structure_description as \"structureDescription\",m.product_line_id as \"productLineId\",p.product_name as \"productLineName\",m.phone_model_id as \"targetPhoneModelId\",target.model_name as \"targetPhoneName\",target_code.code_value as \"targetPhoneCode\",r.phone_model_id as \"referencePhoneModelId\",reference.model_name as \"referencePhoneName\",reference_code.code_value as \"referencePhoneCode\",e.item_id as \"itemId\",e.mold_set_id as \"moldSetId\",m.source_manufacturing_relation_id as \"sourceRelationId\",m.evidence,m.created_at as \"createdAt\" from plm_mold_entity_code_mapping m join plm_mold_entity_identity e on e.entity_id=m.entity_id join plm_product p on p.product_id=m.product_line_id join plm_phone_model_member target on target.id=m.phone_model_id left join plm_code_item target_code on target_code.code_item_id=target.code_item_id left join plm_manufacturing_relation r on r.relation_id=m.source_manufacturing_relation_id left join plm_phone_model_member reference on reference.id=r.phone_model_id left join plm_code_item reference_code on reference_code.code_item_id=reference.code_item_id";
-        long page=positive(query.getOrDefault("page","1")),size=positive(query.getOrDefault("size","20"));require(size<=100,"每页最多100条");long total=jdbc.queryForObject("select count(*) from ("+select+where+") counted",Long.class,args.toArray());args.add(size);args.add((page-1)*size);return Map.of("content",jdbc.queryForList(select+where+" order by m.mapping_code_id desc limit ? offset ?",args.toArray()),"totalElements",total,"page",page,"size",size,"canWrite",access.canMaintainEngineeringData());
+        long page=positive(query.getOrDefault("page","1")),size=positive(query.getOrDefault("size","20"));require(size<=100,"每页最多100条");long total=jdbc.queryForObject("select count(*) from ("+select+where+") counted",Long.class,args.toArray());args.add(size);args.add((page-1)*size);
+        List<Map<String,Object>> content=new ArrayList<>();
+        for(var row:jdbc.queryForList(select+where+" order by m.mapping_code_id desc limit ? offset ?",args.toArray()))content.add(new LinkedHashMap<>(row));
+        attachPrimaryPhoneModels(content);
+        return Map.of("content",content,"totalElements",total,"page",page,"size",size,"canWrite",access.canMaintainEngineeringData());
+    }
+    private void attachPrimaryPhoneModels(List<Map<String,Object>> mappings){
+        var phoneCodes=new TreeSet<String>();
+        for(var mapping:mappings){try{phoneCodes.add(ProductBusinessCodeGenerator.moldPhoneCode(text(mapping.get("primaryCode"))));}catch(RuntimeException ignored){}}
+        if(phoneCodes.isEmpty())return;
+        String marks=String.join(",",Collections.nCopies(phoneCodes.size(),"?"));
+        var models=jdbc.queryForList("""
+            select pm.id as "phoneModelId",pm.model_name as "phoneModelName",ci.code_value as "phoneModelCode"
+            from plm_phone_model_member pm join plm_code_item ci on ci.code_item_id=pm.code_item_id
+            where pm.status='enabled' and ci.code_type='phone_model' and ci.status='enabled' and ci.deleted_flag=0 and ci.code_value in (%s)
+            """.formatted(marks),phoneCodes.toArray());
+        var byCode=new HashMap<String,List<Map<String,Object>>>();
+        for(var model:models)byCode.computeIfAbsent(text(model.get("phoneModelCode")),key->new ArrayList<>()).add(model);
+        for(var mapping:mappings){
+            try{String code=ProductBusinessCodeGenerator.moldPhoneCode(text(mapping.get("primaryCode")));var matches=byCode.getOrDefault(code,List.of());if(matches.size()==1){var model=matches.get(0);mapping.put("primaryPhoneModelId",number(model.get("phoneModelId")));mapping.put("primaryPhoneName",text(model.get("phoneModelName")));mapping.put("primaryPhoneCode",code);}}catch(RuntimeException ignored){}
+        }
     }
     @Transactional public Map<String,Object> save(Long id,WriteInput input,HttpServletRequest request){
         var actor=access.requireEngineeringMaintenance();require(input!=null,"请填写共模映射");

@@ -33,6 +33,8 @@ class MoldEntityMappingTest {
         when(phones.requireEnabledModels(anyList())).thenReturn(Map.of(121L,Map.of("phoneModelCode","0121"),122L,Map.of("phoneModelCode","0122")));
         when(jdbc.queryForList(anyString(),any(Object[].class))).thenAnswer(call->{String sql=call.getArgument(0);
             if(sql.startsWith("select master_data_status"))return List.of(Map.of("master_data_status","active","deleted_flag",0));
+            if(sql.startsWith("select m.mapping_code as \"mappingCode\""))return List.of(Map.ofEntries(Map.entry("mappingCode","MBA10J1122"),Map.entry("primaryCode","MBA10J1121"),Map.entry("id",3L),Map.entry("status","active"),Map.entry("materialCode","10"),Map.entry("holeType","precision"),Map.entry("structureDescription",""),Map.entry("productLineId",50L),Map.entry("productLineName","亮甲2.0"),Map.entry("targetPhoneModelId",122L),Map.entry("targetPhoneName","新增机型"),Map.entry("targetPhoneCode","1122"),Map.entry("referencePhoneModelId",122L),Map.entry("referencePhoneName","新增机型"),Map.entry("referencePhoneCode","1122"),Map.entry("itemId",40L),Map.entry("moldSetId",44L),Map.entry("sourceRelationId",9L),Map.entry("evidence","已确认"),Map.entry("createdAt","now")));
+            if(sql.startsWith("select pm.id as \"phoneModelId\",pm.model_name as \"phoneModelName\""))return List.of(Map.of("phoneModelId",121L,"phoneModelName","已开模样机","phoneModelCode","1121"));
             if(sql.startsWith("select primary_code")){long entity=call.getArgument(1);return List.of(Map.of("primary_code",entity==10?"MBA100121":"MBA200121","primary_product_mold_code_id",entity==10?1L:2L));}
             return List.of();
         });
@@ -46,6 +48,10 @@ class MoldEntityMappingTest {
         var result=service.previewEntityMapping(input("precision"));String text=result.toString();
         for(String code:List.of("MBA100121","MBA200121","MBA10J0121","MBA20J0121","MBA10J0122","MBA20J0122"))assertTrue(text.contains(code),code);
         verify(jdbc,never()).update(anyString(),any(Object[].class));verify(jdbc,never()).execute(anyString());assertTrue(writes.isEmpty());verifyNoInteractions(audit);
+    }
+    @Test void entityMappingListResolvesOpenedReferenceFromPrimaryMoldCode(){
+        var content=(List<Map<String,Object>>)service.entityMappings(Map.of()).get("content");
+        assertEquals(121L,content.get(0).get("primaryPhoneModelId"));assertEquals("已开模样机",content.get(0).get("primaryPhoneName"));assertEquals("1121",content.get(0).get("primaryPhoneCode"));
     }
     @Test void confirmsLegacySourceAndTargetAgainstSamePhysicalMold(){
         service.confirmEntityMapping(input("precision"),null);assertEquals(4,writes.size());

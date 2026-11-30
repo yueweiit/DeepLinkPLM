@@ -24,7 +24,7 @@ async function start(permissions = ['*'], path = '/molds', roleCode = '') {
   useUserStore().profile = {userId:1,userName:'测试',roleName:'测试',department:'测试',roleCode}
   const router: Router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/model-samples','/research-samples','/partner-samples','/partner-selections','/partner-products','/partner-listings','/partner-sales','/partner-fulfilments','/partner-operations/:kind/:id','/samples','/customers','/product-research-costs','/product-research-promotions','/product-research-presales','/product-research','/mold-applications','/molds','/files','/projects','/market-data','/production-totals','/mold-delivery-tasks','/dashboard','/my-tasks','/pilot/tasks','/mold-schedules','/development-budgets','/development-expenses','/production-orders','/orders','/market-watch','/bom','/processes','/inventories','/suppliers','/phone-model-codes','/code-center','/reports','/system/users','/system/operation-log','/approval-tasks','/system/assignments','/system/fields','/system/integrations','/system/trials','/system/import'].map(path => ({
+    routes: ['/model-samples','/research-samples','/partner-samples','/partner-selections','/partner-products','/partner-listings','/partner-sales','/partner-fulfilments','/partner-operations/:kind/:id','/samples','/customers','/product-research-costs','/product-research-promotions','/product-research-presales','/product-research','/mold-applications','/molds','/mold-share-mappings','/files','/projects','/market-data','/production-totals','/mold-delivery-tasks','/dashboard','/my-tasks','/pilot/tasks','/mold-schedules','/development-budgets','/development-expenses','/production-orders','/orders','/market-watch','/bom','/processes','/inventories','/suppliers','/phone-model-codes','/code-center','/reports','/system/users','/system/operation-log','/approval-tasks','/system/assignments','/system/fields','/system/integrations','/system/trials','/system/import'].map(path => ({
       path, component: { template: '<div />' }
     }))
   })
@@ -92,9 +92,20 @@ describe('mold ledger navigation', () => {
     expect(active.get('.sidebar__item.is-active').text()).toBe('模具管理')
     expect(wrapper.findAll('.sidebar__item').filter(item => item.text() === '模具管理')).toHaveLength(1)
     expect(wrapper.findAll('.sidebar__item').filter(item => item.text() === '手机编码')).toHaveLength(1)
+    expect(wrapper.findAll('.sidebar__item').filter(item => item.text() === '共模映射')).toHaveLength(1)
     await wrapper.findAll('.sidebar__group-trigger').find(button=>button.text()==='系统管理')!.trigger('click')
     await wrapper.findAll('.sidebar__item').find(button=>button.text()==='系统日志')!.trigger('click');await flushPromises()
     expect(router.currentRoute.value.path).toBe('/system/operation-log');expect(wrapper.get('.sidebar__item.is-active').text()).toBe('系统日志')
+  })
+
+  it('opens the shared-mold mapping page from basic data', async () => {
+    const { wrapper, router } = await start(['collaboration:view'], '/molds')
+    const mappingItem = wrapper.findAll('.sidebar__item').find(item => item.text() === '共模映射')!
+    await mappingItem.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/mold-share-mappings')
+    expect(wrapper.get('.sidebar__group.is-active-group .sidebar__group-label').text()).toBe('基础资料')
+    expect(wrapper.get('.sidebar__item.is-active').text()).toBe('共模映射')
   })
 
   it('keeps one schedule entry without independent delivery, testing or demand menus', async () => {

@@ -73,6 +73,10 @@ const routes: RouteRecordRaw[] = [
         path: 'molds', name: 'Molds', component: () => import('@/views/mold/MoldManagementView.vue'),
         meta: { title: '模具管理', permission: 'collaboration:view', breadcrumb: ['基础资料', '模具管理'] } satisfies RouteMetaConfig
       },
+      {
+        path: 'mold-share-mappings', name: 'MoldShareMappings', component: () => import('@/views/mold-sharing/MoldShareMappingView.vue'),
+        meta: { title: '共模映射', permission: 'collaboration:view', breadcrumb: ['基础资料', '共模映射'] } satisfies RouteMetaConfig
+      },
       {path:'market-data',name:'MarketData',redirect:to=>({path:'/market-watch',query:{...to.query,panel:'market-data'}})},
       { path:'production-totals',name:'ProductionTotals',component:()=>import('@/views/collaboration/ProductionTotalsView.vue'),meta:{title:'累计产量',permission:'collaboration:view',breadcrumb:['型号研发','累计产量']} satisfies RouteMetaConfig },
       { path:'mold-delivery-tasks',name:'MoldDeliveryTasks',redirect:to=>({...moldScheduleTaskRoute(to.query),hash:to.hash}) },

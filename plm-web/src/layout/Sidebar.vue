@@ -51,6 +51,7 @@ const menuGroups: MenuGroup[] = [
   { title: '基础资料', items: [
     { path: '/projects?tab=archived&archiveView=product', title: '产品平台与型号', icon: 'Grid', permission: 'product:view' },
     { path: '/molds', title: '模具管理', icon: 'Box', permission: 'collaboration:view' },
+    { path: '/mold-share-mappings', title: '共模映射', icon: 'Connection', permission: 'collaboration:view' },
     { path: '/phone-model-codes', title: '手机编码', icon: 'Cellphone', permission: 'collaboration:view' },
     { path: '/inventories', title: '物料库存', icon: 'Box', permission: 'inventory:view' },
     { path: '/suppliers', title: '供应商管理', icon: 'Van', permission: 'supplier:view' },
