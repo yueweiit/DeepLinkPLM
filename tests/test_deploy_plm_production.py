@@ -58,6 +58,20 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(targets, ["master-data-sync", "phone-watch", "phone-watch-worker", "server", "web"])
         self.assertEqual(len(paths), 3)
 
+    def test_service_map_accepts_non_ascii_document_moves_and_removals(self):
+        repo, old = self.make_repo({"docs/接口说明.md": "Current API\n", "docs/旧版接口.md": "Retired draft\n"})
+        self.git(repo, "config", "core.quotepath", "true")
+        self.git(repo, "config", "diff.renames", "true")
+        (repo / "docs/crm").mkdir()
+        self.git(repo, "mv", "docs/接口说明.md", "docs/crm/接口说明.md")
+        self.git(repo, "rm", "docs/旧版接口.md")
+        self.git(repo, "commit", "-m", "organize documentation")
+
+        targets, paths = DEPLOY.classify_changes(repo, old, "HEAD")
+
+        self.assertEqual(targets, [])
+        self.assertEqual(set(paths), {"docs/crm/接口说明.md", "docs/旧版接口.md"})
+
     def test_service_map_refuses_compose_and_bind_mounted_script_changes(self):
         for changed_path in ("docker-compose.baota.yml", "scripts/export_master_data_snapshot.py"):
             with self.subTest(path=changed_path):

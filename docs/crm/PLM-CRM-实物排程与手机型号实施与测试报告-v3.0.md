@@ -2,7 +2,7 @@
 
 日期：2026-11-09。源码：D:/work/PLM_new/DeepLinkPLM-main。
 
-接口对接请使用 [最终接口文档](./PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md)。旧方案/设计稿保留为决策记录，类名、状态码和部署细节以本报告及最终文档为准。
+接口对接请使用[最终接口文档](./PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md)。[代码改造方案](./PLM-CRM-实物排程与手机型号代码改造方案-v3.0.md)记录最初的设计依据，类名、状态码和验证结果以本报告及最终文档为准。
 
 ## 2026-11-10 本地运行服务启用补充
 
@@ -91,7 +91,7 @@
 | 同目录 CrmOpenApiSecurityTest.java | 两套真实 Spring Security 链共存、旧安全关闭、scope、旧路由拒绝服务 Token |
 | 同目录 CrmOpenApiPostgresTest.java | opt-in 独立 PostgreSQL 实际保存/审计/回滚/触发器/并发/生命周期/分页 |
 | scripts/test_crm_openapi.ps1 | 创建独立临时数据库、恢复纯结构、应用新迁移、运行专项测试并清理自身容器 |
-| docs/PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md | 供 CRM 按实际实现对接 |
+| docs/crm/PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md | 供 CRM 按实际实现对接 |
 | 本文件 | 改动清单、部署说明、测试证据和剩余验收 |
 
 ## 3. 调用链及受影响模块
@@ -328,8 +328,8 @@ mvn -f plm-server/pom.xml '-Dtest=CrmOpenApiUnitTest,CrmOpenApiSecurityTest,Mold
 | plm-server/src/test/java/com/yuewei/plm/module/integration/crm/openapi/CrmOpenApiUnitTest.java | 分组、字段、空值、原编码及前导零测试 |
 | plm-server/src/test/java/com/yuewei/plm/module/integration/crm/openapi/CrmOpenApiPostgresTest.java | 显式/历史 SKU、关联范围、列表/详情/PATCH、属性修改、分类移动、删除及迁移刷新测试 |
 | scripts/test_crm_openapi.ps1 | 隔离测试库追加执行新迁移 |
-| docs/PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md | v3.1 最终契约、字段表、示例、兼容说明及本地运行状态 |
-| docs/PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md | 本节实施、部署和验证证据 |
+| docs/crm/PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md | v3.1 最终契约、字段表、示例、兼容说明及本地运行状态 |
+| docs/crm/PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md | 本节实施、部署和验证证据 |
 
 ### 8.3 已执行验证
 

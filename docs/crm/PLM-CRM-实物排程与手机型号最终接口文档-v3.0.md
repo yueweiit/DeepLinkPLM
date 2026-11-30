@@ -2,15 +2,15 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 / 日期 | v3.1 / 2026-11-11；文档文件名保留 v3.0 以兼容已有链接，HTTP 路径仍为 v3 |
+| 版本 / 日期 | v3.1 / 2026-11-11，文件名沿用 v3.0，HTTP 路径为 v3 |
 | 最近文档修订 | products 与 skus 分离；productSchemaVersion=2；原日期写入协议及权限不变 |
 | 提供方 / 调用方 | PLM / CRM |
 | 基础路径 | /api/integrations/v3/crm |
-| 实现源码 | D:/work/PLM_new/DeepLinkPLM-main |
-| 当前交付状态 | v3.1 已实现并部署本地服务；50 项专项测试、19 项运行接口检查通过；源码默认开关仍关闭，未操作生产环境 |
+| 实现源码 | [CRM OpenAPI 模块](../../plm-server/src/main/java/com/yuewei/plm/module/integration/crm/openapi/) |
+| 历史验收 | 2026-11-11 的本地发布通过 50 项专项测试、19 项运行接口检查 |
 | 文档效力 | 本文以实际代码为准，替代此前 v1/v2 及 v3 设计稿中的拟定接口细节 |
 
-部署、修改文件和测试证据见 [实施与测试报告](./PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md)。除第 2.1 节明确标注的本地网络信息外，本文业务数据、记录 ID 及版本示例均为虚构；凭证占位符不能作为实际 API Key 使用。
+部署、修改文件和测试证据见 [实施与测试报告](./PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md)。本文的业务数据、记录 ID 和版本均为示例，实测地址与凭证由各联调环境提供。
 
 ## 1. 业务边界
 
@@ -34,59 +34,27 @@ CRM 只能回写、修改或清空三个日期：
 
 ### 2.1 本地局域网测试地址与 API Key
 
-PLM 与 CRM 的本地测试版本位于同一局域网，由 CRM 后端通过 CRM 专用网关调用 PLM 后端。以下为 2026-11-11 实际加载并验证的本地配置：已从 PLM 电脑通过局域网 IP 调用验证，CRM 所在电脑的连通性仍需单独确认。
-
-| 配置项 | 本地联调约定 / 当前状态 |
-| --- | --- |
-| PLM 电脑局域网 IP | `192.168.5.71`（2026-11-11 核验；网络切换或 DHCP 分配变化后须重新确认） |
-| PLM 现有前端测试地址 | 本机 `http://127.0.0.1:8111`；局域网 `http://192.168.5.71:8111`（仅可信局域网开发测试） |
-| CRM 专用网关地址 | `http://192.168.5.71:8080`（仅代理下列 CRM v3 路径；首页及原业务接口返回 404） |
-| CRM 接口基础地址 / Base URL | `http://192.168.5.71:8080/api/integrations/v3/crm` |
-| CRM 测试 API Key | 本地已签发，查询与三个约定日期字段写入的配置均已准备。Token 原文见下方交付说明；接口无内置默认 Key |
-| API Key 使用方式 | `Authorization: Bearer <实际签发的CRM测试Token原文>`；不是 URL 参数或 `X-API-Key` 请求头 |
-| 本地服务账号 | `crm-local-service`，userId=`14`；非管理员、无网页登录密码，domestic / all_objects=true，schedule:read + schedule:write，logistics/mexico 职责 |
-| 当前可用性 | 本地后端 local-crm-product-sku-20261111-r2；19 项检查通过，含产品/SKU 拆分、查询、鉴权和日期写入前置条件；不替代 CRM 实际页面验收 |
-
-本机测试凭证交付位置（仅为本机路径，不是 HTTP 下载地址）：
-
-- CRM 后端开发人员取 `D:/work/PLM_new/20261017-c856_bHNzr/local-runtime/.env.crm-openapi.crm.local` 中的 `PLM_API_TOKEN` 原文；该文件也包含约定的 `PLM_BASE_URL`。只通过安全渠道交付，不提交到仓库或前端。
-- PLM 专用配置在同目录 `.env.crm-openapi.plm.local`，仅含 Token 摘要与独立签名密钥等服务端配置，不向 CRM 交付。
-- 同目录 `compose.crm-openapi.yaml` 已加载 PLM 私有配置，并新增绑定 `192.168.5.71:8080` 的 CRM 专用网关。后续使用 `start-crm.cmd` 或相同 Compose 文件组合启动，避免旧启动方式丢失 CRM 配置。详情见 `README.crm-openapi.md`。
-- 本地已备份运行 JAR 与数据库；沿用已创建的服务账号及同步初始化。本次只增量替换 CRM 两个类和新增一份迁移，保留其他功能；已部署本地后端并恢复既有 CRM/前端局域网配置。测试没有改动排程日期，未修改生产环境。
-
-本地完整接口地址：
-
-| 用途 | 方法与 URL |
-| --- | --- |
-| 实物排程列表 | `GET http://192.168.5.71:8080/api/integrations/v3/crm/mold-schedules` |
-| 实物排程详情 | `GET http://192.168.5.71:8080/api/integrations/v3/crm/mold-schedules/{moldSetId}` |
-| CRM 三个日期回传 | `PATCH http://192.168.5.71:8080/api/integrations/v3/crm/mold-schedules/{moldSetId}/crm-dates` |
-| 手机型号与编码列表 | `GET http://192.168.5.71:8080/api/integrations/v3/crm/phone-models` |
-| 手机型号详情 | `GET http://192.168.5.71:8080/api/integrations/v3/crm/phone-models/{phoneModelId}` |
-| 增量变更查询 | `GET http://192.168.5.71:8080/api/integrations/v3/crm/changes` |
-
-CRM 后端环境配置示意（变量名为 CRM 侧建议名称，不是 PLM 已实现的环境变量）：
+按[本机内网访问说明](../../README.md#本机内网访问)启动本机 Docker。启动脚本会显示实际内网地址，默认端口为 `8111`。在 CRM 后端配置时，将该地址与端口加上 `/api/integrations/v3/crm` 作为基础地址。
 
 ```dotenv
-PLM_BASE_URL=http://192.168.5.71:8080/api/integrations/v3/crm
-PLM_API_TOKEN=<从本地CRM交付文件取得的测试Token原文>
+PLM_BASE_URL=http://<PLM主机实际内网IP>:8111/api/integrations/v3/crm
+PLM_API_TOKEN=<本环境的独立CRM测试凭证原文>
 ```
 
-测试 API Key 启用约定：
+PLM 本机配置写入私有 `.env.local`，由[本机 Compose 覆盖文件](../local-testing/docker-compose.lan.yml)传给后端。查询需要启用开关、专用账号和相应的读 scope。
 
-1. 为本地测试单独生成至少 32 随机字节的 Token。原文通过安全渠道交付 CRM 并保存在 CRM 后端环境配置中，不提交到仓库、本文档或前端代码；本文只记录发放/启用状态。
-2. PLM 配置该 Token 原文的 SHA-256 十六进制摘要到 `PLM_CRM_OPENAPI_TOKEN_DIGESTS`。**CRM 发送原文，不发送摘要**。`PLM_CRM_OPENAPI_SIGNING_SECRET` 是 PLM 独立签名密钥，不是 API Key，不交付 CRM。
-3. 按实施与测试报告配置 CRM 专用最小权限账号、签名密钥与读权限，并启用 `PLM_CRM_OPENAPI_ENABLED=true`；日期回传另需 `PLM_CRM_OPENAPI_WRITE_ENABLED=true`、写 scope 及相应账号权限/职责。仅填写 Token 不能完成启用。
-4. 在受控本地测试数据库应用新增迁移并完成一次同步初始化。初始化有锁表行为，应按实施报告在维护窗口执行，不对生产库直接操作，也不在每次启动时重复执行。
-5. 网关必须监听局域网可达的地址；本地采用 `192.168.5.71:8080` 的 CRM 专用网关，后端仍仅在 Docker 内部网络监听。Windows 防火墙按需仅放行可信来源。从 CRM 电脑携带有效 Token 查询手机型号，确认返回 HTTP 200 后完成跨电脑联通验收。
+| 本机 PLM 变量 | 值 |
+| --- | --- |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_ENABLED` | 启用接口时设为 `true` |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_SERVICEUSERID` | 专用服务账号 ID |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_TOKENDIGESTS` | CRM 凭证原文的 SHA-256 十六进制摘要 |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_SIGNINGSECRET` | PLM 独立签名密钥，由 PLM 持有 |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_SCOPES` | 按下文接口清单授予所需的 scope |
+| `PLM_INTEGRATIONS_CRM_OPENAPI_WRITEENABLED` | 需要回写日期时设为 `true`，同时核对写 scope 和账号职责 |
 
-网络与使用注意：
+CRM 后端用 `Authorization: Bearer <凭证原文>` 调用接口。各环境使用独立凭证，本机 HTTP 联调仅在可信局域网进行。正式接入使用对应生产环境的 HTTPS 域名和相同的 API 路径，PLM 参数由服务器的私有环境配置和 Compose 提供。
 
-- CRM 运行在另一台电脑时，不得把 PLM 地址填成 `localhost` 或 `127.0.0.1`，它们指向 CRM 所在电脑。
-- 当前无需启动 `5173` 开发服务；PLM 前端使用 `127.0.0.1:8111` 或局域网 `192.168.5.71:8111`。局域网 `8080` 仅为 CRM 专用入口，不开放原前端、登录或管理接口。
-- 本地 HTTP 仅限受控、可信局域网临时测试，Token 会随 HTTP 明文传输；不要使用生产凭证，不要暴露公网。正式环境必须使用 HTTPS，测试结束后撤销测试 Token。
-- 建议由 CRM 后端发起请求，不将服务 Token 放在 CRM 前端。浏览器跨端口直连接口仍属于跨域，本版未配置该能力。
-- 如果实际后端端口或 PLM 电脑 IP 改变，须同步更新本节及 CRM 的 `PLM_BASE_URL`。
+首次接入需要完成相关数据库迁移和同步初始化，详见[实施与测试报告](./PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md)。2026-11-11 的本机网络、运行包及验证结果也记录在该报告中。
 
 ### 2.2 接口清单与通用认证
 
@@ -599,9 +567,9 @@ cursor 必填，来自 S0 或上一页 nextCursor；pageSize 默认 100，范围
 
 ## 9. 联调前置条件与明确限制
 
-- 需部署本次源码/新迁移，创建专用账号并安全配置凭证、scope，受控初始化捕获，才能对外调用；当前运行服务尚未执行这些步骤。
+- 联调环境需装载对应源码及迁移，建立专用账号，配置凭证和 scope，并完成同步初始化。生产发布按[部署说明](../production-deploy.md)执行。
 - 初始化会锁定相关业务表，须维护窗口执行；禁止直接在生产繁忙时调用初始化函数或重置世代。
 - ready 表示已初始化，不是发布延迟的健康承诺。须监控 pending 数量/最老延迟、日切进度、错误及数据库锁等待。
-- 生产域名、HTTPS、网络白名单、CRM 接入程序及双方联调尚未提供/实施。本版不包含 CRM 侧代码。
+- 正式接入时，核对生产环境的 HTTPS 域名、允许访问的来源和 CRM 后端连接配置。
 - 已验证小规模功能与关键并发场景，未完成生产容量、所有源入口并发矩阵、故障注入和大范围扇出压测，不承诺固定吞吐或秒级送达。
 - 部署详情、可运行测试命令及未完成验收项见实施报告，不把源码完成等同于生产上线。

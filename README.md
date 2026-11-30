@@ -4,6 +4,8 @@
 
 包含新品研发、开模申请、模具排程、BOM与工艺、供应商产品目录、样品选择与收样借还，以及销售订单与模具成本统计。手机型号与产品主数据统一复用，编码规则见 `coding-rules.md`。
 
+部署、本机联调、CRM 接口和业务验收记录见[项目文档目录](docs/README.md)。
+
 ## 源码布局
 
 - `plm-web/`：Vue前端、页面和组件测试。
@@ -14,7 +16,7 @@
 
 ## 构建
 
-后端使用 Java 17 和 Maven。公司生产构建前，先按 `docs/private-migration-resources.md` 从私有发布JAR还原三份含私有业务资料或初始化账号的历史迁移；公开仓库不包含这些数据。
+后端使用 Java 17 和 Maven。公司生产构建前，按[私有迁移恢复说明](docs/private-migration-resources.md)从私有发布 JAR 恢复清单中的历史迁移。公开仓库保存文件名和校验值。
 
 ```sh
 mvn -f plm-server/pom.xml package -DskipTests
@@ -58,4 +60,4 @@ PLM 页面与 API 共用同一个内网入口。CRM 的基础地址在该入口�
 
 ## 发布来源
 
-本仓库从已冻结和验收的源码建立，未复制旧Git历史。发布源码清单与验证结果见 `docs/release-source.md`。生产凭证、数据库备份、业务Excel/PDF、运行图片与附件、日志和缓存均不在仓库中。
+本仓库从已冻结和验收的源码建立，未复制旧Git历史。发布源码清单与验证结果见[发布源码与验证记录](docs/releases/release-source.md)。生产凭证、数据库备份、业务Excel/PDF、运行图片与附件、日志和缓存均不在仓库中。

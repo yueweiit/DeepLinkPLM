@@ -41,11 +41,18 @@ class DeployError(RuntimeError):
     pass
 
 
-def run(args: list[str], *, capture: bool = False, env: dict[str, str] | None = None) -> str:
+def run(
+    args: list[str],
+    *,
+    capture: bool = False,
+    env: dict[str, str] | None = None,
+    encoding: str | None = None,
+) -> str:
     result = subprocess.run(
         args,
         check=False,
         text=True,
+        encoding=encoding,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
         env=env,
@@ -57,7 +64,7 @@ def run(args: list[str], *, capture: bool = False, env: dict[str, str] | None = 
 
 
 def git(root: Path, *args: str, capture: bool = True) -> str:
-    return run(["git", "-C", str(root), *args], capture=capture)
+    return run(["git", "-C", str(root), *args], capture=capture, encoding="utf-8")
 
 
 def container_inspect(container: str, fmt: str) -> str:
@@ -201,13 +208,15 @@ def verify_migration_history(jar_path: Path, migration_dir: Path) -> list[str]:
 
 
 def classify_changes(root: Path, old_commit: str, new_commit: str) -> tuple[list[str], list[str]]:
-    status = git(root, "diff", "--name-status", old_commit, new_commit)
+    status = git(root, "diff", "--name-status", "-z", old_commit, new_commit)
+    fields = iter(status.split("\0")[:-1])
     targets: set[str] = set()
     paths: list[str] = []
     unsupported: list[str] = []
-    for line in status.splitlines():
-        columns = line.split("\t")
-        state, path = columns[0], columns[-1]
+    for state in fields:
+        path = next(fields)
+        if state.startswith(("R", "C")):
+            path = next(fields)
         paths.append(path)
         if path.startswith("plm-server/src/main/resources/db/migration/") and state != "A":
             raise DeployError(f"Flyway migrations may only be added, not modified/deleted: {state} {path}")
