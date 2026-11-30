@@ -40,6 +40,15 @@ class DeployScriptTests(unittest.TestCase):
         self.git(repo, "commit", "-m", "update " + name)
         return self.git(repo, "rev-parse", "HEAD")
 
+    def test_production_checkout_requires_organization_remote(self):
+        repo, _ = self.make_repo({"README.md": "start\n"})
+        self.git(repo, "remote", "add", "origin", "https://github.com/yueweiit/DeepLinkPLM.git")
+        DEPLOY.ensure_checkout_identity(repo)
+
+        self.git(repo, "remote", "set-url", "origin", "https://github.com/jdb123-JDB/DeepLinkPLM.git")
+        with self.assertRaisesRegex(DEPLOY.DeployError, "origin does not point"):
+            DEPLOY.ensure_checkout_identity(repo)
+
     def test_service_map_targets_only_changed_applications(self):
         repo, old = self.make_repo({"README.md": "start\n"})
         self.commit_file(repo, "plm-server/src/main/java/Example.java", "class Example {}\n")

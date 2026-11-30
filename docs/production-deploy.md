@@ -10,7 +10,7 @@ The script runs in the foreground. It fetches `origin/main` so it can inspect th
 
 ## Preconditions
 
-- Run from the fixed production checkout on branch `main`, with `origin` pointing to `jdb123-JDB/DeepLinkPLM`.
+- Run from the fixed production checkout on branch `main`, with `origin` set to `https://github.com/yueweiit/DeepLinkPLM.git`.
 - The running `yuewei-plm` containers must all use the same single Compose file and checkout directory.
 - The active Compose file is server-local and untracked. Its `.env` is beside it and has mode `600`.
 - The Compose model includes `redis`, `server`, `web`, `phone-watch`, `phone-watch-worker`, and `master-data-sync` in the `integrations` profile. Each service has an explicit image; service image tags may differ when a production image overlay is in use.

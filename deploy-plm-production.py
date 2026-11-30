@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - deployment host is Linux; keeps local 
 
 
 PROJECT = "yuewei-plm"
-REMOTE_MATCH = "github.com/jdb123-JDB/DeepLinkPLM.git"
+REMOTE_MATCH = "github.com/yueweiit/DeepLinkPLM.git"
 SCRIPT_HASH_AT_START = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 IMAGE_TAG_PATTERN = re.compile(r"^yuewei-plm-(?:server|web|phone-watch):20\d{6}-.+$")
 SERVICE_CONTAINERS = {
