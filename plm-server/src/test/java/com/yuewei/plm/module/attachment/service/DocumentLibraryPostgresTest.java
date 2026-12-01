@@ -5,6 +5,7 @@ import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.module.attachment.entity.Attachment;
 import com.yuewei.plm.module.attachment.repository.AttachmentRepository;
+import com.yuewei.plm.module.attachment.vo.AttachmentVO;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import java.util.List;
 import java.util.Map;
@@ -213,6 +214,26 @@ class DocumentLibraryPostgresTest {
         q.setKeyword("相机套");
         assertThat(content(service.page(q))).extracting(row->row.get("familyId")).containsExactlyInAnyOrder(101L,109L);
         assertThat(content(service.photoAlbums(q)).get(0)).containsEntry("photoCount",2L).containsEntry("styleCount",null);
+    }
+
+    @Test void batchedProjectLinksAndVersionSelectionPreserveVisibleIdentity() {
+        jdbc.update("insert into plm_product(product_id,product_name,product_code,product_type) values (91,'另一项目','PRD-91','product_line')");
+        jdbc.update("""
+            insert into plm_attachment(attachment_id,file_category,file_ext,original_file_name) values
+                (115,'sample_image','png','独立项目照片.png'), (116,'sample_image','png','归属不明照片.png');
+            insert into plm_document_reference values (115,'product',90,'ALL'),(116,'product',90,'ALL'),(116,'product',91,'ALL');
+            """);
+        var project=query("photos");project.setOrigin("project");project.setAlbumKey("90");
+        assertThat(content(service.page(project))).extracting(row->row.get("familyId")).containsExactlyInAnyOrder(104L,115L);
+        assertThat(content(service.page(query("pending")))).anyMatch(row->row.get("familyId").equals(116L));
+
+        var q=query("all");q.setKeyword("封面");
+        var version=content(service.page(q)).get(0);
+        assertThat(((AttachmentVO)version.get("latestVersion")).getAttachmentId()).isEqualTo(110L);
+        assertThat(((AttachmentVO)version.get("formalVersion")).getAttachmentId()).isEqualTo(101L);
+        when(access.visibleSqlClause("file","a.attachment_id")).thenReturn("a.attachment_id=110");
+        version=content(service.page(q)).get(0);
+        assertThat(version).containsEntry("versionCount",1L).containsEntry("formalVersion",null);
     }
 
     @Test void classificationAndUndoSaveFamilyMetadataWithAnOptimisticRevision() {

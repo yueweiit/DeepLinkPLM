@@ -21,6 +21,7 @@ final class DocumentLibrary {
     static String projection(PilotAccessService access) {
         String scope = access.visibleSqlClause("partner", "r.record_id");
         String supplierScope = access.visibleSqlClause("supplier_profile", "sup.supplier_id");
+        String projectScope = access.visibleSqlClause("product", "p.product_id");
         String sources = PartnerCatalogStyles.sourceSql(true, scope + " " + """
             and r.record_id in (
               select p.record_id from partner_files p join families f on f.doc_family=p.doc_family
@@ -28,14 +29,16 @@ final class DocumentLibrary {
             )
             """.formatted(RASTER));
         return """
-          , partner_files as (
+          , partner_links as (
               select f.doc_family,r.object_id as record_id from families f
               join refs r on r.family_id=f.doc_family and r.object_type='partner'
-              join catalog c on c.type='partner' and c.id=r.object_id
               union
               select v.doc_family,p.record_id from visible v
               join plm_partner_file p on p.attachment_id=v.attachment_id
-              join catalog c on c.type='partner' and c.id=p.record_id
+          ), partner_files as (
+              select l.doc_family,l.record_id
+              from partner_links l join plm_partner_record r using(record_id)
+              where r.deleted_flag=0 and (%10$s)
           ), partner_owners as (
               select f.doc_family,
                 case when count(distinct r.supplier_code)=1 then min(r.supplier_code) end supplier_code,
@@ -49,6 +52,14 @@ final class DocumentLibrary {
               select p.doc_family,p.record_id,v.attachment_id
               from partner_files p join families f using(doc_family) join visible v using(doc_family)
               where lower(f.file_ext) in %2$s and lower(v.file_ext) in %2$s
+          ), style_file_links as materialized (
+              -- Expand each catalog row once, before joining its image IDs to the visible families.
+              select s.record_id,s.row_id,item->>'id' attachment_key,v.usage
+              from catalog_sources s
+              cross join (values ('refs',null::text),('modelSheetRefs','source_photo')) v(field,usage)
+              cross join lateral jsonb_array_elements(
+                 case when jsonb_typeof(s.data->v.field)='array' then s.data->v.field else '[]'::jsonb end
+              ) item
           ), image_evidence as (
               select p.doc_family,p.record_id,i.row_id::text row_id,
                 case when starts_with(i.image_name,'%3$s') then 'physical_photo'
@@ -58,13 +69,8 @@ final class DocumentLibrary {
               join plm_partner_file_job j on j.job_id=i.job_id and j.record_id=p.record_id
                 and j.kind='import' and j.status='committed'
               union all
-              select p.doc_family,s.record_id,s.row_id,v.usage
-              from catalog_sources s
-              cross join (values ('refs',null::text),('modelSheetRefs','source_photo')) v(field,usage)
-              cross join lateral jsonb_array_elements(
-                 case when jsonb_typeof(s.data->v.field)='array' then s.data->v.field else '[]'::jsonb end
-              ) item
-              join raster_context p on p.record_id=s.record_id and item->>'id'=p.attachment_id::text
+              select p.doc_family,l.record_id,l.row_id,l.usage
+              from style_file_links l join raster_context p on p.record_id=l.record_id and l.attachment_key=p.attachment_id::text
               union all
               select p.doc_family,p.record_id,e.data->>'rowId','physical_photo'
               from raster_context p join plm_partner_event e on e.record_id=p.record_id
@@ -90,6 +96,18 @@ final class DocumentLibrary {
                 string_agg(distinct concat_ws(' ',style_name,style_code),' ') style_search,
                 case when count(distinct evidence)=1 then min(evidence) end evidence
               from source_images group by doc_family
+          ), project_links as (
+              select doc_family,owner_object_id product_id from families
+              where lower(file_ext) in %2$s and lower(owner_object_type) in ('product','project')
+              union all
+              select f.doc_family,r.object_id from families f
+              join refs r on r.family_id=f.doc_family and r.object_type='product'
+              where lower(f.file_ext) in %2$s and lower(f.owner_object_type)='document'
+          ), project_context as (
+              select l.doc_family,min(p.product_id) id,min(p.product_name) name,min(p.product_code) code
+              from project_links l join plm_product p using(product_id)
+              where p.deleted_flag=0 and p.product_type is distinct from 'sku' and (%11$s)
+              group by l.doc_family having count(distinct p.product_id)=1
           ), file_context as (
               select f.*,lower(coalesce(f.file_ext,'')) ext, s.evidence, s.style_key,s.style_name,s.style_code,
                 coalesce(s.shared_style,false) shared_style,s.style_search,
@@ -107,16 +125,7 @@ final class DocumentLibrary {
                 then coalesce(s.supplier_code,case when not coalesce(p.ambiguous,false) then p.supplier_code end)
                 end code) owner
               left join plm_supplier_profile sup on sup.supplier_code=owner.code and sup.deleted_flag=0 and (%9$s)
-              left join lateral (
-                select min(c.id) id,min(c.name) name,min(c.code) code
-                from catalog c
-                where c.type='product' and (
-                  (lower(f.owner_object_type) in ('product','project') and c.id=f.owner_object_id)
-                  or (lower(f.owner_object_type)='document'
-                    and exists(select 1 from refs r where r.family_id=f.doc_family and r.object_type='product' and r.object_id=c.id))
-                )
-                having count(distinct c.id)=1
-              ) pr on lower(f.file_ext) in %2$s and s.doc_family is null and p.doc_family is null
+              left join project_context pr on pr.doc_family=f.doc_family and s.doc_family is null and p.doc_family is null
               left join lateral (
                 select h.classification_id,h.usage,h.previous_usage,h.actor_id,h.reversal from plm_document_classification h
                 where h.family_id=f.doc_family order by h.classification_id desc limit 1
@@ -147,7 +156,7 @@ final class DocumentLibrary {
           )
           """.formatted(sources, RASTER, PartnerSelectionWorkbook.PHYSICAL_IMAGE_PREFIX,
             PartnerSelectionWorkbook.SOURCE_IMAGE_PREFIX, PartnerSelectionWorkbook.MODEL_REFERENCE_PREFIX,
-            MODEL, OFFICE, allowedSql(), supplierScope);
+            MODEL, OFFICE, allowedSql(), supplierScope, scope, projectScope);
     }
 
     static String allowedSql() {
