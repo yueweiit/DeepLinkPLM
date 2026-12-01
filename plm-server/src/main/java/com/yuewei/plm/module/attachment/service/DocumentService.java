@@ -90,15 +90,20 @@ public class DocumentService {
         return "with " + catalog() + "," + REFERENCES + "," + """
           visible as (
             select a.*,coalesce(a.family_id,a.attachment_id) doc_family,
-              row_number() over(partition by coalesce(a.family_id,a.attachment_id) order by a.created_at desc,a.attachment_id desc) rn
+              count(*) over(partition by coalesce(a.family_id,a.attachment_id)) version_count
               from plm_attachment a where a.deleted_flag=0 and lower(a.owner_object_type) in ('product','project','document') and %s
+          ), latest_versions as (
+            select distinct on (doc_family) * from visible order by doc_family,created_at desc,attachment_id desc
+          ), formal_versions as (
+            select distinct on (doc_family) doc_family,attachment_id formal_id
+            from visible where released_at is not null order by doc_family,released_at desc,attachment_id desc
           ), families as (
-            select v.*, (select count(*) from visible r where r.doc_family=v.doc_family) version_count,
-              (select r.attachment_id from visible r where r.doc_family=v.doc_family and r.released_at is not null
-                order by r.released_at desc,r.attachment_id desc limit 1) formal_id,
-              coalesce((select max(h.changed_at) from plm_document_reference_history h where h.family_id=v.doc_family),v.created_at) reference_updated_at,
-              (select h.actor_name from plm_document_reference_history h where h.family_id=v.doc_family order by h.changed_at desc,h.history_id desc limit 1) reference_updated_by
-              from visible v where v.rn=1
+            select v.*, f.formal_id, coalesce(h.changed_at,v.created_at) reference_updated_at,h.actor_name reference_updated_by
+              from latest_versions v left join formal_versions f using(doc_family)
+              left join lateral (
+                select h.changed_at,h.actor_name from plm_document_reference_history h
+                where h.family_id=v.doc_family order by h.changed_at desc,h.history_id desc limit 1
+              ) h on true
           )
           """.formatted(access.visibleSqlClause("file","a.attachment_id"));
     }
