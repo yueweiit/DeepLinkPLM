@@ -15,7 +15,7 @@ const value = ref<DocumentUsage | 'automatic' | ''>(props.row.assignedUsage || '
     :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" @close="emit('close')">
     <div class="classification-file">
       <PartnerPhoto v-if="row.latestVersion.previewType === 'image'" :id="row.latestVersion.attachmentId"
-        :alt="row.latestVersion.originalFileName" />
+        :alt="row.latestVersion.originalFileName" image-variant="THUMBNAIL" />
       <div><strong>{{ row.latestVersion.originalFileName }}</strong>
         <small v-if="row.albumName">{{ [row.albumName, row.styleName].filter(Boolean).join(' · ') }}</small>
       </div>

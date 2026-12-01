@@ -17,7 +17,7 @@ async function load() {
     if (ticket !== generation || token !== user.token) return
     target.value = actual; kind.value = actual.fileExt.toLowerCase() === 'pdf' ? 'pdf' : ['jpg','jpeg','png','webp'].includes(actual.fileExt.toLowerCase()) ? 'image' : ['txt','csv'].includes(actual.fileExt.toLowerCase()) ? 'text' : 'unsupported'
     if (kind.value === 'unsupported') return
-    const blob = await previewAttachment(actual.attachmentId)
+    const blob = await previewAttachment(actual.attachmentId, kind.value === 'image' ? (props.compact ? 'THUMBNAIL' : 'DISPLAY') : undefined)
     if (ticket !== generation || token !== user.token) return
     if (kind.value === 'text') { if (blob.size > 2 * 1024 * 1024) { kind.value = 'unsupported'; return } const value = await blob.text(); if (ticket === generation && token === user.token) content.value = value }
     else url.value = URL.createObjectURL(blob)

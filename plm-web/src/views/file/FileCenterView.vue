@@ -45,6 +45,7 @@ const pageSize = computed(() => section.value === 'photos' ? (directory.value ? 
 const preview = ref<api.DocumentRow>()
 const previewFiles = computed(() => data.value.content.map(row => ({
   id: row.latestVersion.attachmentId, name: row.latestVersion.originalFileName, version: row.latestVersion.versionNo,
+  previewType: row.latestVersion.previewType,
   caption: [row.styleName, usageLabel(row.usage)].filter(Boolean).join(' · '), owner: row.albumName || undefined
 })))
 const filters = reactive({ keyword: '', status: 'all' as api.DocumentStatus, page: 1, size: 50, reference: '', projectId: undefined as number | undefined, nodeKey: '', uploader: '', dates: [] as string[] })
@@ -269,14 +270,25 @@ watch(() => route.query, () => { if (route.path === '/files') applyRoute() })
 watch(detailVisible, (visible: boolean) => { if (!visible) { detailGeneration++; versions.value = [] } })
 watch(editorVisible, (visible: boolean) => { if (!visible) { editorGeneration++; saving.value = false; editorLoading.value = false } })
 function invalidate() { clearTimeout(keywordTimer); listGeneration++; nodeGeneration++; detailGeneration++; editorGeneration++ }
-watch(() => user.token, () => {
+function clearFileCenter() {
   invalidate()
   data.value = emptyPage(); albums.value = undefined; album.value = undefined; preview.value = undefined; pendingCount.value = 0
   classifying.value = undefined; undo.value = undefined; classificationSaving.value = false
   selected.value = []; objectOptions.value = []; projectOptions.value = []; nodeOptions.value = []; editorRefs.value = []
   editorVisible.value = false; detailVisible.value = false; error.value = ''; loading.value = false
-}, { flush: 'sync' })
-onBeforeUnmount(invalidate); onMounted(applyRoute)
+}
+function onSessionStorageChange(event: StorageEvent) {
+  if (event.key === 'plm_token' && user.token !== (localStorage.getItem('plm_token') || '')) clearFileCenter()
+}
+watch(() => user.token, clearFileCenter, { flush: 'sync' })
+onBeforeUnmount(() => {
+  window.removeEventListener('storage', onSessionStorageChange)
+  invalidate()
+})
+onMounted(() => {
+  window.addEventListener('storage', onSessionStorageChange)
+  applyRoute()
+})
 </script>
 <template>
   <el-config-provider size="small"><main ref="canvas" class="document-ledger compact-ledger" :class="{ 'is-narrow': narrow, 'mobile-filters-open': moreFilters }">
@@ -435,7 +447,7 @@ onBeforeUnmount(invalidate); onMounted(applyRoute)
         @current-change="(page: number) => { filters.page = page; load() }" @size-change="(size: number) => { filters.size = size; search() }"/>
     </footer>
     <PartnerFilePreview v-if="preview" :file="{ id: preview.latestVersion.attachmentId }" :files="previewFiles"
-      show-details @close="preview = undefined" @details="openPreviewDetails" />
+      image-variant="DISPLAY" show-details @close="preview = undefined" @details="openPreviewDetails" />
     <DocumentClassificationDialog v-if="classifying" :row="classifying" :saving="classificationSaving"
       :error="classificationError" @save="saveClassification" @undo="undoClassification(classifying)" @close="classifying = undefined" />
     <el-drawer v-model="detailVisible" :title='uiText("图纸详情")' size="min(1000px,96vw)"><section v-loading="detailLoading" class="detail-content"><h2>{{ context?.latestVersion.originalFileName }}</h2><el-alert v-if="detailError" :title="detailError" type="error" :closable="false"/><el-button v-if="detailError && context" @click="openDetail(context,detailTab)">{{ uiText("重试详情") }}</el-button><el-tabs v-model="detailTab"><el-tab-pane :label='uiText("预览")' name="preview"/><el-tab-pane :label="uiText('关联对象（{value0}）',{value0:(detailReferences.length)})" name="references"/><el-tab-pane :label="uiText('版本历史（{value0}）',{value0:(versions.length)})" name="versions"/></el-tabs><template v-if="detailTab === 'preview' && activeVersion"><div class="version-toolbar"><el-select popper-class="document-reference-options" v-model="activeVersionId" :aria-label='uiText("预览版本")'><el-option v-for="v in versions" :key="v.attachmentId" :value="v.attachmentId" :label="uiText('{value0} · {value1} · {value2}',{value0:(v.versionNo),value1:(v.releasedAt ? '正式' : '草稿'),value2:(v.originalFileName)})"/></el-select><el-button size="small" @click="downloadFile(activeVersion)">{{ uiText("下载 ") }}{{ activeVersion.versionNo }}{{ uiText(" 原文件") }}</el-button><el-button v-if="canWrite && context && context.classificationChoices?.length" size="small" @click="openClassification(context)">{{ uiText(context.section === 'pending' ? '归类' : '调整分类') }}</el-button></div><div class="file-meta"><span>{{ uiText("分类：") }}{{ uiText(fileCategoryLabel(activeVersion.fileCategory)) }}</span><span>{{ uiText("大小：") }}{{ formatFileSize(activeVersion.fileSize) }}</span><span>{{ uiText("上传：") }}{{ activeVersion.createdBy }} · {{ formatDate(activeVersion.createdAt) }}</span><span>{{ uiText("项目：") }}{{ activeVersion.ownerObjectType === 'Document' ? uiText('独立文档') : activeVersion.projectName || detailReferences.find(r => r.type === 'product')?.name || activeVersion.ownerObjectId }}</span><span>{{ uiText("节点：") }}{{ activeVersion.timelineStepName || activeVersion.timelineNodeKey || uiText('项目资料') }}</span><span v-if="activeVersion.remark">{{ uiText("备注：") }}{{ activeVersion.remark }}</span></div><DocumentPreview :file="activeVersion"/><section v-if="activeVersion.releasedAt" class="publication-scope"><h3>{{ uiText("本版本正式发布范围") }}</h3><p>{{ activeVersion.releasedBy }} · {{ formatDate(activeVersion.releasedAt) }} · {{ activeVersion.changeReason }}</p><div v-for="r in snapshot" :key="api.referenceKey(r)">{{ api.REFERENCE_TYPE_LABELS[r.type] }} · {{ r.name || `#${r.id}` }} · {{ r.code }} <span v-if="r.type === 'mold_set'">{{ r.partType === 'ALL' ? uiText('整套') : r.partType }}</span></div><p v-if="!snapshot.length">{{ uiText("历史发布未提供完整对象清单。") }}</p></section></template><section v-else-if="detailTab === 'references'" class="relation-detail"><div class="section-tools"><p>{{ uiText("检索关联可补正，正式发布范围单独保留。") }}</p><el-button v-if="canWrite && context" size="small" @click="openEditor('references',context)">{{ uiText("维护关联") }}</el-button></div><article v-for="r in detailReferences" :key="api.referenceKey(r)" class="relation-card"><span>{{ api.REFERENCE_TYPE_LABELS[r.type] }}</span><strong>{{ r.name }}</strong><div>{{ r.code }}<span v-if="r.type === 'mold_set'"> · {{ r.partType === 'ALL' ? uiText('整套') : r.partType }}</span></div><small>{{ r.subtitle }}</small></article><p v-if="!detailReferences.length">{{ uiText("尚未关联对象。") }}</p><h3>{{ uiText("关联修改记录") }}</h3><article v-for="h in referenceHistory" :key="h.historyId" class="history-record"><strong>{{ h.actorName }} · {{ formatDate(h.changedAt) }}</strong><p>{{ h.reason }}</p><details><summary>{{ uiText("修改前后对象清单") }}</summary><div class="history-before"><span>{{ uiText("修改前") }}</span><p v-for="r in historyReferences(h.beforeReferences)" :key="api.referenceKey(r)">{{ api.REFERENCE_TYPE_LABELS[r.type] }} · {{ r.name || `#${r.id}` }} · {{ r.code }}<span v-if="r.type === 'mold_set'"> · {{ r.partType === 'ALL' ? uiText('整套') : r.partType }}</span></p><span>{{ uiText("修改后") }}</span><p v-for="r in historyReferences(h.afterReferences)" :key="api.referenceKey(r)">{{ api.REFERENCE_TYPE_LABELS[r.type] }} · {{ r.name || `#${r.id}` }} · {{ r.code }}<span v-if="r.type === 'mold_set'"> · {{ r.partType === 'ALL' ? uiText('整套') : r.partType }}</span></p></div></details></article></section><section v-else-if="detailTab === 'versions'" class="version-history"><article v-for="v in versions" :key="v.attachmentId"><div><strong>{{ v.versionNo }}</strong><span :class="v.releasedAt ? 'formal-label' : 'draft-label'">{{ v.releasedAt ? uiText('正式发布') : uiText('草稿') }}</span><span>{{ v.originalFileName }}</span></div><p>{{ v.changeReason || v.remark || uiText('未填写变更说明') }}</p><small>{{ uiText("上传 ") }}{{ v.createdBy }} · {{ formatDate(v.createdAt) }}<span v-if="v.releasedAt">{{ uiText(" · 发布 ") }}{{ v.releasedBy }} · {{ formatDate(v.releasedAt) }}</span></small><div class="version-row-actions"><el-button size="small" @click="activeVersionId = v.attachmentId; detailTab = 'preview'">{{ uiText("查看 ") }}{{ v.versionNo }}</el-button><el-button size="small" @click="downloadFile(v)">{{ uiText("下载 ") }}{{ v.versionNo }}</el-button><el-button v-if="canWrite && context" size="small" @click="openEditor('version',context,v)">{{ uiText("基于此版更新") }}</el-button><el-button v-if="canPublish && !v.releasedAt && context" size="small" type="primary" @click="openEditor('release',context,v)">{{ uiText("正式发布") }}</el-button></div></article></section></section></el-drawer>

@@ -39,6 +39,17 @@ describe('real authenticated photo states',()=>{
    expect(disconnect).toHaveBeenCalled();expect(wrapper.find('img').exists()).toBe(true)
   }finally{vi.unstubAllGlobals()}
  })
+ it('requests the gallery thumbnail variant and clears it after the active browser session changes',async()=>{
+  const wrapper=mount(PartnerPhoto,{props:{id:7,imageVariant:'THUMBNAIL'}});wrappers.push(wrapper)
+  await flushPromises()
+  expect(api.fileBlob).toHaveBeenCalledExactlyOnceWith(7,true,{signal:expect.any(AbortSignal),imageVariant:'THUMBNAIL'})
+  const previous=wrapper.get('img').attributes('src')
+  localStorage.setItem('plm_token','new-session')
+  window.dispatchEvent(new StorageEvent('storage',{key:'plm_token',oldValue:'qa-preview',newValue:'new-session'}))
+  await flushPromises()
+  expect(revoke).toHaveBeenCalledWith(previous);expect(wrapper.find('img').exists()).toBe(false)
+  expect(api.fileBlob).toHaveBeenCalledTimes(1)
+ })
  it('previews the sample ledger photo through the same narrow identity permission and releases it without generic file access',async()=>{
   const user=useUserStore();user.profile={userId:81,userName:'Angel',roleCode:'mexico'} as never;user.permissions=['task:arrival']
   const wrapper=mount(PartnerPhoto,{props:{id:7,sampleIdentityId:71,previewable:true},global:{stubs:{ElEmpty:true,ElDialog:{props:['modelValue','title'],template:'<section v-if="modelValue"><h2>{{title}}</h2><slot/></section>'},ElButton:{template:'<button><slot/></button>'}}}});wrappers.push(wrapper)

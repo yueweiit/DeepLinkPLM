@@ -36,7 +36,9 @@ export function useAttachmentViewer() {
   }
 
   async function downloadFile(attachment: AttachmentVO) {
+    const session = localStorage.getItem('plm_token')
     const blob = await downloadAttachment(attachment.attachmentId)
+    if (session !== localStorage.getItem('plm_token')) return
     saveBlob(blob, attachmentName(attachment))
     ElMessage.success('文件已开始下载')
   }

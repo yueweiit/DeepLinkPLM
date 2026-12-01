@@ -44,6 +44,38 @@ it('shows original information on demand and downloads using the unchanged origi
  const summary=document.body.querySelector('.preview-file-info>summary') as HTMLElement;summary.click();await flushPromises();expect(document.body.querySelector('.original-file-name')?.textContent).toBe(files[0].name)
  button('下载原文件').click();await flushPromises();expect(api.fileBlob).toHaveBeenLastCalledWith(71,false,{signal:expect.any(AbortSignal)});expect(api.saveBlob).toHaveBeenCalledWith(original,files[0].name)
 })
+it('opens known gallery images with the display variant and downloads the original separately',async()=>{
+ const originals=files.map(file=>({...file,previewType:'image'}));const full=new Blob(['original'],{type:'image/png'})
+ api.fileBlob.mockImplementation((_:number,preview:boolean)=>Promise.resolve(preview?photo():full))
+ start({file:originals[1],files:originals,imageVariant:'DISPLAY'});await flushPromises()
+ expect(api.metadata).not.toHaveBeenCalled()
+ expect(api.fileBlob).toHaveBeenCalledWith(72,true,{signal:expect.any(AbortSignal),imageVariant:'DISPLAY'})
+ expect(document.body.querySelector('.preview-image')).not.toBeNull()
+ button('下载原文件').click();await flushPromises()
+ expect(api.fileBlob).toHaveBeenLastCalledWith(72,false,{signal:expect.any(AbortSignal)})
+ expect(api.saveBlob).toHaveBeenCalledWith(full,files[1].name)
+})
+it('reauthorizes the same gallery image when the login changes',async()=>{
+ const known={...files[1],previewType:'image'}
+ start({file:known,files:[known],imageVariant:'DISPLAY'});await flushPromises()
+ const previous=document.body.querySelector('.preview-image')!.getAttribute('src')
+ localStorage.setItem('plm_token','qa-new-session');useUserStore().token='qa-new-session'
+ api.fileBlob.mockRejectedValueOnce(Error('无权查看此附件'));await flushPromises()
+ expect(api.fileBlob).toHaveBeenCalledTimes(2)
+ expect(revoke).toHaveBeenCalledWith(previous)
+ expect(document.body.querySelector('.preview-image')).toBeNull()
+})
+it('ignores an original download that completes after another tab changes the login',async()=>{
+ let resolve!:(blob:Blob)=>void
+ api.fileBlob.mockImplementation((_:number,preview:boolean)=>preview?Promise.resolve(photo()):new Promise<Blob>(yes=>{resolve=yes}))
+ const known={...files[1],previewType:'image'}
+ start({file:known,files:[known],imageVariant:'DISPLAY'});await flushPromises()
+ button('下载原文件').click();await flushPromises()
+ localStorage.setItem('plm_token','qa-other-session')
+ window.dispatchEvent(new StorageEvent('storage',{key:'plm_token',oldValue:'qa-gallery',newValue:'qa-other-session'}))
+ resolve(photo());await flushPromises()
+ expect(api.saveBlob).not.toHaveBeenCalled()
+})
 it('retains permission failures without silently falling back to binary preview or download',async()=>{
  api.metadata.mockRejectedValueOnce(Error('无权查看此附件'));start();await flushPromises();expect(document.body.textContent).toContain('无权查看此附件');expect(api.fileBlob).not.toHaveBeenCalled();expect(button('下载原文件')).toBeUndefined()
 })

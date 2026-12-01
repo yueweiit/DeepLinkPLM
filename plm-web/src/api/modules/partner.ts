@@ -1,5 +1,6 @@
 import request,{unwrapResponse,authorizedPreviewOptions} from '../request'
 import type {BusinessData,PartnerKind,PartnerOptions,PartnerPage,PartnerRow,ImportPreview} from '@/types/partner'
+import type {AttachmentImageVariant} from './attachment'
 export const newRequestId=()=>crypto.randomUUID()
 export async function partnerPage(kind:PartnerKind,params:BusinessData={}){return unwrapResponse<PartnerPage>(await request.get('/'+kind,{params}))}
 export async function partnerDetail(kind:PartnerKind,id:number){return unwrapResponse<PartnerRow>(await request.get('/'+kind+'/'+id))}
@@ -17,4 +18,10 @@ export async function importMatches(kind:PartnerKind,token:string,rows:BusinessD
 export async function importCommit(kind:PartnerKind,token:string){return unwrapResponse<{saved:number;skipped:number}>(await request.post('/'+kind+'/import/'+token+'/commit'))}
 export async function templateDownload(kind:PartnerKind,format:'csv'|'xlsx'){const res=await request.get('/'+kind+'/import/template',{params:{format},responseType:'blob'});saveBlob(res.data,kind+'-template.'+format)}
 export function saveBlob(blob:Blob,name:string){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)}
-export async function fileBlob(id:number,preview=true,options:{signal?:AbortSignal}={}){return (await request.get('/attachments/'+id+(preview?'/preview':'/download'),preview?authorizedPreviewOptions(options):{responseType:'blob',...options})).data as Blob}
+export async function fileBlob(id: number, preview = true, options: { signal?: AbortSignal; imageVariant?: AttachmentImageVariant } = {}) {
+  const { imageVariant, ...requestOptions } = options
+  const config = preview
+    ? { ...authorizedPreviewOptions(requestOptions), ...(imageVariant ? { params: { imageVariant } } : {}) }
+    : { responseType: 'blob' as const, ...requestOptions }
+  return (await request.get<Blob>(`/attachments/${id}/${preview ? 'preview' : 'download'}`, config)).data
+}

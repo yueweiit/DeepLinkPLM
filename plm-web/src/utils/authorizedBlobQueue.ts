@@ -1,3 +1,5 @@
+import type { AttachmentImageVariant } from '@/api/modules/attachment'
+
 export interface BlobLease { promise: Promise<Blob>; release: () => void }
 type BlobFetcher = (signal: AbortSignal) => Promise<Blob>
 interface QueuedBlob {
@@ -98,4 +100,5 @@ export function createAuthorizedBlobQueue(options: {
 
 // Identity is kept only inside this module: never written to cache keys, DOM or logs.
 export const authorizedBlobs = createAuthorizedBlobQueue({ scope: () => localStorage.getItem('plm_token') || '' })
-export const attachmentPreviewKey = (id: number) => `/attachments/${id}/preview`
+export const attachmentPreviewKey = (id: number, variant?: AttachmentImageVariant) =>
+  `/attachments/${id}/preview${variant ? `?imageVariant=${variant}` : ''}`

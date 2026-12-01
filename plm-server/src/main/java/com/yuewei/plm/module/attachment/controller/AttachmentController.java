@@ -3,6 +3,7 @@ package com.yuewei.plm.module.attachment.controller;
 import com.yuewei.plm.common.util.RequestIdUtil;
 import com.yuewei.plm.common.vo.ResponseVO;
 import com.yuewei.plm.module.attachment.service.AttachmentDownloadResource;
+import com.yuewei.plm.module.attachment.service.AttachmentImagePreview;
 import com.yuewei.plm.module.attachment.service.AttachmentService;
 import com.yuewei.plm.module.attachment.vo.AttachmentVO;
 import com.yuewei.plm.module.attachment.vo.AttachmentPreviewVO;
@@ -31,6 +32,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class AttachmentController {
 
     private final AttachmentService attachmentService;
+    private final AttachmentImagePreview imagePreviews = new AttachmentImagePreview();
 
 
     @PostMapping("/products/{productId}/attachments")
@@ -72,8 +74,10 @@ public class AttachmentController {
     }
 
     @GetMapping("/attachments/{attachmentId}/preview")
-    public ResponseEntity<Resource> preview(@PathVariable Long attachmentId, HttpServletRequest request) {
-        AttachmentDownloadResource preview = attachmentService.preview(attachmentId, request);
+    public ResponseEntity<Resource> preview(@PathVariable Long attachmentId,
+                                           @RequestParam(required = false) AttachmentImagePreview.Variant imageVariant,
+                                           HttpServletRequest request) {
+        AttachmentDownloadResource preview = imagePreviews.render(attachmentService.preview(attachmentId, request), imageVariant);
         MediaType contentType = MediaType.APPLICATION_OCTET_STREAM;
         if (preview.contentType() != null) {
             try {
