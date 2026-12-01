@@ -4,7 +4,9 @@ import { authorizedBlobs, type BlobLease } from '@/utils/authorizedBlobQueue'
 export interface BlobPreviewSource { key: string; fetch: (signal: AbortSignal) => Promise<Blob> }
 
 /** Shared lifecycle for authenticated photos and full-size attachment previews. */
-export function useBlobPreview(source: () => BlobPreviewSource | undefined, options: { imageOnly?: boolean; priority?: boolean } = {}) {
+export function useBlobPreview(source: () => BlobPreviewSource | undefined, options: {
+  imageOnly?: boolean; priority?: boolean; sessionScope?: () => string | undefined
+} = {}) {
   const url = ref(''), type = ref(''), loading = ref(false), error = ref('')
   let generation = 0, disposed = false, lease: BlobLease | undefined
   function clear() {
@@ -15,6 +17,8 @@ export function useBlobPreview(source: () => BlobPreviewSource | undefined, opti
   async function load(force = false) {
     clear()
     if (disposed) return
+    const session = options.sessionScope?.()
+    if (session !== undefined && (!session || session !== localStorage.getItem('plm_token'))) return
     const current = source()
     if (!current) return
     const seq = generation
@@ -48,7 +52,14 @@ export function useBlobPreview(source: () => BlobPreviewSource | undefined, opti
     if (url.value) URL.revokeObjectURL(url.value)
     url.value = ''; loading.value = false; error.value = '图片无法显示，请重试'
   }
-  watch(() => source()?.key, () => { void load() }, { immediate: true })
+  watch([() => source()?.key, () => options.sessionScope?.()], () => { void load() }, { immediate: true })
+  if (options.sessionScope && typeof window !== 'undefined') {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'plm_token' && options.sessionScope?.() !== undefined) void load()
+    }
+    window.addEventListener('storage', onStorage)
+    onScopeDispose(() => window.removeEventListener('storage', onStorage))
+  }
   onScopeDispose(() => { disposed = true; clear() })
   return { url, type, loading, error, retry: () => load(true), clear, imageFailed }
 }

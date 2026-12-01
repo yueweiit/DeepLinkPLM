@@ -4,23 +4,28 @@ import { t as uiText } from '@/locales'
 import {computed,ref,watch} from 'vue'
 import {fileBlob,saveBlob} from '@/api/modules/partner'
 import {sampleIdentityPhoto} from '@/api/modules/sampleManagement'
-import {getAttachmentPreviewMetadata,type AttachmentPreviewVO} from '@/api/modules/attachment'
+import {getAttachmentPreviewMetadata,type AttachmentImageVariant,type AttachmentPreviewVO} from '@/api/modules/attachment'
 import {useBlobPreview} from '@/composables/useBlobPreview'
 import {useUserStore} from '@/stores/user'
 import {attachmentPreviewKey} from '@/utils/authorizedBlobQueue'
 import {partnerError} from '@/utils/partnerError'
-interface PreviewFile {id:number;name?:string;version?:string;caption?:string;owner?:string}
-const props=defineProps<{file:PreviewFile;files?:PreviewFile[];title?:string;sampleIdentityId?:number;showDetails?:boolean}>()
+interface PreviewFile {id:number;name?:string;version?:string;caption?:string;owner?:string;previewType?:string|null}
+const props=defineProps<{file:PreviewFile;files?:PreviewFile[];title?:string;sampleIdentityId?:number;showDetails?:boolean;imageVariant?:AttachmentImageVariant}>()
 const emit=defineEmits<{close:[];details:[id:number]}>()
 const index=ref(0),items=computed(()=>props.files?.length?props.files:[props.file]),current=computed(()=>items.value[index.value]||props.file)
 watch(()=>props.file.id,id=>{index.value=Math.max(0,items.value.findIndex(file=>file.id===id))},{immediate:true})
 const heading=computed(()=>current.value.caption || `${props.title||uiText('图片预览')} · ${index.value+1} / ${items.value.length}`)
-const user=useUserStore(),metadata=ref<AttachmentPreviewVO>(),metadataLoading=ref(false),metadataError=ref(''),metadataRetry=ref(0),downloading=ref(false),downloadError=ref('')
+const user=useUserStore(),metadata=ref<Pick<AttachmentPreviewVO,'attachmentId'|'previewable'|'previewType'>>(),metadataLoading=ref(false),metadataError=ref(''),metadataRetry=ref(0),downloading=ref(false),downloadError=ref('')
 let controller:AbortController|undefined
-watch(()=>[current.value.id,props.sampleIdentityId,user.token,metadataRetry.value] as const,async([id,identityId,token],_,onCleanup)=>{
+watch([()=>current.value.id,()=>current.value.previewType,()=>props.sampleIdentityId,()=>props.imageVariant,()=>user.token,metadataRetry],async([id,previewType,identityId,imageVariant,token],_,onCleanup)=>{
   const request=new AbortController();controller=request;onCleanup(()=>request.abort())
   metadata.value=undefined;metadataError.value='';downloadError.value='';downloading.value=false;metadataLoading.value=!!token&&!identityId
   if(!token||identityId)return
+  if(imageVariant&&previewType==='image'){
+    metadata.value={attachmentId:id,previewable:true,previewType:'image'}
+    metadataLoading.value=false
+    return
+  }
   try{const result=await getAttachmentPreviewMetadata(id,{signal:request.signal});if(!request.signal.aborted)metadata.value=result}
   catch(cause){if(!request.signal.aborted)metadataError.value=partnerError(cause)}
   finally{if(!request.signal.aborted)metadataLoading.value=false}
@@ -29,8 +34,12 @@ const blob=useBlobPreview(()=>{
   const id=current.value.id
   if(props.sampleIdentityId){const identityId=props.sampleIdentityId;return {key:`sample:${identityId}:${id}`,fetch:(signal:AbortSignal)=>sampleIdentityPhoto(identityId,id,{signal})}}
   if(!metadata.value?.previewable||metadata.value.attachmentId!==id)return
-  return {key:attachmentPreviewKey(id),fetch:(signal:AbortSignal)=>fileBlob(id,true,{signal})}
-},{imageOnly:false,priority:true})
+  const imageVariant=metadata.value.previewType==='image'?props.imageVariant:undefined
+  return {
+    key:attachmentPreviewKey(id,imageVariant),
+    fetch:(signal:AbortSignal)=>fileBlob(id,true,{signal,...(imageVariant?{imageVariant}:{})})
+  }
+},{imageOnly:false,priority:true,sessionScope:()=>props.imageVariant?user.token:undefined})
 const {url,type,imageFailed}=blob,loading=computed(()=>metadataLoading.value||blob.loading.value),error=computed(()=>metadataError.value||blob.error.value)
 const unsupported=computed(()=>metadata.value?.previewable===false)
 function retry(){if(metadataError.value)metadataRetry.value++;else void blob.retry()}
@@ -43,9 +52,12 @@ function move(event:KeyboardEvent){
 }
 async function download(){
   if(downloading.value||!metadata.value||metadata.value.attachmentId!==current.value.id||!controller)return
+  const session=user.token
+  if(!session||localStorage.getItem('plm_token')!==session)return
   const file=current.value,request=controller;downloading.value=true;downloadError.value=''
-  try{const original=await fileBlob(file.id,false,{signal:request.signal});if(!request.signal.aborted)saveBlob(original,file.name||'download')}
-  catch(cause){if(!request.signal.aborted)downloadError.value=partnerError(cause)}
+  const isCurrent=()=>!request.signal.aborted&&user.token===session&&localStorage.getItem('plm_token')===session
+  try{const original=await fileBlob(file.id,false,{signal:request.signal});if(isCurrent())saveBlob(original,file.name||'download')}
+  catch(cause){if(isCurrent())downloadError.value=partnerError(cause)}
   finally{if(!request.signal.aborted)downloading.value=false}
 }
 </script>

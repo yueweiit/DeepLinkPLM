@@ -32,7 +32,7 @@ const groups = computed(() => {
       <button v-for="entry in albums" :key="entry.albumKey" type="button" class="album-tile" :title="entry.fullName"
         @click="emit('album', entry)">
         <span class="album-cover">
-          <PartnerPhoto v-if="entry.coverId" :id="entry.coverId" :allow-retry="false" alt="" lazy />
+          <PartnerPhoto v-if="entry.coverId" :id="entry.coverId" :allow-retry="false" alt="" image-variant="THUMBNAIL" lazy />
           <el-icon v-else aria-hidden="true"><Picture /></el-icon>
         </span>
         <span class="album-caption">
@@ -53,7 +53,7 @@ const groups = computed(() => {
           <button v-for="photo in group.photos" :key="photo.familyId" type="button" class="album-tile photo-tile"
             :aria-label="t('查看 {name} · {use}', { name: group.name || photo.latestVersion.originalFileName, use: usageLabel(photo.usage) })"
             @click="emit('preview', photo)">
-            <span class="album-cover"><PartnerPhoto :id="photo.latestVersion.attachmentId" :allow-retry="false" alt="" lazy /></span>
+            <span class="album-cover"><PartnerPhoto :id="photo.latestVersion.attachmentId" :allow-retry="false" alt="" image-variant="THUMBNAIL" lazy /></span>
             <span class="album-caption">{{ usageLabel(photo.usage) }}<el-icon aria-hidden="true"><ArrowRight /></el-icon></span>
           </button>
         </div>

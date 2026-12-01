@@ -55,6 +55,8 @@ export interface AttachmentPreviewVO {
   message?: string | null
 }
 
+export type AttachmentImageVariant = 'THUMBNAIL' | 'DISPLAY'
+
 export interface TimelineAttachmentMetadata {
   fileCategory: string
   versionNo?: string
@@ -155,8 +157,10 @@ export async function getAttachmentPreviewMetadata(attachmentId: number, options
 }
 
 /** GET /api/v1/attachments/{attachmentId}/preview */
-export async function previewAttachment(attachmentId: number): Promise<Blob> {
-  const response = await request.get<Blob>(`/attachments/${attachmentId}/preview`, { responseType: 'blob' })
+export async function previewAttachment(attachmentId: number, imageVariant?: AttachmentImageVariant): Promise<Blob> {
+  const response = await request.get<Blob>(`/attachments/${attachmentId}/preview`, {
+    responseType: 'blob', ...(imageVariant ? { params: { imageVariant } } : {})
+  })
   return response.data
 }
 
