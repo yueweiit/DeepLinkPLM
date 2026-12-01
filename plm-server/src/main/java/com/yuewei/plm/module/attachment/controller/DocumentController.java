@@ -18,6 +18,8 @@ public class DocumentController {
     private final DocumentReferenceBrowser referenceBrowser;
     private ResponseVO<?> ok(Object value,HttpServletRequest r){return ResponseVO.success(value,RequestIdUtil.getRequestId(r),OffsetDateTime.now());}
     @GetMapping("/documents") public ResponseVO<?> page(@ModelAttribute DocumentService.Query q,HttpServletRequest r){return ok(service.page(q),r);}
+    @GetMapping("/photo-albums") public ResponseVO<?> photoAlbums(@ModelAttribute DocumentService.Query q,HttpServletRequest r){return ok(service.photoAlbums(q),r);}
+    @PutMapping("/documents/{id}/classification") public ResponseVO<?> classify(@PathVariable long id,@RequestBody DocumentService.ClassificationEdit dto,HttpServletRequest r){return ok(service.classify(id,dto),r);}
     @PostMapping("/documents") public ResponseVO<?> upload(@RequestParam MultipartFile file,@RequestParam String fileCategory,
         @RequestParam(required=false) String versionNo,@RequestParam(required=false) String remark,
         @RequestParam(required=false) Long projectId,@RequestParam String references,HttpServletRequest r){

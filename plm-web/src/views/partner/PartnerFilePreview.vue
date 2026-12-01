@@ -9,12 +9,12 @@ import {useBlobPreview} from '@/composables/useBlobPreview'
 import {useUserStore} from '@/stores/user'
 import {attachmentPreviewKey} from '@/utils/authorizedBlobQueue'
 import {partnerError} from '@/utils/partnerError'
-interface PreviewFile {id:number;name?:string;version?:string}
-const props=defineProps<{file:PreviewFile;files?:PreviewFile[];title?:string;sampleIdentityId?:number}>()
-const emit=defineEmits<{close:[]}>()
+interface PreviewFile {id:number;name?:string;version?:string;caption?:string;owner?:string}
+const props=defineProps<{file:PreviewFile;files?:PreviewFile[];title?:string;sampleIdentityId?:number;showDetails?:boolean}>()
+const emit=defineEmits<{close:[];details:[id:number]}>()
 const index=ref(0),items=computed(()=>props.files?.length?props.files:[props.file]),current=computed(()=>items.value[index.value]||props.file)
 watch(()=>props.file.id,id=>{index.value=Math.max(0,items.value.findIndex(file=>file.id===id))},{immediate:true})
-const heading=computed(()=>`${props.title||uiText('图片预览')} · ${index.value+1} / ${items.value.length}`)
+const heading=computed(()=>current.value.caption || `${props.title||uiText('图片预览')} · ${index.value+1} / ${items.value.length}`)
 const user=useUserStore(),metadata=ref<AttachmentPreviewVO>(),metadataLoading=ref(false),metadataError=ref(''),metadataRetry=ref(0),downloading=ref(false),downloadError=ref('')
 let controller:AbortController|undefined
 watch(()=>[current.value.id,props.sampleIdentityId,user.token,metadataRetry.value] as const,async([id,identityId,token],_,onCleanup)=>{
@@ -34,6 +34,13 @@ const blob=useBlobPreview(()=>{
 const {url,type,imageFailed}=blob,loading=computed(()=>metadataLoading.value||blob.loading.value),error=computed(()=>metadataError.value||blob.error.value)
 const unsupported=computed(()=>metadata.value?.previewable===false)
 function retry(){if(metadataError.value)metadataRetry.value++;else void blob.retry()}
+function move(event:KeyboardEvent){
+  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return
+  const direction=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0
+  if(!direction)return
+  event.preventDefault()
+  index.value=Math.max(0,Math.min(items.value.length-1,index.value+direction))
+}
 async function download(){
   if(downloading.value||!metadata.value||metadata.value.attachmentId!==current.value.id||!controller)return
   const file=current.value,request=controller;downloading.value=true;downloadError.value=''
@@ -44,6 +51,7 @@ async function download(){
 </script>
 <template>
  <el-dialog :model-value="true" :title="heading" width="min(1200px,96vw)" top="16px" append-to-body class="partner-file-preview" @close="emit('close')">
+  <div @keydown="move">
   <nav v-if="items.length>1" class="preview-nav" :aria-label="uiText('切换预览资料')"><el-button :disabled="index===0" @click="index--">{{ uiText('上一张') }}</el-button><span aria-live="polite">{{index+1}} / {{items.length}}</span><el-button :disabled="index===items.length-1" @click="index++">{{ uiText('下一张') }}</el-button></nav>
   <div class="preview-stage" :aria-busy="loading">
    <div v-if="loading" class="preview-state" role="status">{{ uiText('正在加载预览，请稍候…') }}</div>
@@ -53,7 +61,8 @@ async function download(){
    <iframe v-else-if="url&&(type.includes('pdf')||type.startsWith('text/'))" :src="url" class="preview-frame" :title="uiText('附件预览')"/>
    <el-empty v-else :description="uiText('此格式请下载查看')"/>
   </div>
-  <details v-if="!sampleIdentityId" class="preview-file-info"><summary>{{ uiText('原文件信息') }}</summary><div><span class="original-file-name">{{current.name||uiText('原文件')}}</span><span v-if="current.version">{{ uiText('版本') }} {{current.version}}</span><el-button v-if="metadata&&!unsupported&&!error" link :loading="downloading" @click="download">{{ uiText('下载原文件') }}</el-button><span v-if="downloadError&&!unsupported" role="alert">{{ uiText('原件下载失败') }}：{{downloadError}}</span></div></details>
+  <details v-if="!sampleIdentityId" class="preview-file-info"><summary>{{ uiText('原文件信息') }}</summary><div><span class="original-file-name">{{current.name||uiText('原文件')}}</span><span v-if="current.owner">{{current.owner}}</span><span v-if="current.version">{{ uiText('版本') }} {{current.version}}</span><el-button v-if="metadata&&!unsupported&&!error" link :loading="downloading" @click="download">{{ uiText('下载原文件') }}</el-button><el-button v-if="showDetails" link @click="emit('details',current.id)">{{ uiText('文件详情') }}</el-button><span v-if="downloadError&&!unsupported" role="alert">{{ uiText('原件下载失败') }}：{{downloadError}}</span></div></details>
+  </div>
  </el-dialog>
 </template>
 <style scoped>

@@ -49,9 +49,13 @@ class PilotSecurityTest {
   role="domestic";permissions=List.of("file:read");
   mvc.perform(get("/api/v1/file-center/reference-options/page")).andExpect(status().isOk());
   mvc.perform(get("/api/v1/file-center/reference-options/phones")).andExpect(status().isOk());
+  mvc.perform(get("/api/v1/file-center/photo-albums")).andExpect(status().isOk());
+  mvc.perform(put("/api/v1/file-center/documents/1/classification")).andExpect(status().isForbidden());
   mvc.perform(post("/api/v1/file-center/reference-options/page")).andExpect(status().isForbidden());
   permissions=List.of("project:view");mvc.perform(get("/api/v1/file-center/reference-options/page")).andExpect(status().isForbidden());
+  mvc.perform(get("/api/v1/file-center/photo-albums")).andExpect(status().isForbidden());
   role="supplier";permissions=List.of("file:read");mvc.perform(get("/api/v1/file-center/reference-options/page")).andExpect(status().isForbidden());
+  mvc.perform(get("/api/v1/file-center/photo-albums")).andExpect(status().isForbidden());
  }
  @Test void partnerPhoneSelectionDoesNotGrantReferenceMaintenanceOrHistory()throws Exception{
   role="domestic";permissions=List.of("partner:view");

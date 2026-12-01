@@ -210,19 +210,44 @@ export interface ReferenceBrowserPage extends PageResponse<ReferenceOption> {
 export interface DocumentRow {
   familyId: number; latestVersion: AttachmentVO; formalVersion: AttachmentVO | null
   versionCount: number; references: ReferenceOption[]; referenceUpdatedAt: string; updatedAt?: string; updatedBy?: string
+  section?: Exclude<DocumentSection, 'all'>; usage?: DocumentUsage | null; assignedUsage?: DocumentUsage | null
+  classificationRevision?: number; classificationChoices?: DocumentUsage[]; canUndoClassification?: boolean
+  origin?: PhotoOrigin | null; albumKey?: string | null; albumName?: string | null
+  styleKey?: string | null; styleName?: string | null; styleCode?: string | null
+  sharedStyle?: boolean
 }
 export type DocumentStatus = 'all' | 'released' | 'draft' | 'unlinked'
+export type DocumentSection = 'photos' | 'engineering' | 'documents' | 'pending' | 'all'
+export type PhotoOrigin = 'supplier' | 'project'
+export type DocumentUsage = 'physical_photo' | 'source_photo' | 'project_photo' | 'drawing_2d' | 'model_3d' |
+  'render' | 'engineering_file' | 'sop' | 'sip' | 'testing' | 'customer_confirm' | 'selection_sheet' | 'supplier_material' | 'document'
 export interface DocumentQuery extends FileCenterQuery {
   status?: DocumentStatus; referenceType?: ReferenceType; referenceId?: number; partType?: string
   uploader?: string; dateFrom?: string; dateTo?: string
+  section?: DocumentSection; usage?: DocumentUsage; origin?: PhotoOrigin; albumKey?: string
 }
-export interface DocumentPage extends PageResponse<DocumentRow> { counts: Record<DocumentStatus, number> }
+export interface DocumentPage extends PageResponse<DocumentRow> {
+  counts: Record<DocumentStatus, number>; pendingCount?: number; styleCount?: number
+}
+export interface PhotoAlbum {
+  albumKey: string; name: string; fullName: string; code: string; coverId: number; styleCount: number | null; photoCount: number
+}
+export interface PhotoAlbumPage extends PageResponse<PhotoAlbum> { pendingCount: number; photoCount: number }
+export interface DocumentClassification {
+  classificationRevision: number; assignedUsage: DocumentUsage | null; usage: DocumentUsage | null
+}
 export interface ReferenceHistory { historyId: number; beforeReferences: string; afterReferences: string; reason: string; actorName: string; changedAt: string }
 export const referenceKey = (r: DocumentReference) => `${r.type}:${r.id}:${r.partType || 'ALL'}`
 export const referenceIdentity = (r: DocumentReference): DocumentReference => ({ type: r.type, id: r.id, partType: r.partType || 'ALL' })
 export const REFERENCE_TYPE_LABELS: Record<ReferenceType, string> = { product: '产品／型号', sku: 'SKU', item: '模具档案', mold_code: '模具主档编码', source_code: '来源模具编码', mold_set: '实物模具' }
 export async function getDocuments(query: DocumentQuery): Promise<DocumentPage> {
   return unwrapResponse(await request.get('/file-center/documents', { params: query }))
+}
+export async function getPhotoAlbums(query: DocumentQuery & { origin: PhotoOrigin }): Promise<PhotoAlbumPage> {
+  return unwrapResponse(await request.get('/file-center/photo-albums', { params: query }))
+}
+export async function saveDocumentClassification(id: number, usage: DocumentUsage | null, expectedRevision: number, undo = false): Promise<DocumentClassification> {
+  return unwrapResponse(await request.put(`/file-center/documents/${id}/classification`, { usage, expectedRevision, undo }))
 }
 export async function getReferenceOptions(type?: ReferenceType | 'project', keyword?: string, parentId?: number): Promise<ReferenceOption[]> {
   return unwrapResponse(await request.get('/file-center/reference-options', { params: { type, keyword, parentId } }))
