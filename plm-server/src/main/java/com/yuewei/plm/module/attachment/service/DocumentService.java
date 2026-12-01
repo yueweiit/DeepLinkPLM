@@ -32,8 +32,10 @@ public class DocumentService {
     }
     public record ReferenceEdit(List<Reference> references, List<Reference> before, String reason, boolean append) {}
     public record BatchEdit(List<Long> familyIds, List<Reference> references, String reason) {}
+    public record ClassificationEdit(String usage, Long expectedRevision, boolean undo) {}
     @Data public static class Query {
         private String keyword, fileCategory, status, referenceType, partType, nodeKey, uploader, dateFrom, dateTo;
+        private String section, usage, origin, albumKey;
         private Long referenceId, projectId;
         private int page = 1, size = 50;
     }
@@ -104,8 +106,11 @@ public class DocumentService {
     private String filters(Query q, List<Object> args) {
         List<String> filters = new ArrayList<>();
         if (text(q.keyword)) {
-            filters.add("(exists(select 1 from visible v where v.doc_family=f.doc_family and concat_ws(' ',v.original_file_name,v.remark) ilike ?) or exists(select 1 from refs r join catalog c on c.type=r.object_type and c.id=r.object_id where r.family_id=f.doc_family and concat_ws(' ',c.name,c.code,c.subtitle) ilike ?))");
-            args.add("%"+q.keyword.trim()+"%"); args.add("%"+q.keyword.trim()+"%");
+            String related = text(q.section) ? " or concat_ws(' ',f.album_name,f.album_full_name,f.album_code,f.style_search) ilike ?" : "";
+            filters.add("(exists(select 1 from visible v where v.doc_family=f.doc_family and concat_ws(' ',v.original_file_name,v.remark) ilike ?) or exists(select 1 from refs r join catalog c on c.type=r.object_type and c.id=r.object_id where r.family_id=f.doc_family and concat_ws(' ',c.name,c.code,c.subtitle) ilike ?)"+related+")");
+            String term="%"+q.keyword.trim()+"%";
+            args.add(term); args.add(term);
+            if (text(q.section)) args.add(term);
         }
         if (text(q.fileCategory)) { filters.add("f.file_category=?"); args.add(q.fileCategory); }
         if (q.referenceId != null && text(q.referenceType)) {
@@ -135,25 +140,154 @@ public class DocumentService {
     public Map<String,Object> page(Query q) {
         access.requirePermission("file:read");
         int size=Math.max(1,Math.min(q.size,100)),page=Math.max(1,q.page);
-        List<Object> args=new ArrayList<>(); String where=filters(q,args),cte=families();
-        Map<String,Object> counts=jdbc.queryForMap(cte+"select count(*) as \"all\",count(*) filter(where formal_id is not null) as released,count(*) filter(where released_at is null) as draft,count(*) filter(where "+status("unlinked")+") as unlinked from families f where "+where,args.toArray());
-        List<Object> paged=new ArrayList<>(args); paged.add(size); paged.add((long)(page-1)*size);
-        var rows=jdbc.queryForList(cte+"select f.doc_family,f.attachment_id,f.formal_id,f.version_count,f.reference_updated_at,greatest(f.created_at,f.updated_at,f.reference_updated_at) doc_updated_at,case when f.reference_updated_at>coalesce(f.updated_at,f.created_at) then f.reference_updated_by else coalesce(f.updated_by,f.created_by) end doc_updated_by from families f where "+where+" and "+status(q.status)+" order by greatest(f.created_at,f.updated_at,f.reference_updated_at) desc,f.attachment_id desc limit ? offset ?",paged.toArray());
-        long total=((Number)counts.get(Objects.toString(q.status,"all").isBlank()?"all":Objects.toString(q.status,"all"))).longValue();
+        boolean classified=text(q.section);
+        if (classified && (!DocumentLibrary.SECTIONS.contains(q.section)
+                || (q.albumKey != null && (!"photos".equals(q.section) || q.origin == null || !DocumentLibrary.ORIGINS.contains(q.origin)))))
+            throw invalid("资料分类或相册无效");
+        String activeStatus=status(q.status);
+        List<Object> args=new ArrayList<>();
+        String where=filters(q,args),cte=families(),from="families";
+        if (classified) {
+            cte+=DocumentLibrary.projection(access);
+            from="library";
+            where+=" and "+DocumentLibrary.placement(q,args);
+        }
+        boolean byStyle=q.albumKey!=null && classified && "supplier".equals(q.origin);
+        String libraryCounts=classified ? ",(select count(*) from library where library_section='pending') pending_count" : "";
+        String styleCount=byStyle ? ",count(distinct coalesce(f.style_key,'file:'||f.doc_family)) filter(where "+activeStatus+") style_count" : "";
+        Map<String,Object> counts=jdbc.queryForMap(cte+"select count(*) as \"all\",count(*) filter(where formal_id is not null) as released,count(*) filter(where released_at is null) as draft,count(*) filter(where "+status("unlinked")+") as unlinked"+libraryCounts+styleCount+" from "+from+" f where "+where,args.toArray());
+        String display=" and "+activeStatus;
+        long offset=(long)(page-1)*size;
+        List<Object> paged=new ArrayList<>(args);
+        paged.add(size); paged.add(offset);
+        String projection=classified ? """
+            ,f.library_section,f.library_usage,f.assigned_usage,f.classification_revision,f.classification_actor_id,
+             f.classification_reversible,f.album_origin,f.album_key,f.album_name,f.style_key,f.style_name,f.style_code,f.shared_style,
+             array_to_string(
+            """+DocumentLibrary.allowedSql()+",',') classification_choices" : "";
+        String fields="""
+            f.doc_family,f.attachment_id,f.formal_id,f.version_count,f.reference_updated_at,
+            greatest(f.created_at,f.updated_at,f.reference_updated_at) doc_updated_at,
+            case when f.reference_updated_at>coalesce(f.updated_at,f.created_at)
+                 then f.reference_updated_by else coalesce(f.updated_by,f.created_by) end doc_updated_by
+            """;
+        List<Map<String,Object>> rows;
+        if (byStyle) {
+            // A page of whole styles keeps photos and reference images together.
+            rows=jdbc.queryForList(cte+", matching as (select f.* from library f where "+where+display+"),"+
+                """
+                style_page as (
+                  select coalesce(style_key,'file:'||doc_family) style_bucket,min(style_name) sort_name
+                  from matching group by coalesce(style_key,'file:'||doc_family)
+                  order by sort_name nulls last,style_bucket limit ? offset ?
+                ) select
+                """+fields+projection+"""
+                  from matching f join style_page p on p.style_bucket=coalesce(f.style_key,'file:'||f.doc_family)
+                  order by p.sort_name nulls last,p.style_bucket,f.library_usage,f.attachment_id desc
+                """,paged.toArray());
+        } else {
+            rows=jdbc.queryForList(cte+"select "+fields+projection+" from "+from+" f where "+where+display+
+                " order by doc_updated_at desc,f.attachment_id desc limit ? offset ?",paged.toArray());
+        }
+        String statusKey=Objects.toString(q.status,"all").isBlank()?"all":Objects.toString(q.status,"all");
+        long total=((Number)counts.get(statusKey)).longValue();
         var ids=rows.stream().flatMap(r->java.util.stream.Stream.of(r.get("attachment_id"),r.get("formal_id"))).filter(Objects::nonNull).map(v->((Number)v).longValue()).distinct().toList();
         Map<Long,AttachmentVO> files=new HashMap<>();
         if(!ids.isEmpty())repository.selectBatchIds(ids).forEach(a->files.put(a.getAttachmentId(),AttachmentVO.from(a)));
         var familyIds=rows.stream().map(r->((Number)r.get("doc_family")).longValue()).toList();
         var allRefs=referenceViews(familyIds);
         List<Map<String,Object>> content=new ArrayList<>();
+        long actorId=classified?access.actorId():0;
         for(var row:rows){long family=((Number)row.get("doc_family")).longValue();var value=new LinkedHashMap<String,Object>();
             value.put("familyId",family);value.put("latestVersion",files.get(((Number)row.get("attachment_id")).longValue()));
             value.put("formalVersion",row.get("formal_id")==null?null:files.get(((Number)row.get("formal_id")).longValue()));
             value.put("versionCount",row.get("version_count"));value.put("references",allRefs.getOrDefault(family,List.of()));
-            value.put("referenceUpdatedAt",row.get("reference_updated_at"));value.put("updatedAt",row.get("doc_updated_at"));value.put("updatedBy",row.get("doc_updated_by"));content.add(value);
+            value.put("referenceUpdatedAt",row.get("reference_updated_at"));value.put("updatedAt",row.get("doc_updated_at"));value.put("updatedBy",row.get("doc_updated_by"));
+            if (classified) DocumentLibrary.addFields(value,row,actorId);
+            content.add(value);
         }
+        long pageTotal=byStyle?((Number)counts.remove("style_count")).longValue():total;
         var result=new LinkedHashMap<String,Object>();result.put("content",content);result.put("page",page);result.put("size",size);
-        result.put("totalElements",total);result.put("totalPages",(total+size-1)/size);result.put("counts",counts);return result;
+        result.put("totalElements",total);result.put("totalPages",(pageTotal+size-1)/size);
+        if (byStyle) result.put("styleCount",pageTotal);
+        if (classified) result.put("pendingCount",counts.remove("pending_count"));
+        result.put("counts",counts);return result;
+    }
+
+    public Map<String,Object> photoAlbums(Query q) {
+        access.requirePermission("file:read");
+        if (q.origin==null || !DocumentLibrary.ORIGINS.contains(q.origin)) throw invalid("相册来源无效");
+        int page=Math.max(1,q.page),size=Math.max(1,Math.min(q.size,48));
+        q.section="photos";
+        List<Object> args=new ArrayList<>();
+        String where=filters(q,args);
+        String cte=families()+DocumentLibrary.projection(access)+"""
+          , photos as (
+              select f.album_key,f.album_name,f.album_full_name,f.album_code,f.style_key,f.attachment_id,f.library_usage,f.created_at
+              from library f where f.library_section='photos' and f.album_origin=? and
+          """+where+")";
+        args.add(0,q.origin);
+        args.add(size);args.add((long)(page-1)*size);
+        var rows=jdbc.queryForList(cte+"""
+            , albums as (
+              select album_key "albumKey",min(album_name) name,min(album_full_name) "fullName",min(album_code) code,
+                count(*) "photoCount",case when not bool_or(style_key is null) then count(distinct style_key) end "styleCount",
+                (array_agg(attachment_id order by (library_usage='physical_photo') desc,created_at desc,attachment_id desc))[1] "coverId"
+              from photos group by album_key
+            ), totals as (
+              select count(*) albums,coalesce(sum("photoCount"),0)::bigint photos,
+                (select count(*) from library where library_section='pending') "pendingCount"
+              from albums
+            )
+            select page.*,totals.* from totals
+            left join (select * from albums order by name,"albumKey" limit ? offset ?) page on true
+            order by page.name,page."albumKey"
+            """,args.toArray());
+        var stats=rows.get(0);
+        long count=((Number)stats.get("albums")).longValue();
+        var albums=rows.stream().filter(row->row.get("albumKey")!=null).map(row->{
+            var entry=new LinkedHashMap<>(row);
+            for (String total : List.of("albums","photos","pendingCount")) entry.remove(total);
+            return entry;
+        }).toList();
+        return Map.of("content",albums,"page",page,"size",size,"totalElements",count,
+            "totalPages",(count+size-1)/size,"photoCount",stats.get("photos"),"pendingCount",stats.get("pendingCount"));
+    }
+
+    @Transactional
+    public Map<String,Object> classify(long id, ClassificationEdit edit) {
+        access.requirePermission("documents:write");
+        long root=family(id);
+        jdbc.queryForList("select attachment_id from plm_attachment where attachment_id=? for update",root);
+        var latest=jdbc.queryForList("""
+            select attachment_id from plm_attachment where deleted_flag=0 and coalesce(family_id,attachment_id)=?
+            order by created_at desc,attachment_id desc limit 1
+            """,Long.class,root);
+        if (latest.isEmpty() || latest.get(0)!=id)
+            throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN,"文件分类或版本已变化，请刷新后重试");
+        var found=jdbc.queryForList(families()+DocumentLibrary.projection(access)+
+            """
+            select attachment_id,classification_revision,detected_usage,assigned_usage,previous_usage,
+              classification_actor_id,classification_reversible,array_to_string(
+            """+DocumentLibrary.allowedSql()+",',') choices from library where doc_family=?",root);
+        if (found.isEmpty()) throw invalid("文件不在资料库中");
+        var state=found.get(0);
+        long current=((Number)state.get("classification_revision")).longValue();
+        if (((Number)state.get("attachment_id")).longValue()!=id || edit.expectedRevision()==null || edit.expectedRevision()!=current)
+            throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN,"文件分类或版本已变化，请刷新后重试");
+        long actorId=access.actorId();
+        if (edit.undo() && !DocumentLibrary.canUndo(state,actorId)) throw invalid("这次归类无法撤销，请刷新后重试");
+        String usage=edit.undo()?(String)state.get("previous_usage"):edit.usage();
+        if (usage!=null && !Arrays.asList(state.get("choices").toString().split(",")).contains(usage))
+            throw invalid("此文件无法归入所选用途");
+        long revision=jdbc.queryForObject("""
+            insert into plm_document_classification(family_id,usage,previous_usage,reversal,actor_id)
+            values(?,?,?,?,?) returning classification_id
+            """,Long.class,root,usage,state.get("assigned_usage"),edit.undo(),actorId);
+        var saved=new LinkedHashMap<String,Object>();
+        saved.put("classificationRevision",revision);saved.put("assignedUsage",usage);
+        saved.put("usage",usage==null?state.get("detected_usage"):usage);
+        return saved;
     }
 
     public List<Map<String,Object>> options(String type, String keyword, Long parentId) {

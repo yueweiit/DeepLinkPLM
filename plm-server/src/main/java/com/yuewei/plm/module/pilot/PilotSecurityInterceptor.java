@@ -75,6 +75,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   if(path.equals("/api/v1/product-research")||path.startsWith("/api/v1/product-research/")){access.requireDomesticView();access.requirePermission(read?"project:view":"documents:write");return true;}
   if(path.equals("/api/v1/mold-sales")||path.startsWith("/api/v1/mold-sales/")){access.requireDomesticView();access.requirePermission("collaboration:view");return true;}
   if(path.startsWith("/api/v1/mold-applications")){access.requirePermission("collaboration:view");return true;}
+  if(read&&path.equals("/api/v1/file-center/photo-albums")){access.requireDomesticView();access.requirePermission("file:read");return true;}
   if(path.startsWith("/api/v1/file-center/documents")||Set.of("/api/v1/file-center/reference-options","/api/v1/file-center/reference-options/page","/api/v1/file-center/reference-options/phones").contains(path)||path.equals("/api/v1/file-center/project-nodes")){access.requireDomesticView();access.requirePermission(read?"file:read":"documents:write");return true;}
   if(path.startsWith("/api/v1/pilot/tasks")){access.requirePermission("pilot:tasks");return true;}
   if(path.startsWith("/api/v1/pilot/")||path.startsWith("/api/v1/system/")){access.requireAdministrator();return true;}

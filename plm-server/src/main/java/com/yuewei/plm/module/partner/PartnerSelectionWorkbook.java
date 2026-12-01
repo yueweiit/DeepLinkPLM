@@ -25,8 +25,8 @@ public class PartnerSelectionWorkbook {
  static final List<String> HEADERS=List.of("选中","原序号","系列","款式名称","供方款号","材质","型号范围（名称或编码）","颜色范围（名称或编码）","单价","币种","起订量原文","包装原文","拟拿样合计","按报价估算","备注／拿样要求","我方款式编号","样品批次号","实物图片","原表附图","计价单位","起订数量","起订单位","起订口径","起订补充条件","配置");
  static final List<String> TECH=List.of("__rowId","__rowVersion","__exportJob","__baseVersion","__supplierCode","__refs","__rangeRefs","__selectedPairs","__pairings","__productId","__specId","__catalogDetails");
  static final List<String> CATALOG_DETAILS=List.of("thickness","features","leadTimeNote","sampleFeeNote","priceNote","priceOptions","currencySource","rawQuoteFields");
- static final String MODEL_REFERENCE_PREFIX="型号参考-";
- static final String PHYSICAL_IMAGE_PREFIX="实物图片-",SOURCE_IMAGE_PREFIX="原表附图-";
+ public static final String MODEL_REFERENCE_PREFIX="型号参考-";
+ public static final String PHYSICAL_IMAGE_PREFIX="实物图片-",SOURCE_IMAGE_PREFIX="原表附图-";
  static int imagePriority(String name){return name.startsWith(PHYSICAL_IMAGE_PREFIX)?0:name.startsWith(MODEL_REFERENCE_PREFIX)||name.startsWith(SOURCE_IMAGE_PREFIX)?2:1;}
  public record Page(String name,int index) {}
  static final String SUPPLIER_CONFLICT="工作表供应商身份不符，不能通过改名套用旧范围";

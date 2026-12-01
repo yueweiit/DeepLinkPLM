@@ -14,7 +14,10 @@ public class PartnerCatalogStyles {
  private final PartnerStore store;
  static Map<String,Object> currentData(Map<String,Object> source){var result=new LinkedHashMap<>(source);result.putAll(map(source.get("catalogCurrent")));return result;}
  String sourceSql(boolean includeDiscarded){
-  String scope=store.access.visibleSqlClause("partner","r.record_id");
+  return sourceSql(includeDiscarded,store.access.visibleSqlClause("partner","r.record_id"));
+ }
+ /** Shared projection of original supplier catalog rows. The caller supplies a server-owned scope. */
+ public static String sourceSql(boolean includeDiscarded,String scope){
   String selectionActive=includeDiscarded?"":" and coalesce(s.data->'catalogCurrent'->>'discarded',s.data->>'discarded','false')<>'true'";
   String quoteActive=includeDiscarded?"":" and coalesce(q.data->'catalogCurrent'->>'discarded',q.data->>'discarded','false')<>'true'";
   return """
