@@ -46,6 +46,7 @@ describe('existing system route now manages real accounts',()=>{
   const role=w.findAllComponents(ElSelect)[0]
   role.vm.$emit('update:modelValue','administrator');role.vm.$emit('change','administrator');await flushPromises()
   expect(w.text()).toContain('管理员拥有全部对象、所有字段、全部金额操作及账号配置权限；要收权请先切换为其他固定角色。')
+  expect(w.findAllComponents(ElCheckboxGroup)[0].text()).toBe('全部权限')
   expect(w.findAllComponents(ElCheckbox)[0].props()).toMatchObject({modelValue:true,disabled:true})
   expect(w.findAllComponents(ElCheckboxGroup).map(g=>g.props())).toEqual(expect.arrayContaining([expect.objectContaining({modelValue:['*'],disabled:true}),expect.objectContaining({modelValue:['market','engineering','logistics','mexico','production'],disabled:true})]))
   expect(w.findAllComponents(ElSelect).slice(2).every(s=>s.props('disabled'))).toBe(true)
@@ -68,6 +69,30 @@ describe('existing system route now manages real accounts',()=>{
   expect(w.findAllComponents(ElSelect)[0].props('modelValue')).toBe('administrator')
   expect(w.findAllComponents(ElCheckboxGroup)[0].props('modelValue')).toEqual(['*'])
   expect(w.findAllComponents(ElCheckbox)[0].props()).toMatchObject({modelValue:true,disabled:true})
+ })
+ it('shows operation names and submits the selected permission keys',async()=>{
+  api.getSystemUsers.mockResolvedValue([{...financeUser,roleCode:'domestic',permissions:['schedule:read']}])
+  api.getSystemRoles.mockResolvedValue([{roleCode:'domestic',permissions:['schedule:read','schedule:write','mold-application:convert'],optionalPermissions:['samples:view-all']}])
+  const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}})
+  wrappers.push(w)
+  await flushPromises()
+  await w.findAll('button').find(button=>button.text()==='编辑 / 授权')!.trigger('click')
+  await flushPromises()
+
+  const permissions=w.findAllComponents(ElCheckboxGroup)[0].findAllComponents(ElCheckbox)
+  expect(permissions.map(checkbox=>[checkbox.props('value'),checkbox.text()])).toEqual([
+    ['schedule:read','查看开模排程'],
+    ['schedule:write','编辑开模排程'],
+    ['mold-application:convert','核对关联与开模建档'],
+    ['samples:view-all','查看全部样品'],
+  ])
+  await permissions[1].get('input').setValue(true)
+  await permissions[3].get('input').setValue(true)
+  await w.findAll('button').find(button=>button.text()==='保存真实账号与授权')!.trigger('click')
+  await flushPromises()
+  expect(api.saveSystemUser).toHaveBeenCalledWith(10,expect.objectContaining({
+    permissions:['schedule:read','schedule:write','samples:view-all'],
+  }))
  })
  it('does not fabricate users when the real API fails',async()=>{api.getSystemUsers.mockRejectedValue(new Error('not connected'));const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises();expect(w.text()).toContain('真实账号加载失败');expect(w.text()).not.toContain('财务负责人')})
  it('browses authorized model objects by phone while retaining the business object ID in the pending scope',async()=>{
