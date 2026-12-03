@@ -11,6 +11,7 @@ import type {ManufacturingRelation} from '@/api/modules/manufacturing'
 import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompatiblePhoneSelector.vue'
 import ManufacturingRelationPicker from '@/views/mold/components/ManufacturingRelationPicker.vue'
 import {holeTypeNames} from '@/utils/engineeringPlan'
+import CrmCatalogSyncDialog from '@/views/project/components/CrmCatalogSyncDialog.vue'
 
 type PhoneDisplayRole='reference'|'target'
 type PhoneDisplay={name:string;roles:PhoneDisplayRole[]}
@@ -18,6 +19,12 @@ type PhoneDisplay={name:string;roles:PhoneDisplayRole[]}
 const rows=ref<MoldShareMapping[]>([]),total=ref(0),page=ref(1),loading=ref(false),saving=ref(false),error=ref(''),saveError=ref(''),canWrite=ref(false)
 const filters=reactive({keyword:'',status:'active',productLineId:undefined as number|undefined,sourcePhoneModelId:undefined as number|undefined,referencePhoneModelId:undefined as number|undefined,materialCode:'',holeType:'',structureDescription:''})
 const mobileFiltersOpen=ref(false)
+const crmSyncOpen=ref(false),crmContext=ref<number>(),crmMappingCodes=ref<string[]>([])
+function syncFinishedMappings(codes:Set<string>){
+  const mapping=finishedProductRows.value.find(row=>codes.has(row.mappingCode))
+  if(!mapping)return
+  crmContext.value=mapping.productLineId;crmMappingCodes.value=[...codes];crmSyncOpen.value=true
+}
 const activeFilterCount=computed(()=>Number(!!filters.holeType)+Number(filters.status!=='active'))
 const products=ref<{productId:number;productName:string}[]>([]),productBusy=ref(false)
 const entityRows=ref<EntityMappingRow[]>([]),entityTotal=ref(0),entityPage=ref(1),entityLoading=ref(false),entityListError=ref('')
@@ -136,6 +143,7 @@ onBeforeUnmount(()=>{++loadEpoch;++productEpoch;++entityListEpoch})
       <article v-for="row in visibleMappings" :key="row.key" class="mapping-card">
         <header><strong>{{row.code}}</strong><el-tag size="small" :type="row.status==='active'?'success':row.status==='needs_review'?'warning':'info'">{{uiText(row.status==='active'?'有效':row.status==='needs_review'?'待核对':'已停用')}}</el-tag></header>
         <dl><div><dt>{{uiText('材质')}}／{{uiText('孔型')}}</dt><dd>{{row.materialCode==='10'?'TPU':row.materialCode==='20'?'PC':row.materialCode||'—'}} · {{uiText(holeTypeNames[row.holeType as keyof typeof holeTypeNames]||row.holeType)}}</dd></div><div><dt>{{uiText('适用机型')}}</dt><dd><span v-for="[id,phone] in row.phones" :key="id">{{phone.name}}<el-tag v-for="role in phone.roles" :key="role" class="phone-role-tag" size="small" :type="role==='reference'?'success':'primary'">{{phoneRoleLabel(role)}}</el-tag></span><span v-if="!row.phones.size">—</span></dd></div><div><dt>{{uiText('共用的模具编码')}}</dt><dd><span v-for="code in row.codes" :key="code">{{code}}</span><span v-if="!row.codes.size">—</span></dd></div><div><dt>{{uiText('共用成品映射码')}}</dt><dd><span v-for="code in row.finishedCodes" :key="code">{{code}}</span><span v-if="!row.finishedCodes.size">{{uiText('成品映射待补（需 SKU、最终工序及完整模具关系）')}}</span></dd></div></dl>
+        <el-button v-if="row.finishedCodes.size && canWrite" link type="primary" @click="syncFinishedMappings(row.finishedCodes)">{{uiText('同步 CRM 共用款')}}</el-button>
       </article>
       <p v-if="!visibleMappings.length&&!loading&&!entityLoading" class="mapping-empty">{{uiText('暂无共模映射，请点击新增共模映射录入')}}</p>
     </div>
@@ -147,7 +155,9 @@ onBeforeUnmount(()=>{++loadEpoch;++productEpoch;++entityListEpoch})
       <el-table-column :label="uiText('共用的模具编码')" min-width="210"><template #default="{row}"><div v-for="code in row.codes" :key="code">{{code}}</div><span v-if="!row.codes.size">—</span></template></el-table-column>
       <el-table-column :label="uiText('共用成品映射码')" min-width="220"><template #default="{row}"><div v-for="code in row.finishedCodes" :key="code">{{code}}</div><span v-if="!row.finishedCodes.size">{{uiText('成品映射待补（需 SKU、最终工序及完整模具关系）')}}</span></template></el-table-column>
       <el-table-column :label="uiText('状态')" width="110"><template #default="{row}"><el-tag :type="row.status==='active'?'success':row.status==='needs_review'?'warning':'info'">{{uiText(row.status==='active'?'有效':row.status==='needs_review'?'待核对':'已停用')}}</el-tag></template></el-table-column>
+      <el-table-column v-if="canWrite" :label="uiText('操作')" width="145"><template #default="{row}"><el-button v-if="row.finishedCodes.size" link type="primary" @click="syncFinishedMappings(row.finishedCodes)">{{uiText('同步 CRM 共用款')}}</el-button></template></el-table-column>
     </el-table>
+    <CrmCatalogSyncDialog v-if="crmSyncOpen && crmContext" v-model="crmSyncOpen" :context-id="crmContext" :mapping-codes="crmMappingCodes"/>
     <el-pagination v-if="!error&&!entityListError" layout="total,prev,pager,next" :total="groupedMappings.length" :current-page="entityPage" :page-size="20" @current-change="entityPage=$event"/>
     <el-dialog v-model="entityDialog" :title="uiText('新增共模映射')" width="min(720px,96vw)" :close-on-click-modal="false" :close-on-press-escape="!entitySaving" :show-close="!entitySaving">
       <el-alert v-if="entityError" :title="entityError" type="error" :closable="false"/>

@@ -4414,5 +4414,22 @@
   "请填写确认依据和修改原因": "Indique la evidencia y el motivo del cambio",
   "请选择产品、手机和已有工程关系": "Seleccione producto, teléfono y una relación de ingeniería existente",
   "映射读取失败，请重试": "No se pudieron cargar las correspondencias; inténtelo de nuevo",
-  "保存失败，请重试": "No se pudo guardar; inténtelo de nuevo"
+  "保存失败，请重试": "No se pudo guardar; inténtelo de nuevo",
+  "英文名称": "Nombre en inglés",
+  "西语名称": "Nombre en español",
+  "中文描述": "Descripción en chino",
+  "英文描述": "Descripción en inglés",
+  "西语描述": "Descripción en español",
+  "是否有版本": "¿Tiene versión?",
+  "支持打印款": "Admite variantes con impresión",
+  "下单方式": "Modalidad de pedido",
+  "上架前请启用至少一种可用下单方式": "Habilite al menos una modalidad de pedido antes de publicar",
+  "不打印": "Sin impresión",
+  "打印": "Con impresión",
+  "打印 PCx2": "Impresión PCx2",
+  "二合一": "2 en 1",
+  "三合一": "3 en 1",
+  "商品标签": "Etiquetas del producto",
+  "选填": "Opcional",
+  "CRM 暂无可选标签": "No hay etiquetas disponibles en el CRM"
 }

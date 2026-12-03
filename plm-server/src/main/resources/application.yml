@@ -80,6 +80,11 @@ app:
 
 plm:
   integrations:
+    crm:
+      catalog-sync:
+        enabled: ${PLM_CRM_CATALOG_SYNC_ENABLED:false}
+        base-url: ${PLM_CRM_CATALOG_SYNC_BASE_URL:}
+        api-key: ${PLM_CRM_CATALOG_SYNC_API_KEY:}
     dingtalk:
       enabled: ${DINGTALK_INTEGRATION_ENABLED:true}
       corp-id: ${DINGTALK_CORP_ID:}

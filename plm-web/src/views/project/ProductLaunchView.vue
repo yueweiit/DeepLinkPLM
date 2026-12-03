@@ -57,6 +57,7 @@ import { archiveMoldFiles, getMoldApplication, getResearchMoldApplicationContext
 import type {EngineeringPlan} from '@/api/modules/moldApplications';
 import {getManufacturingRelation} from '@/api/modules/manufacturing';
 import MoldApplicationEditor from "@/views/mold-applications/components/MoldApplicationEditor.vue";
+import CrmCatalogSyncDialog from './components/CrmCatalogSyncDialog.vue';
 import MoldApplicationDetailDrawer from "@/views/mold-applications/components/MoldApplicationDetailDrawer.vue";
 import PhoneModelMultiSelect from "@/components/PhoneModelMultiSelect/index.vue";
 import MoldApplicationFile from "@/views/mold-applications/components/MoldApplicationFile.vue";
@@ -269,6 +270,7 @@ const moldApplicationEditor=ref<InstanceType<typeof MoldApplicationEditor>>();
 const moldApplicationDetails=ref<InstanceType<typeof MoldApplicationDetailDrawer>>();
 const otherPhoneOpening=ref(false);
 let moldApplicationEpoch=0;
+const crmListingOpen = ref(false);
 const publicationOpen = ref(false),
   publication = reactive({ reason: "", dueDate: "", risk: false });
 const workflow = computed(() => detail.value?.workflow || { version: 0 }),
@@ -2065,6 +2067,8 @@ function resultLabel(value: string) {
                     type="primary" :disabled="!detail.canLaunch"
                     @click="openTask('launch')"
                     >{{workflow.launched?uiText('调整上市资料'):uiText('确认正式上市并纳入在售')}}</el-button
+                  ><el-button v-if="workflow.launched && detail.canLaunch && user.hasPermission('product:write')"
+                    @click="crmListingOpen = true">{{ uiText('一键上架 CRM') }}</el-button
                   ><el-button
                     v-if="
                       published &&
@@ -2511,6 +2515,7 @@ function resultLabel(value: string) {
     >
     <MoldApplicationDetailDrawer ref="moldApplicationDetails" :project-id="id" research-host @edit="editDrawerApplication" @changed="applicationChanged" @deleted="applicationChanged" @other-phone="openOtherPhone"/>
     <MoldApplicationEditor :key="id" ref="moldApplicationEditor" @saved="moldApplicationSaved" @submitted="moldApplicationSubmitted" @progress="showApplicationProgress" @reuse="confirmEngineeringReuse"/>
+    <CrmCatalogSyncDialog v-if="crmListingOpen" :key="id" v-model="crmListingOpen" :context-id="id" launch/>
   </section>
 </template>
 

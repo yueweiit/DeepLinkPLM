@@ -1,0 +1,265 @@
+package com.yuewei.plm.module.integration.crm.catalog;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.module.pilot.PilotAccessService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.yuewei.plm.module.integration.crm.catalog.CrmCatalogData.invalid;
+import static com.yuewei.plm.module.integration.crm.catalog.CrmCatalogWorkflow.ORDER_MODE_REQUIRED;
+import static com.yuewei.plm.module.integration.crm.catalog.CrmCatalogWorkflow.orderModeAvailable;
+
+@Service
+@RequiredArgsConstructor
+class CrmCatalogService {
+    private static final List<String> DESCRIPTION_FIELDS = List.of("descriptionZh","descriptionEn","descriptionEs");
+    private static final int MAX_DESCRIPTION_BYTES = 65_535;
+    private final CrmCatalogClient crm;
+    private final CrmCatalogData data;
+    private final CrmCatalogStore store;
+    private final CrmCatalogWorkflow workflow;
+    private final PilotAccessService access;
+    private final ObjectMapper json;
+
+    Map<String,Object> options(long context) {
+        var line = resolve(context);
+        var all = data.skus(line,context == line.id() ? null : context,null,visibility());
+        var ids = all.stream().map(CrmCatalogData.Sku::id).toList();
+        var mappings = data.mappings(line.id()).stream().filter(m -> ids.containsAll(m.skuIds())).toList();
+        var result = new LinkedHashMap<String,Object>();
+        boolean write = access.hasPermission("product:write");
+        boolean managePublication = write && line.id()==context && line.launched() && access.hasPermission("documents:publish");
+        result.put("enabled",crm.ready());
+        result.put("canWrite",write);
+        result.put("canPublish",managePublication && line.onSale());
+        result.put("canUnpublish",managePublication);
+        result.put("product",line);
+        result.put("contextId",context);
+        result.put("skus",all.stream().map(sku -> Map.of("sku",sku,"molds",data.ordinaryMolds(line.id(),sku),
+                "linkedMoldSetIds",store.linkedMolds(Long.toString(sku.id())),
+                "inContext",line.id()==context || sku.parentId()==context || sku.id()==context)).toList());
+        result.put("mappings",mappings);
+        result.putAll(status(line.id(),ids,mappings.stream().map(CrmCatalogData.Mapping::id).toList()));
+        return result;
+    }
+
+    Map<String,Object> status(long context) {
+        var line = resolve(context);
+        var ids = data.skus(line,context == line.id() ? null : context,null,visibility()).stream().map(CrmCatalogData.Sku::id).toList();
+        var mappings = data.mappings(line.id()).stream().filter(m -> ids.containsAll(m.skuIds()))
+                .map(CrmCatalogData.Mapping::id).toList();
+        return status(line.id(),ids,mappings);
+    }
+
+    private Map<String,Object> status(long product, List<Long> visible, List<Long> mappings) {
+        var receiptRows = store.receipts(product).stream().filter(row ->
+                row.get("localSkuId") instanceof Number sku && visible.contains(sku.longValue()) ||
+                row.get("mappingId") instanceof Number mapping && mappings.contains(mapping.longValue())).toList();
+        var status = new LinkedHashMap<String,Object>();
+        status.put("jobs",store.latest(product));
+        status.put("receipts",receiptRows);
+        status.put("modelSync",store.modelStatus(product));
+        status.put("link",store.product(product));
+        return status;
+    }
+
+    Map<String,Object> dictionaries(long context) {
+        resolve(context);
+        return remote(() -> Map.of("catalog",crm.catalog(),"brands",crm.brands()));
+    }
+
+    JsonNode candidates(long context, String keyword, int page) {
+        resolve(context);
+        access.requirePermission("product:write");
+        if (keyword.length()>120 || page<1) throw invalid("CRM 查询条件无效");
+        return remote(() -> crm.candidates(keyword,page));
+    }
+
+    Map<String,Object> skuCandidates(long context, String seriesId) {
+        resolve(context);
+        access.requirePermission("product:write");
+        if (seriesId.isBlank() || seriesId.length()>128) throw invalid("请选择 CRM 产品系列");
+        return remote(() -> {
+            var product = crm.series(seriesId);
+            JsonNode effective = product.path("catalogConfig");
+            if (effective.isTextual() && !effective.asText().isBlank()) effective=store.read(effective.asText());
+            return Map.of("records",workflow.seriesSkus(seriesId),"config",effective);
+        });
+    }
+
+    Map<String,Object> submit(long context, ObjectNode input) {
+        var line = resolve(context);
+        access.requirePermission("product:write");
+        if (!crm.ready()) throw invalid("CRM 商品同步尚未启用");
+        String action = input.path("action").asText("");
+        String request = input.path("requestId").asText("");
+        if (!request.matches("[A-Za-z0-9_-]{8,80}") || !Set.of("UPDATE","PUBLISH","UNPUBLISH").contains(action)) {
+            throw invalid("CRM 同步操作无效");
+        }
+        boolean create = input.path("createProduct").asBoolean(false);
+        if (!"UPDATE".equals(action) || create) {
+            access.requirePermission("documents:publish");
+            if (line.id()!=context || !line.launched() || (!"UNPUBLISH".equals(action) && !line.onSale())) {
+                throw invalid("请先确认当前正式资料包的上市");
+            }
+        }
+        ObjectNode payload = json.createObjectNode().put("createProduct",create);
+        copyStrings(input,payload,List.of("existingCrmProductId","seriesCode","mainImage","images"),4000);
+        String existingProductId = payload.path("existingCrmProductId").asText("");
+        if (input.path("bindProductOnly").asBoolean()) {
+            if (!"UPDATE".equals(action) || create || existingProductId.isBlank()
+                    || !input.path("skus").isEmpty() || !input.path("mappingIds").isEmpty()) {
+                throw invalid("请单独选择要绑定的已有 CRM 商品");
+            }
+            var binding = json.createObjectNode().put("existingCrmProductId",existingProductId).put("bindProductOnly",true);
+            return Map.of("jobId",store.enqueue(line.id(),request,action,binding,access.actorId()));
+        }
+        if (create && !existingProductId.isBlank()) throw invalid("请选择新建或绑定已有商品");
+        if (create) copyNewProductSettings(input,payload);
+        if (input.has("catalog")) {
+            var catalog = json.createObjectNode();
+            for (String field : List.of("templateId","templateRevision","source","supplierIds","tagIds","sales","newProduct")) {
+                if (input.path("catalog").has(field)) catalog.set(field,input.path("catalog").get(field));
+            }
+            if (!catalog.isEmpty()) payload.set("catalog",catalog);
+        }
+        if (create && payload.path("catalog").path("templateId").asText("").isBlank()) throw invalid("请选择 CRM 规格模板");
+        if (create) validateOrderModes(payload,action);
+        if ("UNPUBLISH".equals(action)) {
+            return Map.of("jobId",store.enqueue(line.id(),request,action,payload,access.actorId()));
+        }
+
+        var visible = data.skus(line,context == line.id() ? null : context,null,visibility());
+        var rows = json.createArrayNode();
+        var chosen = new HashSet<Long>();
+        for (JsonNode selection : input.path("skus")) {
+            long id = selection.path("skuId").asLong();
+            if (!chosen.add(id)) throw invalid("所选 SKU 重复");
+            var sku = visible.stream().filter(s -> s.id()==id).findFirst()
+                    .orElseThrow(() -> invalid("请选择当前产品的正式成品 SKU"));
+            var row = rows.addObject().put("skuId",id).put("itemCode",sku.itemCode());
+            copyStrings(selection,row,List.of("crmSkuId","crmBrandId","version","comboName"),128);
+            String status = selection.path("status").asText("");
+            if (!status.isBlank() && !Set.of("ACTIVE","INACTIVE").contains(status)) throw invalid("SKU 启用状态无效");
+            if (!status.isBlank()) row.put("status",status);
+            if (selection.has("specValues")) {
+                if (!selection.path("specValues").isObject()) throw invalid("请选择有效的 CRM 规格值");
+                row.set("specValues",selection.get("specValues"));
+            }
+            if (selection.path("moldSetIds").isArray()) {
+                var local = data.ordinaryMolds(line.id(),sku).stream().map(CrmCatalogData.Mold::id).toList();
+                var moldIds = new java.util.LinkedHashSet<Long>();
+                for (JsonNode set : selection.path("moldSetIds")) {
+                    long mold = set.asLong();
+                    if (!local.contains(mold)) throw invalid("所选实物套与 SKU 的适配关系不一致");
+                    access.requireMold(mold);
+                    moldIds.add(mold);
+                }
+                row.set("moldSetIds",json.valueToTree(moldIds));
+            }
+        }
+        payload.set("skus",rows);
+        var mappings = data.mappings(line.id());
+        var mappingIds = new ArrayList<Long>();
+        for (JsonNode member : input.path("mappingIds")) {
+            long id = member.asLong();
+            if (mappingIds.contains(id)) throw invalid("所选共用成品映射重复");
+            var mapping = mappings.stream().filter(m -> m.id()==id).findFirst()
+                    .orElseThrow(() -> invalid("请选择当前产品有效的共用成品映射"));
+            if (mapping.moldSetIds().isEmpty()) throw invalid("共用成品映射缺少有效的实物套");
+            mapping.skuIds().forEach(access::requireProduct);
+            mapping.moldSetIds().forEach(access::requireMold);
+            mappingIds.add(id);
+        }
+        payload.set("mappingIds",json.valueToTree(mappingIds));
+        if (rows.isEmpty() && mappingIds.isEmpty() && (create || !"PUBLISH".equals(action))) {
+            throw invalid("请选择要同步的正式普通 SKU 或共用成品映射");
+        }
+        return Map.of("jobId",store.enqueue(line.id(),request,action,payload,access.actorId()));
+    }
+
+    Map<String,Object> retry(long context, long jobId) {
+        var line = resolve(context);
+        access.requirePermission("product:write");
+        if (!crm.ready()) throw invalid("CRM 商品同步尚未启用");
+        var payload = store.retryPayload(line.id(),jobId);
+        if (payload.path("createProduct").asBoolean() ||
+                Set.of("PUBLISH","UNPUBLISH").contains(payload.path("taskAction").asText())) {
+            access.requirePermission("documents:publish");
+            if (line.id()!=context) throw invalid("请在新品研发的正式上市入口重试");
+        }
+        for (JsonNode row : payload.path("skus")) access.requireProduct(row.path("skuId").asLong());
+        for (JsonNode id : payload.path("mappingIds")) {
+            var mapping = data.mappings(line.id()).stream().filter(m -> m.id()==id.asLong()).findFirst()
+                    .orElseThrow(() -> invalid("共用成品映射已变更，请重新提交"));
+            mapping.skuIds().forEach(access::requireProduct);
+        }
+        store.retry(line.id(),jobId,access.actorId());
+        return Map.of("jobId",jobId);
+    }
+
+    private CrmCatalogData.Product resolve(long context) {
+        access.requireDomesticView();
+        if (!access.hasPermission("project:view")) access.requirePermission("collaboration:view");
+        access.requireProduct(context);
+        long product = data.productId(context);
+        access.requireProduct(product);
+        return data.product(product);
+    }
+
+    private String visibility() {
+        return " and " + access.visibleSqlClause("product","s.product_id");
+    }
+
+    private void copyNewProductSettings(JsonNode input, ObjectNode payload) {
+        copyStrings(input,payload,List.of("name","seriesNameEn","seriesNameEs"),128);
+        if (payload.has("name") && payload.path("name").asText().isBlank()) throw invalid("请填写商品中文名称");
+        copyStrings(input,payload,DESCRIPTION_FIELDS,MAX_DESCRIPTION_BYTES);
+        for (String field : DESCRIPTION_FIELDS) {
+            if (payload.path(field).asText("").getBytes(StandardCharsets.UTF_8).length > MAX_DESCRIPTION_BYTES) {
+                throw invalid("CRM 商品描述超出字段长度 " + field);
+            }
+        }
+        if (input.has("hasVersion")) {
+            if (!input.get("hasVersion").isBoolean()) throw invalid("是否有版本必须为布尔值");
+            payload.set("hasVersion",input.get("hasVersion"));
+        }
+    }
+
+    private void validateOrderModes(ObjectNode payload, String action) {
+        var modes = payload.path("catalog").path("sales").path("orderModes");
+        if (modes.isMissingNode()) return;
+        if (!modes.isArray()) throw invalid("CRM 下单方式必须为列表");
+        if (modes.isEmpty() && "PUBLISH".equals(action)) throw invalid(ORDER_MODE_REQUIRED);
+        boolean printing = payload.path("hasVersion").asBoolean();
+        for (JsonNode mode : modes) {
+            String value = mode.asText();
+            if (!orderModeAvailable(value,true)) throw invalid("CRM 下单方式无效");
+            if (!orderModeAvailable(value,printing)) throw invalid("请先启用商品打印款再选择打印类下单方式");
+        }
+    }
+
+    private void copyStrings(JsonNode from, ObjectNode to, List<String> names, int limit) {
+        for (String name : names) {
+            if (!from.has(name)) continue;
+            JsonNode value = from.get(name);
+            if (!value.isTextual() || value.asText().length()>limit) throw invalid("CRM 字段格式无效 "+name);
+            to.put(name,value.asText().strip());
+        }
+    }
+
+    private <T> T remote(java.util.function.Supplier<T> operation) {
+        try { return operation.get(); }
+        catch (CrmCatalogClient.Failure failure) { throw invalid(failure.getMessage()); }
+    }
+}

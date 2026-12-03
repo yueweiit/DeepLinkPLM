@@ -2,6 +2,7 @@
 import { t as uiText } from '@/locales'
 
 import MoldHistoryReconciliation from '@/views/mold-applications/components/MoldHistoryReconciliation.vue'
+import CrmCatalogSyncDialog from './components/CrmCatalogSyncDialog.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -17,6 +18,7 @@ import { useUserStore } from '@/stores/user'
 import { Filter, MoreFilled, Search } from '@element-plus/icons-vue'
 const getErrorMessage=(e:unknown)=>e instanceof Error?e.message:'项目读取失败，请重试'
 const historyReview=ref(false)
+const crmProject=ref<Pick<ProjectOverview,'projectId'|'projectName'>>(),crmSyncOpen=ref(false)
 const route=useRoute(),router=useRouter(),workspace=useCollaborationWorkspace(),finance=useFinanceWorkspace(),user=useUserStore()
 const view=ref<ProjectView|'unlinked'>(route.query.tab==='archived'?'completed':route.query.tab==='abandoned'?'stopped':route.query.tab==='all_projects'?'all':'active'),kind=ref<'all'|ProjectKind>('all'),keyword=ref(''),page=ref(1),size=ref(50),loading=ref(false),error=ref('')
 const data=ref<WorkbenchPage>(),unlinked=ref<MoldApplication[]>([]),unlinkedTotal=ref(0),overview=ref<ProjectOverview>(),drawer=ref(false),detailLoading=ref(false),mobileFiltersExpanded=ref(false)
@@ -88,6 +90,7 @@ onMounted(()=>void load())
     <el-drawer v-model="drawer" :title='uiText("项目业务总览")' size="min(940px, 96vw)" @closed="close">
       <div v-loading="detailLoading" class="overview"><template v-if="overview">
         <h2>{{overview.projectName}}</h2><p>{{kindName(overview.projectKind)}} · {{overview.projectCode}}{{ uiText(" · 登记 ") }}{{date(overview.registeredAt)}}</p>
+        <el-button v-if="overview.productType==='model_variant' && user.hasPermission('product:write')" @click="crmProject=overview;crmSyncOpen=true">{{ uiText('同步 CRM') }}</el-button>
         <el-alert v-if="overview.stopReason" :title="uiText('项目已停止：')+overview.stopReason" type="warning" :closable="false"/>
         <el-alert v-if="overview.historicalRecord" :title='uiText("此记录是历史产品资料，未登记为开发项目，不计入项目统计。")' type="info" :closable="false"/>
         <dl><div><dt>{{ uiText("所属产品") }}</dt><dd>{{overview.productLineName||uiText('待关联')}}</dd></div><div><dt>{{ uiText("标准手机") }}</dt><dd>{{overview.phoneName||uiText('未关联')}} · {{overview.phoneModelCode||uiText('编码待分配')}}</dd></div><div><dt>{{ uiText("负责人 / 交期") }}</dt><dd>{{overview.ownerName||uiText('待指定')}} / {{date(overview.expectedDeliveryDate)}}</dd></div><div><dt>{{ uiText("主进度") }}</dt><dd>{{overview.phase}}</dd></div><div><dt>{{ uiText("人工流程节点") }}</dt><dd>{{overview.flowNode}} <el-button link type="primary" @click="section('project_flow')">{{ uiText("查看流程") }}</el-button></dd></div><div><dt>{{ uiText("下一步") }}</dt><dd>{{overview.nextStep}}</dd></div></dl>
@@ -100,6 +103,8 @@ onMounted(()=>void load())
       </template></div>
     </el-drawer>
     <MoldHistoryReconciliation v-model="historyReview"/>
+    <CrmCatalogSyncDialog v-if="crmSyncOpen && crmProject" v-model="crmSyncOpen"
+      :context-id="crmProject.projectId" :model-project-name="crmProject.projectName"/>
   </section>
 </template>
 <style scoped>
