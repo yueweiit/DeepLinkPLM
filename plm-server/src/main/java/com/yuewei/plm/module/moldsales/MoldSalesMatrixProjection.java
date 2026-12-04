@@ -28,13 +28,25 @@ final class MoldSalesMatrixProjection {
             default->true;
         };
     }
-    @SuppressWarnings("unchecked")
     static List<Map<String,Object>> rows(List<Map<String,Object>> groups,Map<Long,List<Map<String,Object>>> coverage,List<Map<String,Object>> phones,List<Map<String,Object>> products,List<Long> selected,Long brandId,String keyword,String filter,boolean connected){
         return rows(groups,coverage,phones,products,selected,brandId,keyword,filter,connected,null);
     }
-    @SuppressWarnings("unchecked")
     static List<Map<String,Object>> rows(List<Map<String,Object>> groups,Map<Long,List<Map<String,Object>>> coverage,List<Map<String,Object>> phones,List<Map<String,Object>> products,List<Long> selected,Long brandId,String keyword,String filter,boolean connected,List<String> selectedKeys){
-        var allowed=new LinkedHashMap<String,Map<String,Object>>();for(var p:products){String key=MoldSalesHistoricalProjection.productKey(p);if(selectedKeys==null?(selected==null||p.get("productLineId")!=null&&selected.contains(id(p.get("productLineId")))):selectedKeys.contains(key))allowed.put(key,p);}
+        return rows(groups,coverage,phones,selectedProducts(products,selected,selectedKeys),brandId,keyword,filter,connected);
+    }
+    static Map<String,Map<String,Object>> selectedProducts(List<Map<String,Object>> products,List<Long> ids,List<String> keys) {
+        var selected=new LinkedHashMap<String,Map<String,Object>>();
+        for(var product:products) {
+            String key=MoldSalesHistoricalProjection.productKey(product);
+            boolean included=keys==null
+                ? ids==null||product.get("productLineId")!=null&&ids.contains(id(product.get("productLineId")))
+                : keys.contains(key);
+            if (included) selected.put(key,product);
+        }
+        return selected;
+    }
+    @SuppressWarnings("unchecked")
+    static List<Map<String,Object>> rows(List<Map<String,Object>> groups,Map<Long,List<Map<String,Object>>> coverage,List<Map<String,Object>> phones,Map<String,Map<String,Object>> allowed,Long brandId,String keyword,String filter,boolean connected){
         var rows=new LinkedHashMap<String,Map<String,Object>>();var seenGroups=new HashSet<String>();
         for(var g:groups){long productId=id(g.get("productLineId"));String product=MoldSalesHistoricalProjection.productKey(g),sourceGroupKey=MoldSalesHistoricalProjection.groupKey(g);if(!allowed.containsKey(product)||brandId!=null&&!ids(g.get("brandIds")).contains(brandId)||!matches(g,keyword,filter)||!seenGroups.add(sourceGroupKey))continue;
             String key=Objects.toString(g.get("rowKey"));var row=rows.computeIfAbsent(key,k->row(k,g.get("brandIds"),g.get("brandNames"),g.get("modelNames"),g.get("canonicalPhoneCodes"),g.get("phoneModelIds"),g.get("modelKind")));
@@ -71,6 +83,18 @@ final class MoldSalesMatrixProjection {
             row.put("totalSalesQuantity",connected?total:null);for(var cell:records(row.get("cells")))addSources(row,cell);row.put("historyReviewRows",records(row.get("cells")).stream().mapToLong(c->id(c.get("historyReviewRows"))).sum());result.add(row);
         }
         MoldSalesRules.sortRows(result,"quantityDesc",false);return result;
+    }
+    static void sortByProduct(List<Map<String,Object>> rows,String productKey,boolean ascending) {
+        var quantities=new HashMap<Object,BigDecimal>();
+        for (var row:rows) {
+            for (var cell:records(row.get("cells"))) {
+                if (!productKey.equals(MoldSalesHistoricalProjection.productKey(cell))) continue;
+                var value=cell.get("salesQuantity");
+                if (value!=null) quantities.put(row.get("rowKey"),quantity(value));
+                break;
+            }
+        }
+        MoldSalesRules.sortRows(rows,Comparator.comparing(row->quantities.get(row.get("rowKey")),MoldSalesRules.knownValuesFirst(ascending)));
     }
     static List<Map<String,Object>> productTotals(List<Map<String,Object>> rows,boolean connected){
         var totals=new LinkedHashMap<String,Map<String,Object>>();

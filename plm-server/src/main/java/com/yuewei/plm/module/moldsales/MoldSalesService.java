@@ -300,9 +300,21 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> matrix(int page,int size,String keyword,String filter,Long brandId,List<Long> productLineIds,String view,List<String> productKeys,String sort){
-        checkSort(sort);checkPage(page,size,filter,view);var data=salesData(view);var catalog=catalog();var groups=records(data.get("content"));catalog.enrich(groups);
-        var rows=MoldSalesMatrixProjection.rows(groups,catalog.coverage(),catalog.phones(),catalog.productsIncluding(groups),productLineIds,brandId,keyword,filter,Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected")),productKeys);
-        MoldSalesRules.sortRows(rows,sort,view.equals("production"));boolean connected=Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected"));var productTotals=MoldSalesMatrixProjection.productTotals(rows,connected);data.put("productTotals",productTotals);
+        return matrix(page,size,keyword,filter,brandId,productLineIds,view,productKeys,sort,null,"desc");
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> matrix(int page,int size,String keyword,String filter,Long brandId,List<Long> productLineIds,String view,List<String> productKeys,String sort,String sortProductKey,String sortDirection){
+        checkSort(sort);checkPage(page,size,filter,view);
+        require("asc".equals(sortDirection)||"desc".equals(sortDirection),"排序方向无效");
+        boolean ascending="asc".equals(sortDirection);
+        var data=salesData(view);var catalog=catalog();var groups=records(data.get("content"));catalog.enrich(groups);
+        var selected=MoldSalesMatrixProjection.selectedProducts(catalog.productsIncluding(groups),productLineIds,productKeys);
+        require(sortProductKey==null||selected.containsKey(sortProductKey),"排序产品不在已选产品中");
+        boolean connected=Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected"));
+        var rows=MoldSalesMatrixProjection.rows(groups,catalog.coverage(),catalog.phones(),selected,brandId,keyword,filter,connected);
+        if (sortProductKey==null) MoldSalesRules.sortRows(rows,sort,view.equals("production"),ascending);
+        else MoldSalesMatrixProjection.sortByProduct(rows,sortProductKey,ascending);
+        var productTotals=MoldSalesMatrixProjection.productTotals(rows,connected);data.put("productTotals",productTotals);
         data.put("totalSalesQuantity",connected?productTotals.stream().map(total->decimal(total.get("salesQuantity"))).filter(Objects::nonNull).reduce(BigDecimal.ZERO,BigDecimal::add):null);data.put("totalOrderQuantity",data.get("totalSalesQuantity"));if(connected)data.put("sourceBreakdown",sourceTotals(productTotals));data.put("historyReviewRows",rows.stream().mapToLong(r->number(r.get("historyReviewRows"))).sum());return paginate(data,rows,page,size);
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)

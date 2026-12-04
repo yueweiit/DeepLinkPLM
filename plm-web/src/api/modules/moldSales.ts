@@ -14,6 +14,12 @@ export interface SalesArchiveSource {file:string;sha256:string;rows:number;detai
 export interface UnmatchedSales {repairType?:'self'|'purchased';missingEvidence?:string[];repairEntries?:{label:string;path:string}[];sourceItemCodes?:string[];localSkuIds?:number[];partnerSpecIds?:number[];productLineIds?:number[];codeItemIds?:number[];styleCode:string;phoneCode:string;quantity:number;lines:number;names?:string[];websiteNames?:string[];candidateLabels?:string[];candidateIds?:number[];reviewReason?:string}
 export type SalesModelKind='single'|'shared'|'unresolved'
 export type MoldSalesSort='phoneCodeDesc'|'openedDateDesc'|'quantityDesc'
+export type MoldSalesSortDirection = 'asc' | 'desc'
+export interface MoldSalesMatrixOrder {
+  sort: MoldSalesSort
+  direction: MoldSalesSortDirection
+  productKey?: string
+}
 export interface MoldOpeningDate {openedDate?:string|null;openedDateSource?:'recorded'|'first_order'|null}
 export interface MoldSalesGroup extends MoldOpeningDate {sourceGroupKey?:string;productKey?:string;readonly?:boolean;sourceOnly?:boolean;productName?:string;canonicalModelNames?:string[];brandIds?:number[];brandNames?:string[];phoneModelIds?:number[];modelKind?:SalesModelKind;coverageState?:string;coverageLabel?:string;delivery?:{pendingQuantity:number|null;partialOrderQuantity:number|null};salesAliases?:SalesAlias[];production?:ProductionTotals;productionRecords?:ProductionRecord[];groupId:number|null;itemIds:number[];productLineId:number|null;styleName:string;styleCode:string;phoneCodes:string[];modelNames:string[];physicalSets:number|null;salesQuantity:number|null;sourceBreakdown?:SalesSourceBreakdown;hasCostBasis:boolean;unmapped:boolean;cost?:MoldCost;costConflict?:boolean;canWriteCost?:boolean}
 export interface SyncJob {id?:string;status:'idle'|'running'|'completed'|'failed';message?:string;kind?:'archive'|'crm'|'historyReview';sourceHash?:string;resultUnknown?:boolean}

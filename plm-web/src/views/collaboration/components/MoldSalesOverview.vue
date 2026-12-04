@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as uiText } from '@/locales'
 
-import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {Filter,Search} from '@element-plus/icons-vue'
@@ -23,9 +23,32 @@ const options=computed(()=>metadata.value.products),brands=computed(()=>metadata
 const defaultKeys=computed(()=>production.value?options.value.map(productKey):(metadata.value.defaultProductKeys??(metadata.value.defaultProductLineIds?options.value.filter(p=>p.productLineId!=null&&metadata.value.defaultProductLineIds!.includes(p.productLineId)).map(productKey):options.value.slice(0,4).map(productKey))))
 const selectedKeys=computed(()=>(preferences.savedProductKeys.value??(preferences.savedProductLineIds.value===undefined?defaultKeys.value:options.value.filter(p=>p.productLineId!=null&&preferences.savedProductLineIds.value!.includes(p.productLineId)).map(productKey))).filter(key=>options.value.some(p=>productKey(p)===key)))
 const selectedProductScopeChanged=computed(()=>{const selected=[...selectedKeys.value].sort(),defaults=[...defaultKeys.value].sort();return selected.length!==defaults.length||selected.some((key,index)=>key!==defaults[index])})
-const activeMobileFilterCount=computed(()=>Number(preferences.sort.value!=='phoneCodeDesc')+Number(brandId.value!=null)+Number(filter.value!=='all')+Number(selectedProductScopeChanged.value))
 const selectedProducts=computed(()=>selectedKeys.value.map(key=>options.value.find(p=>productKey(p)===key)!).filter(Boolean))
 const selectedIds=computed(()=>selectedProducts.value.flatMap(p=>p.productLineId==null?[]:[p.productLineId]))
+const matrixOrder=computed<api.MoldSalesMatrixOrder>(()=>{
+ const order=preferences.matrixOrder.value
+ if(!order)return {sort:preferences.sort.value,direction:'desc'}
+ return !order.productKey||selectedKeys.value.includes(order.productKey)?order:{sort:'phoneCodeDesc',direction:'desc'}
+})
+const sortKey=computed(()=>presentation.value==='matrix'?(matrixOrder.value.productKey??matrixOrder.value.sort):preferences.sort.value)
+const sortDirection=computed(()=>presentation.value==='matrix'?matrixOrder.value.direction:'desc')
+const activeMobileFilterCount=computed(()=>Number(sortKey.value!=='phoneCodeDesc'||sortDirection.value==='asc')+Number(brandId.value!=null)+Number(filter.value!=='all')+Number(selectedProductScopeChanged.value))
+const baseSortOptions=computed<{value:api.MoldSalesSort;label:string}[]>(()=>presentation.value==='matrix'
+ ? [{value:'phoneCodeDesc',label:uiText('型号编码')},{value:'openedDateDesc',label:uiText('开模日期')},{value:'quantityDesc',label:uiText('已选产品合计')}]
+ : [{value:'phoneCodeDesc',label:uiText('型号编码：新到旧')},{value:'openedDateDesc',label:uiText('开模日期：新到旧')},{value:'quantityDesc',label:production.value?uiText('累计产量：多到少'):uiText('累计订单：多到少')}])
+function sortLabel(key:string,label:string){
+ return presentation.value==='matrix'&&key===sortKey.value?label+(sortDirection.value==='asc'?' ↑':' ↓'):label
+}
+function chooseSort(key:string,toggle=false){
+ const base=baseSortOptions.value.find(option=>option.value===key)
+ if(presentation.value!=='matrix'){
+  if(base)preferences.chooseSort(base.value)
+  return
+ }
+ if(!base&&!selectedKeys.value.includes(key))return
+ const direction=toggle&&key===sortKey.value&&sortDirection.value==='desc'?'asc':'desc'
+ preferences.chooseMatrixOrder(base?{sort:base.value,direction}:{sort:'phoneCodeDesc',productKey:key,direction})
+}
 const filteredProducts=computed(()=>options.value.filter(p=>`${p.productName} ${p.productCode||''} ${p.styleCode||''}`.toLowerCase().includes(productSearch.value.trim().toLowerCase())))
 const current=computed(()=>presentation.value==='matrix'?matrix.value:data.value)
 const choiceOpen=ref(false),choiceRows=ref<{groupId?:number;sourceGroupKey?:string;applicationId?:number;itemId?:number;productName:string;modelNames:string[];phoneCodes:string[];salesQuantity?:number|null}[]>([])
@@ -68,11 +91,45 @@ const eligibility:Record<string,string>={eligible:'计入销量',not_finished_st
 const orderStates:Record<string,string>={closed:'已完成',deal:'生产中',fully_shipped:'全部发货',partial_shipped:'部分发货',cancelled:'已取消',pending:'待审核',confirmed:'已确认',confirmed_deposit_push_production:'定金确认，已下推生产',sales_confirmed_pending_finance:'销售已确认，待财务',production_completed_pending_final_payment:'生产完成，待尾款',pending_shipment:'待发货',partial_arrived:'部分到货',fully_arrived:'全部到货'}
 async function load(){
  if(!ready.value||readyAuth!==user.token||readyOwner!==user.profile?.userId)return
- const ticket=++epoch,auth=user.token;loading.value=true;error.value=''
- const params={page:page.value,size:size.value,keyword:keyword.value.trim(),filter:filter.value,brandId:brandId.value,sort:preferences.sort.value,...(options.value.some(p=>p.productKey)?{productKeys:selectedKeys.value.join(',')}:{productLineIds:selectedIds.value.join(',')}),itemId:Number(route.query.itemId)||undefined,...(production.value?{view:'production'}:{})}
- try{const r=presentation.value==='matrix'?await api.getMoldSalesMatrix(params):await api.getMoldSales(params);if(ticket!==epoch||auth!==user.token)return;if(presentation.value==='matrix')matrix.value=r as api.MoldSalesMatrixPage;else data.value=r as api.SalesPage;job.value=r.status.job;if(job.value?.status==='running')schedulePoll()}catch(e){if(ticket===epoch&&auth===user.token)error.value=e instanceof Error?e.message:'读取失败，请重试'}finally{if(ticket===epoch)loading.value=false}
+ const ticket=++epoch,auth=user.token,isMatrix=presentation.value==='matrix'
+ loading.value=true;error.value=''
+ const params={page:page.value,size:size.value,keyword:keyword.value.trim(),filter:filter.value,brandId:brandId.value,
+  ...(options.value.some(p=>p.productKey)?{productKeys:selectedKeys.value.join(',')}:{productLineIds:selectedIds.value.join(',')})}
+ try{
+  const result=isMatrix
+   ? await api.getMoldSalesMatrix({...params,sort:matrixOrder.value.sort,sortDirection:matrixOrder.value.direction,sortProductKey:matrixOrder.value.productKey})
+   : await api.getMoldSales({...params,sort:preferences.sort.value,itemId:Number(route.query.itemId)||undefined,...(production.value?{view:'production'}:{})})
+  if(ticket!==epoch||auth!==user.token||readyOwner!==user.profile?.userId)return
+  if(isMatrix)matrix.value=result as api.MoldSalesMatrixPage
+  else data.value=result as api.SalesPage
+  job.value=result.status.job;if(job.value?.status==='running')schedulePoll()
+ }catch(e){
+  if(ticket===epoch&&auth===user.token&&readyOwner===user.profile?.userId){
+   if(isMatrix)matrix.value=undefined
+   error.value=e instanceof Error?e.message:'读取失败，请重试'
+  }
+ }finally{if(ticket===epoch)loading.value=false}
 }
-async function refresh(){const ticket=++optionsEpoch,auth=user.token;ready.value=false;loading.value=true;try{const value=await api.getMoldSalesOptions();if(ticket!==optionsEpoch||auth!==user.token)return;metadata.value=value;if(preferences.savedProductKeys.value===undefined&&preferences.savedProductLineIds.value===undefined)chooseProducts(defaultKeys.value);if(brandId.value&&!value.brands.some(b=>b.brandId===Number(brandId.value)))brandId.value=undefined;readyAuth=auth;readyOwner=user.profile?.userId;ready.value=true;await load()}catch(e){if(ticket===optionsEpoch&&auth===user.token){error.value=e instanceof Error?e.message:'产品与品牌读取失败，请重试';loading.value=false}}}
+async function refresh(){
+ const ticket=++optionsEpoch,auth=user.token,owner=user.profile?.userId
+ ready.value=false;loading.value=true
+ try{
+  const value=await api.getMoldSalesOptions()
+  if(ticket!==optionsEpoch||auth!==user.token||owner!==user.profile?.userId)return
+  metadata.value=value
+  if(preferences.savedProductKeys.value===undefined&&preferences.savedProductLineIds.value===undefined)chooseProducts(defaultKeys.value)
+  if(brandId.value&&!value.brands.some(b=>b.brandId===Number(brandId.value)))brandId.value=undefined
+  // Let changed selections reset the page while the option refresh still owns the request.
+  await nextTick()
+  if(ticket!==optionsEpoch||auth!==user.token||owner!==user.profile?.userId)return
+  readyAuth=auth;readyOwner=owner;ready.value=true
+  await load()
+ }catch(e){
+  if(ticket===optionsEpoch&&auth===user.token&&owner===user.profile?.userId){
+   error.value=e instanceof Error?e.message:'产品与品牌读取失败，请重试';loading.value=false
+  }
+ }
+}
 async function refreshStatistics(){
  if(recalculating.value||isRunning.value)return
  const auth=user.token;recalculating.value=true;error.value=''
@@ -83,7 +140,7 @@ async function refreshStatistics(){
 function reset(){page.value=1;void load()}
 watch(keyword,()=>{clearTimeout(timer);timer=setTimeout(reset,300)})
 watch(()=>workspace.revision,()=>{void refresh();if(detailOpen.value&&detail.value)void loadDetail()});
-watch([filter,brandId,size,presentation,()=>preferences.sort.value,()=>selectedKeys.value.join(',')],reset,{flush:'sync'});watch(()=>route.query.itemId,reset)
+watch([filter,brandId,size,presentation,sortKey,sortDirection,()=>selectedKeys.value.join(','),()=>route.query.itemId],reset)
 function openGroup(target:number|string,tab='orders'){detailTarget.value=target;detail.value=undefined;detailOpen.value=true;detailPage.value=1;detailTab.value=tab;return loadDetail(target)}
 function matrixChoices(cell:api.MoldSalesMatrixCell,row:api.MoldSalesMatrixRow){
  const productName=options.value.find(p=>productKey(p)===productKey(cell))?.productName||'产品'
@@ -152,18 +209,21 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
    <el-button class="mobile-filter-search" type="primary" :icon="Search" :aria-label='uiText("查询")' :title='uiText("查询")' @click="reset"/>
    <el-button class="mobile-filter-toggle" :type="mobileFiltersExpanded||activeMobileFilterCount?'primary':'default'" :icon="Filter" :aria-label='uiText("更多筛选")' :title='uiText("更多筛选")' :aria-expanded="mobileFiltersExpanded" @click="mobileFiltersExpanded=!mobileFiltersExpanded"><span v-if="activeMobileFilterCount" class="mobile-filter-count">{{activeMobileFilterCount}}</span></el-button>
    <div class="filters__advanced">
-   <el-select :model-value="preferences.sort.value" :aria-label='uiText("排序方式")' size="small" @update:model-value="preferences.chooseSort"><el-option value="phoneCodeDesc" :label='uiText("型号编码：新到旧")'/><el-option value="openedDateDesc" :label='uiText("开模日期：新到旧")'/><el-option value="quantityDesc" :label="production?uiText('累计产量：多到少'):uiText('累计订单：多到少')"/></el-select>
+   <el-select :model-value="sortKey" :aria-label='uiText("排序方式")' size="small" @update:model-value="chooseSort">
+    <el-option v-for="option in baseSortOptions" :key="option.value" :value="option.value" :label="sortLabel(option.value,option.label)"/>
+    <el-option v-for="product in presentation==='matrix'?selectedProducts:[]" :key="productKey(product)" :value="productKey(product)" :label="sortLabel(productKey(product),product.productName)"/>
+   </el-select>
    <el-select v-model="brandId" :aria-label='uiText("品牌筛选")' size="small" clearable :placeholder='uiText("全部品牌")'><el-option v-for="b in brands" :key="b.brandId" :value="b.brandId" :label="b.brandName"/></el-select>
    <el-popover v-model:visible="productsOpen" placement="bottom-start" :width="330" trigger="click" @show="refresh"><template #reference><el-button class="product-picker" size="small">{{presentation==='matrix'?uiText('产品列'):uiText('产品筛选')}}{{ uiText(" · 已选 ") }}{{selectedKeys.length}} <span aria-hidden="true">⌄</span></el-button></template><div class="product-choices"><strong>{{ uiText("产品与历史分类") }}</strong><el-input v-model="productSearch" size="small" clearable :placeholder='uiText("搜索产品名称或编码")' :aria-label='uiText("搜索产品列")'/><div class="choice-tools"><el-button size="small" link type="primary" @click="chooseProducts(defaultKeys)">{{ uiText("常用") }}</el-button><el-button size="small" link type="primary" @click="chooseProducts(options.map(productKey))">{{ uiText("全选") }}</el-button><el-button size="small" link @click="chooseProducts([])">{{ uiText("清空") }}</el-button></div><div class="product-options"><label v-for="p in filteredProducts" :key="productKey(p)"><input type="checkbox" :checked="selectedKeys.includes(productKey(p))" @change="toggleProduct(productKey(p),($event.target as HTMLInputElement).checked)"/><span>{{p.productName}}<small v-if="p.productCode||p.styleCode">{{p.productCode||p.styleCode}}</small></span><small v-if="p.historical" class="draft-label">{{ uiText("历史分类") }}</small><small v-else-if="p.status==='draft'||p.masterDataStatus==='draft'" class="draft-label">{{ uiText("草稿") }}</small></label><p v-if="!filteredProducts.length" class="notice">{{ uiText("暂无符合条件的产品或分类") }}</p></div><p class="notice">{{ uiText("新增产品会进入此清单，已保存的选择保持不变。") }}</p><p v-if="!preferences.storageAvailable.value" class="notice">{{ uiText("浏览器未能保存偏好，本次选择仍有效。") }}</p></div></el-popover>
    <el-select v-model="filter" :aria-label="production?uiText('产量筛选'):uiText('销量筛选')" size="small"><el-option value="all" :label='uiText("全部模具组")'/><template v-if="production"><el-option value="withProduction" :label='uiText("有产量依据")'/><el-option value="missingProduction" :label='uiText("待核对产量")'/></template><template v-else><el-option value="withSales" :label='uiText("有销量")'/><el-option value="missingCost" :label='uiText("成本待补")'/></template><el-option value="unmapped" :label='uiText("型号关联待核对")'/></el-select>
    </div>
    <span class="totals">{{ uiText("当前筛选 ") }}{{qty(current?.totalElements)}} {{presentation==='matrix'?uiText('款型号'):uiText('组')}} · {{production?uiText('有效订单'):uiText('已选产品销量')}} {{qty(production?current?.totalOrderQuantity:current?.totalSalesQuantity)}}{{ uiText(" 件") }}</span>
   </div>
-  <p class="source-scope">{{ uiText("2025年前：数据来自 eccount；2025年起：数据来自 crm。三家公司按订单量合计。") }}<span v-if="status?.archive&&!status.archive.imported">{{ uiText("历史订单尚未导入。") }}</span></p>
+  <p v-if="presentation!=='matrix'||status?.archive&&!status.archive.imported" class="source-scope"><template v-if="presentation!=='matrix'">{{ uiText("2025年前：数据来自 eccount；2025年起：数据来自 crm。三家公司按订单量合计。") }}</template><span v-if="status?.archive&&!status.archive.imported">{{ uiText("历史订单尚未导入。") }}</span></p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button text @click="refresh">{{ uiText("重试") }}</el-button></el-alert>
   <p v-if="isRunning" class="notice" role="status">{{job?.message||uiText('正在只读更新 CRM 订单，完成前仍显示上次成功数据。')}}</p>
   <div v-if="status?.canReadHistoryReview" class="reconciliation-notices"><p class="notice"><el-button link type="primary" @click="openUnmatched()">{{ uiText("历史资料") }}</el-button><el-button v-if="status.historyReview?.applied" link type="primary" @click="openUnmatched('pending')">{{ uiText("当前待补 ") }}{{qty(Number(status.historyReview.summary?.categories.pending.quantity||0))}}{{ uiText(" 件") }}</el-button><span v-else-if="current?.unassignedQuantity"> · {{qty(current.unassignedQuantity)}}{{ uiText(" 件待核对，原单原码保留") }}</span></p></div>
-  <MoldSalesMatrix v-if="presentation==='matrix'" :data="matrix" :products="selectedProducts" v-loading="loading" @open="openMatrix" @total="openMatrixTotal"/>
+  <MoldSalesMatrix v-if="presentation==='matrix'" :data="matrix" :products="selectedProducts" :sort-key="sortKey" :sort-direction="sortDirection" :aria-busy="loading" v-loading="loading" @sort="chooseSort($event,true)" @open="openMatrix" @total="openMatrixTotal"/>
   <div v-else class="sales-list" role="table" :aria-label="production?uiText('模具累计产量列表'):uiText('模具销量与成本列表')" v-loading="loading">
    <div class="sales-row column-head" :class="{'without-cost':production||!status?.canReadCost}" role="row"><span>{{ uiText("品牌") }}</span><span>{{ uiText("产品") }}</span><span>{{ uiText("手机型号 / 编码") }}</span><span>{{ uiText("开模日期") }}</span><span>{{production?uiText('累计产量'):uiText('有效订单件数')}}</span><template v-if="!production&&status?.canReadCost"><span>{{ uiText("模具成本") }}</span><span>{{ uiText("每件分摊") }}</span><span>{{ uiText("参考回本销量") }}</span></template><span>{{ uiText("操作") }}</span></div>
    <div class="sales-body">
@@ -179,7 +239,7 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
     <el-empty v-if="data&&!data.content.length" :description="status?.connected?uiText('当前条件下暂无模具'):uiText('尚未拉取 CRM 订单，点击上方更新后查看')"/>
    </div>
   </div>
-  <footer><small>{{status?.periodStart||'2025-01-01'}}{{ uiText(" 至 ") }}{{status?.periodEnd||uiText('今天')}}，{{production?uiText('列表显示成品累计，部件差异另示。以已计入的订单件数为累计依据，交付与否不影响计入；与已有人工累计分别取较大值，共模归并、不重复相加。'):uiText('按已计入的手机壳订单量分摊；待核对原行另存，不当作确定销量。实际成本优先，否则仅作预算参考；共模机型合并，整套成本不重复计算。')}}</small><el-pagination v-model:current-page="page" v-model:page-size="size" :total="current?.totalElements||0" :pager-count="5" size="small" layout="prev,pager,next" @current-change="load"/></footer>
+  <footer><small>{{status?.periodStart||'2025-01-01'}}{{ uiText(" 至 ") }}{{status?.periodEnd||uiText('今天')}}<template v-if="presentation!=='matrix'">，{{production?uiText('列表显示成品累计，部件差异另示。以已计入的订单件数为累计依据，交付与否不影响计入；与已有人工累计分别取较大值，共模归并、不重复相加。'):uiText('按已计入的手机壳订单量分摊；待核对原行另存，不当作确定销量。实际成本优先，否则仅作预算参考；共模机型合并，整套成本不重复计算。')}}</template></small><el-pagination v-model:current-page="page" v-model:page-size="size" :total="current?.totalElements||0" :pager-count="5" size="small" layout="prev,pager,next" @current-change="load"/></footer>
   <el-drawer v-model="choiceOpen" :title='uiText("选择查看依据")' size="min(620px,96vw)"><p class="notice">{{ uiText("同一型号下有多份档案，分别查看原订单及成本。") }}</p><button v-for="value in choiceRows" :key="value.sourceGroupKey||(value.groupId?`g${value.groupId}`:value.applicationId?`a${value.applicationId}`:`m${value.itemId}`)" class="evidence-choice" @click="chooseEvidence(value)"><strong>{{value.productName}}</strong><span>{{value.modelNames.join(' / ')}}</span><small>{{ uiText("编码 ") }}{{value.phoneCodes.join(' / ')||uiText('待核对')}} · {{value.groupId?uiText('档案 ')+value.groupId:value.sourceGroupKey?uiText('历史订单'):value.applicationId?uiText('申请 ')+value.applicationId:uiText('模具档案 ')+value.itemId}}<template v-if="value.salesQuantity!=null"> · {{qty(value.salesQuantity)}}{{ uiText(" 件") }}</template></small></button></el-drawer>
   <el-drawer v-model="detailOpen" class="sales-detail" :title="production?uiText('累计产量与订单依据'):uiText('模具销量与成本明细')" size="min(1080px,96vw)" :destroy-on-close="true">
    <div v-loading="detailLoading" :element-loading-text="uiText('加载中')" class="detail-content"><el-alert v-if="detailError" :title="uiText(detailError)" type="error" :closable="false"><el-button text @click="loadDetail()">{{ uiText("重试") }}</el-button></el-alert><template v-else-if="detail">

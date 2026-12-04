@@ -13,6 +13,29 @@ class MoldSalesMatrixProjectionTest {
     }
     List<Map<String,Object>> rows(List<Map<String,Object>> groups,Map<Long,List<Map<String,Object>>> coverage,List<Map<String,Object>> phones,List<Map<String,Object>> products,List<Long> selected,Long brand,String keyword,String filter){return MoldSalesMatrixProjection.rows(groups,coverage,phones,products,selected,brand,keyword,filter,true);}
     @SuppressWarnings("unchecked") List<Map<String,Object>> cells(Map<String,Object> row){return (List<Map<String,Object>>)row.get("cells");}
+    @Test void sortsOneProductAcrossSharedAndOrdinaryRowsWithZeroBeforeUnavailableInBothDirections(){
+        var historical=Map.<String,Object>of("productKey","history:AB:airbag-pintura","productName","羽绒服喷油");
+        var brighter=Map.<String,Object>of("productKey","history:AB:airbag-liso","productName","羽绒服透明");
+        var largest=group(101,1,"shared:0057","Phone A / Phone B","30");
+        largest.put("modelKind","shared");
+        var tied=group(102,1,"phone:0059","Phone C","30");
+        var zero=group(103,1,"phone:0061","Phone D","0");
+        for (var group:List.of(largest,tied,zero)) {
+            group.put("productKey",historical.get("productKey"));
+            group.put("productLineId",null);
+        }
+        var other=group(104,2,"phone:0062","Phone E","900");
+        other.put("productKey",brighter.get("productKey"));
+        other.put("productLineId",null);
+        var result=rows(List.of(largest,tied,zero,other),Map.of(),List.of(),List.of(historical,brighter),null,null,"","all");
+        var key="history:AB:airbag-pintura";
+        MoldSalesMatrixProjection.sortByProduct(result,key,false);
+        assertThat(result).extracting(r->r.get("rowKey")).containsExactly("phone:0059","shared:0057","phone:0061","phone:0062");
+        MoldSalesMatrixProjection.sortByProduct(result,key,true);
+        assertThat(result).extracting(r->r.get("rowKey")).containsExactly("phone:0061","phone:0059","shared:0057","phone:0062");
+        MoldSalesMatrixProjection.sortByProduct(result,"history:AB:airbag-liso",false);
+        assertThat(result).extracting(r->r.get("rowKey")).containsExactly("phone:0062","phone:0059","phone:0061","shared:0057");
+    }
     @Test void sharedQuantityIsPlacedOnceRatherThanCopiedToEachMember(){
         var a=group(101,1,"code:0057","Phone A / Phone B","300");a.put("phoneModelIds",List.of(7L,8L));a.put("modelKind","shared");
         var b=group(201,2,"code:0057","Phone A / Phone B","70");b.put("phoneModelIds",List.of(7L,8L));b.put("modelKind","shared");
