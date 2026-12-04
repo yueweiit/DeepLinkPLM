@@ -19,5 +19,23 @@ describe('sales display preferences',()=>{
   user.token='other';user.profile={userId:13} as never;await nextTick();expect(prefs.sort.value).toBe('phoneCodeDesc');
   user.token='original';user.profile={userId:12} as never;await nextTick();expect(prefs.sort.value).toBe('openedDateDesc');wrapper.unmount();
  })
+ it('restores a per-product matrix sort only for its saved account and clears a removed column',async()=>{
+  const key='history:AB:airbag-liso'
+  const first=setup()
+  first.prefs.chooseProductKeys(['product:51',key],[51])
+  first.prefs.chooseMatrixOrder({sort:'phoneCodeDesc',productKey:key,direction:'asc'})
+  first.wrapper.unmount()
+  const {prefs,user,wrapper}=setup()
+  expect(prefs.matrixOrder.value).toEqual({sort:'phoneCodeDesc',productKey:key,direction:'asc'})
+  expect(prefs.sort.value).toBe('phoneCodeDesc')
+  user.profile={userId:13} as never
+  await nextTick()
+  expect(prefs.matrixOrder.value).toBeUndefined()
+  user.profile={userId:12} as never
+  await nextTick()
+  prefs.chooseProductKeys(['product:51'],[51])
+  expect(prefs.matrixOrder.value).toEqual({sort:'phoneCodeDesc',direction:'desc'})
+  wrapper.unmount()
+ })
 
 })

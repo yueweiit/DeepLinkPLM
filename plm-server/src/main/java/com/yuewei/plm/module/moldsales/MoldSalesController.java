@@ -12,7 +12,15 @@ public class MoldSalesController {
     private Object ok(Object data,HttpServletRequest r){return ResponseVO.success(data,RequestIdUtil.getRequestId(r),OffsetDateTime.now());}
     @GetMapping public Object page(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,@RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="all") String filter,@RequestParam(required=false) Long productLineId,@RequestParam(required=false) Long itemId,@RequestParam(defaultValue="sales") String view,@RequestParam(required=false) Long brandId,@RequestParam(required=false) List<Long> productLineIds,@RequestParam(required=false) List<String> productKeys,@RequestParam(defaultValue="phoneCodeDesc") String sort,HttpServletRequest r){return ok(service.page(page,size,keyword,filter,productLineId,itemId,view,brandId,productLineIds,productKeys,sort),r);}
     @GetMapping("/options") public Object options(HttpServletRequest r){return ok(service.options(),r);}
-    @GetMapping("/matrix") public Object matrix(@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,@RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="all") String filter,@RequestParam(required=false) Long brandId,@RequestParam(required=false) List<Long> productLineIds,@RequestParam(defaultValue="sales") String view,@RequestParam(required=false) List<String> productKeys,@RequestParam(defaultValue="phoneCodeDesc") String sort,HttpServletRequest r){return ok(service.matrix(page,size,keyword,filter,brandId,productLineIds,view,productKeys,sort),r);}
+    @GetMapping("/matrix")
+    public Object matrix(@RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size,
+                         @RequestParam(defaultValue="") String keyword, @RequestParam(defaultValue="all") String filter,
+                         @RequestParam(required=false) Long brandId, @RequestParam(required=false) List<Long> productLineIds,
+                         @RequestParam(defaultValue="sales") String view, @RequestParam(required=false) List<String> productKeys,
+                         @RequestParam(defaultValue="phoneCodeDesc") String sort, @RequestParam(required=false) String sortProductKey,
+                         @RequestParam(defaultValue="desc") String sortDirection, HttpServletRequest r) {
+        return ok(service.matrix(page,size,keyword,filter,brandId,productLineIds,view,productKeys,sort,sortProductKey,sortDirection),r);
+    }
     @GetMapping("/status") public Object status(HttpServletRequest r){return ok(service.status(),r);}
     @GetMapping("/archive-sources") public Object archiveSources(HttpServletRequest r){return ok(service.archiveSources(),r);}
     @GetMapping("/archive/status") public Object archiveStatus(HttpServletRequest r){return ok(service.archiveStatus(),r);}

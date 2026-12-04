@@ -122,6 +122,26 @@ class MoldSalesHistoricalLocalIntegrationTest extends MoldSalesLocalFixture {
         var matrix=rows(service.matrix(1,1,"","all",null,List.of(48L),"sales",null,"openedDateDesc").get("content")).get(0);assertThat(matrix).containsEntry("openedDate","2020-01-01");
         assertThat(originalArchive()).isEqualTo(before);verifyNoInteractions(audit);
     }
+    @Test void productSortRanksTheFilteredMatrixBeforePagingAndKeepsTheSameTotals(){
+        var keys=List.of("product:1","product:48","product:51","history:AB:airbag-pintura");
+        var ruAsc=service.matrix(1,1,"","all",null,null,"sales",keys,"phoneCodeDesc","product:48","asc");
+        var ruDesc=service.matrix(1,1,"","all",null,null,"sales",keys,"phoneCodeDesc","product:48","desc");
+        var ruNext=service.matrix(2,1,"","all",null,null,"sales",keys,"phoneCodeDesc","product:48","desc");
+        var knight=service.matrix(1,1,"","all",null,null,"sales",keys,"phoneCodeDesc","product:1","desc");
+        var history=service.matrix(1,1,"","all",null,null,"sales",keys,"phoneCodeDesc","history:AB:airbag-pintura","desc");
+        assertThat(rows(ruAsc.get("content")).get(0).get("phoneCodes")).isEqualTo(List.of("0059"));
+        assertThat(rows(ruDesc.get("content")).get(0).get("phoneCodes")).isEqualTo(List.of("0058"));
+        assertThat(ruNext.get("content")).isEqualTo(ruAsc.get("content"));
+        assertThat(rows(knight.get("content")).get(0).get("phoneCodes")).isEqualTo(List.of("0057"));
+        assertThat(rows(history.get("content")).get(0).get("phoneCodes")).isEqualTo(List.of("0058"));
+        for (var result:List.of(ruDesc,ruNext,knight,history)) {
+            assertThat(result.get("totalElements")).isEqualTo(ruAsc.get("totalElements"));
+            assertThat(result.get("totalSalesQuantity")).isEqualTo(ruAsc.get("totalSalesQuantity"));
+            assertThat(rows(result.get("productTotals"))).containsExactlyInAnyOrderElementsOf(rows(ruAsc.get("productTotals")));
+        }
+        assertThatThrownBy(()->service.matrix(1,1,"","all",null,null,"sales",List.of("product:1"),"phoneCodeDesc","product:48","asc")).hasMessage("排序产品不在已选产品中");
+        verifyNoInteractions(audit);
+    }
     @Test void visibleRecordedOpeningDateWinsOverEarlierAttributedHistoricalOrders(){
         jdbc.update("insert into plm_collaboration_mold_set(mold_set_id,item_id,opened_date)values(900,151,'2026-10-25')");
         var group=rows(service.page(1,50,"","all",51L,null,"sales",null,null).get("content")).get(0);

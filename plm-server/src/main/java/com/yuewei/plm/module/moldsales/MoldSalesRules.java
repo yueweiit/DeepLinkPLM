@@ -34,11 +34,21 @@ public final class MoldSalesRules {
         return values.stream().map(Object::toString).filter(v->v.matches("[0-9]{4}")).max(String::compareTo).orElse(null);
     }
     static void sortRows(List<Map<String,Object>> rows,String sort,boolean production){
+        sortRows(rows,sort,production,false);
+    }
+    static void sortRows(List<Map<String,Object>> rows,String sort,boolean production,boolean ascending){
         Comparator<Map<String,Object>> order=switch(sort){
-            case "openedDateDesc"->Comparator.comparing(r->date(r.get("openedDate")),Comparator.nullsLast(Comparator.reverseOrder()));
-            case "quantityDesc"->Comparator.comparing(r->{Object value=r.containsKey("totalSalesQuantity")?r.get("totalSalesQuantity"):production&&r.get("production") instanceof Map<?,?> p?p.get("finishedTotal"):r.get("salesQuantity");return value==null?null:new BigDecimal(value.toString());},Comparator.nullsLast(Comparator.reverseOrder()));
-            default->Comparator.comparing(MoldSalesRules::newestPhoneCode,Comparator.nullsLast(Comparator.reverseOrder()));
+            case "openedDateDesc"->Comparator.comparing(r->date(r.get("openedDate")),MoldSalesRules.<LocalDate>knownValuesFirst(ascending));
+            case "quantityDesc"->Comparator.comparing(r->{Object value=r.containsKey("totalSalesQuantity")?r.get("totalSalesQuantity"):production&&r.get("production") instanceof Map<?,?> p?p.get("finishedTotal"):r.get("salesQuantity");return value==null?null:new BigDecimal(value.toString());},MoldSalesRules.<BigDecimal>knownValuesFirst(ascending));
+            default->Comparator.comparing(MoldSalesRules::newestPhoneCode,knownValuesFirst(ascending));
         };
+        sortRows(rows,order);
+    }
+    static <T extends Comparable<? super T>> Comparator<T> knownValuesFirst(boolean ascending) {
+        Comparator<T> order=ascending?Comparator.naturalOrder():Comparator.reverseOrder();
+        return Comparator.nullsLast(order);
+    }
+    static void sortRows(List<Map<String,Object>> rows,Comparator<Map<String,Object>> order) {
         rows.sort(order.thenComparing(r->Objects.toString(r.getOrDefault("rowKey",r.get("sourceGroupKey")),"item:"+r.get("groupId"))));
     }
     /** 4030 is assembled stock; other final steps come from the existing product/SKU catalogue. */
