@@ -31,6 +31,10 @@ describe('add complete supplier styles to the selection directory',()=>{
   await start([source(),source({rowId:'second',name:'第二款'})]);const quantities=wrapper.findAllComponents(ElInputNumber);quantities[0]!.vm.$emit('update:modelValue',2);quantities[1]!.vm.$emit('update:modelValue',6);await flushPromises();await click()
   expect(api.preview.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6]);expect(api.add.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6])
  })
+ it('prefills source quantities and carries them into the new selection plan',async()=>{
+  await start([source({sampleQty:2}),source({rowId:'second',name:'第二款',sampleQty:6})]);expect(wrapper.findAllComponents(ElInputNumber).map(input=>input.props('modelValue'))).toEqual([2,6]);await click()
+  expect(api.add.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6])
+ })
  it('applies a quantity column in the same order as selected styles',async()=>{
   await start([source(),source({rowId:'second',name:'第二款'})]);await wrapper.get('textarea[aria-label="批量拟拿样数量"]').setValue('2\n6');await click('应用数量');await click()
   expect(api.preview.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6]);expect(api.add.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6])

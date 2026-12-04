@@ -108,6 +108,7 @@ export interface CatalogStyle extends CatalogIdentity {
   features?: string
   leadTimeNote?: string
   sampleFeeNote?: string
+  sampleQty?: number
   moq?: string
   packaging?: string
   notes?: string
