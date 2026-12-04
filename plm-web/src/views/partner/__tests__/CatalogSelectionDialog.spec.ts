@@ -20,12 +20,23 @@ async function click(text='加入选品目录'){await button(text).trigger('clic
 const rowColor=(index=0)=>wrapper.findAll('.selection-model-row')[index]!.getComponent(SampleColorSelect)
 
 describe('add complete supplier styles to the selection directory',()=>{
- it('joins checked styles without asking for phones, quantities or a destination',async()=>{
+ it('joins checked styles with optional quantities and no phone or destination prompts',async()=>{
   await start([source(),source({rowId:'second',name:'仅Air款',phoneModelIds:[19],phones:[]})])
-  expect(wrapper.findComponent(ElInputNumber).exists()).toBe(false);expect(wrapper.text()).not.toContain('统一选择手机型号');expect(wrapper.text()).not.toContain('拟拿样')
+  expect(wrapper.findAllComponents(ElInputNumber)).toHaveLength(2);expect(wrapper.text()).not.toContain('统一选择手机型号');expect(wrapper.text()).toContain('拟拿样数量')
   expect(button('加入选品目录').attributes('disabled')).toBeUndefined();expect(api.preview).not.toHaveBeenCalled();expect(api.add).not.toHaveBeenCalled()
   await click();expect(api.add.mock.calls[0][0]).toMatchObject({supplierCode:'SUP-REAL',targetMode:'supplier_directory',items:[{...identity,phoneModelIds:[],selectionIntent:'style'},{...identity,rowId:'second',phoneModelIds:[],selectionIntent:'style'}]})
   expect(api.add.mock.calls[0][0]).not.toHaveProperty('targetSelectionId');expect(wrapper.emitted('added')).toHaveLength(1)
+ })
+ it('submits one planned sample quantity per selected style',async()=>{
+  await start([source(),source({rowId:'second',name:'第二款'})]);const quantities=wrapper.findAllComponents(ElInputNumber);quantities[0]!.vm.$emit('update:modelValue',2);quantities[1]!.vm.$emit('update:modelValue',6);await flushPromises();await click()
+  expect(api.preview.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6]);expect(api.add.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6])
+ })
+ it('applies a quantity column in the same order as selected styles',async()=>{
+  await start([source(),source({rowId:'second',name:'第二款'})]);await wrapper.get('textarea[aria-label="批量拟拿样数量"]').setValue('2\n6');await click('应用数量');await click()
+  expect(api.preview.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6]);expect(api.add.mock.calls[0]![0].items.map((item:{sampleQty?:number})=>item.sampleQty)).toEqual([2,6])
+ })
+ it('rejects a bulk quantity column whose row count differs from selected styles',async()=>{
+  await start([source(),source({rowId:'second',name:'第二款'})]);await wrapper.get('textarea[aria-label="批量拟拿样数量"]').setValue('2\n6\n4');await click('应用数量');expect(wrapper.get('.selection-errors').text()).toContain('应有 2 行');expect(api.preview).not.toHaveBeenCalled();expect(api.add).not.toHaveBeenCalled()
  })
  it.each(['unresolved','unspecified',undefined] as const)('allows a style with incomplete supplier phones (%s) without guessing a range',async mode=>{
   const item=source({phoneScopeMode:mode,phoneModelIds:[],phones:[],modelText:'原件型号待核对'});await start([item]);expect(wrapper.text()).toContain('供方型号待补');expect(wrapper.text()).toContain('原件型号待核对');await click()
