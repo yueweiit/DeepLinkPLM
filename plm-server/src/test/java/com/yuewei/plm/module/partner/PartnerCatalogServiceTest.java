@@ -580,16 +580,17 @@ class PartnerCatalogServiceTest {
             var linked=values("name","原名称","supplierCode","SELECTION","unitPrice","3.80","currency","CNY","color","黑色","material","TPU","catalogStyleId",23L,"catalogSourceSnapshot",Map.of("sourceKind","selection","recordId",20L,"rowId",rid));
             String draft=UUID.randomUUID().toString(),confirmed=UUID.randomUUID().toString();
             jdbc.update("insert into plm_partner_selection_row(record_id,row_id,row_version,sort_order,data,confirmed) values(100,?::uuid,1,1,?::jsonb,false),(100,?::uuid,1,2,?::jsonb,true)",draft,encode(store.json,linked),confirmed,encode(store.json,linked));
-            var result=catalog.updateStyle("selection",20,rid,"SELECTION",values("rowVersion",1,"recordVersion",1,"requestId","full-edit","changes",Map.of("name","凡盾大孔手机壳","color","蓝色","material","PC","unitPrice","0","currency","MXN")));
+            var result=catalog.updateStyle("selection",20,rid,"SELECTION",values("rowVersion",1,"recordVersion",1,"requestId","full-edit","changes",Map.of("name","凡盾大孔手机壳","color","蓝色","material","PC","unitPrice","0","currency","MXN","sampleQty",2)));
             var saved=decode(store.json,jdbc.queryForObject("select data::text from plm_partner_selection_row where record_id=20",String.class));
-            var catalogCurrent=PartnerCatalogStyles.currentData(saved);assertEquals("0.00",catalogCurrent.get("unitPrice"));assertEquals("MXN",catalogCurrent.get("currency"));assertEquals("explicit",catalogCurrent.get("currencySource"));assertEquals(Map.of("row",frozen),saved.get("confirmationSnapshot"));assertEquals(true,saved.get("confirmed"));assertEquals("3.80",saved.get("unitPrice"));assertEquals("CNY",saved.get("currency"));assertEquals("TPU",saved.get("material"));
-            var displayed=maps(catalog.styles(Map.of("supplierCode","SELECTION")).get("content")).get(0);assertEquals("凡盾大孔手机壳",displayed.get("name"));assertEquals("0.00",displayed.get("unitPrice"));assertEquals("MXN",displayed.get("currency"));assertEquals("PC",catalog.detail("selection",20,rid,"SELECTION").get("material"));
+            var catalogCurrent=PartnerCatalogStyles.currentData(saved);assertEquals("0.00",catalogCurrent.get("unitPrice"));assertEquals("MXN",catalogCurrent.get("currency"));assertEquals("explicit",catalogCurrent.get("currencySource"));assertEquals(2L,catalogCurrent.get("sampleQty"));assertEquals(Map.of("row",frozen),saved.get("confirmationSnapshot"));assertEquals(true,saved.get("confirmed"));assertEquals("3.80",saved.get("unitPrice"));assertEquals("CNY",saved.get("currency"));assertEquals("TPU",saved.get("material"));
+            var displayed=maps(catalog.styles(Map.of("supplierCode","SELECTION")).get("content")).get(0);assertEquals("凡盾大孔手机壳",displayed.get("name"));assertEquals("0.00",displayed.get("unitPrice"));assertEquals("MXN",displayed.get("currency"));assertEquals(2L,displayed.get("sampleQty"));assertEquals("PC",catalog.detail("selection",20,rid,"SELECTION").get("material"));
             jdbc.update("insert into plm_partner_catalog_style values(23,'CP-000023','SELECTION')");jdbc.update("insert into plm_partner_catalog_style_source values('selection',20,?::uuid,23,'{}')",rid);
             var sample=new LinkedHashMap<String,Object>(Map.of("catalogStyleId",23L,"sampleCode","SY-UNCHANGED","name","原名称","colorName","实收黑色"));new PartnerCatalogStyles(store).projectCurrent(List.of(sample));assertEquals("凡盾大孔手机壳",sample.get("name"));assertEquals("实收黑色",sample.get("colorName"));assertEquals("0.00",map(sample.get("currentCatalog")).get("unitPrice"));
             when(scopedAccess.canMaintainEngineeringData()).thenReturn(false);when(scopedAccess.hasPermission("finance:read")).thenReturn(false);new PartnerCatalogStyles(store).projectCurrent(List.of(sample));assertFalse(map(sample.get("currentCatalog")).containsKey("unitPrice"));when(scopedAccess.canMaintainEngineeringData()).thenReturn(true);
             var current=new PartnerSelectionRows(store).find(100,draft,false);assertEquals("凡盾大孔手机壳",current.get("name"));assertEquals("PC",current.get("material"));assertEquals("蓝色",current.get("color"));assertEquals("0.00",current.get("unitPrice"));assertEquals(2L,current.get("rowVersion"));assertEquals(signature(store.json,linked.get("catalogSourceSnapshot")),signature(store.json,current.get("catalogSourceSnapshot")));
             var historical=new PartnerSelectionRows(store).find(100,confirmed,false);assertEquals("原名称",historical.get("name"));assertEquals("3.80",historical.get("unitPrice"));assertEquals(1L,historical.get("rowVersion"));assertEquals(2L,result.get("recordVersion"));
             assertThrows(BusinessException.class,()->catalog.updateStyle("selection",20,rid,"SELECTION",values("rowVersion",2,"recordVersion",2,"requestId","bad-price","changes",Map.of("unitPrice","-1"))));
+            assertThrows(BusinessException.class,()->catalog.updateStyle("selection",20,rid,"SELECTION",values("rowVersion",2,"recordVersion",2,"requestId","bad-sample-qty","changes",Map.of("sampleQty",1.5))));
             catalog.updateStyle("selection",20,rid,"SELECTION",values("rowVersion",2,"recordVersion",2,"requestId","unknown-price","changes",Map.of("unitPrice","")));
             assertEquals("",new PartnerSelectionRows(store).find(100,draft,false).get("unitPrice"));
         }
@@ -662,9 +663,11 @@ class PartnerCatalogServiceTest {
         var source = raw();
         source.put("priceOptions", List.of(Map.of("label", "普通款", "unitPrice", "12.00", "currency", "CNY")));
         source.put("sampleFeeNote", "样品费实际约定");
+        source.put("sampleQty", 3L);
         source.put("pairings",List.of(values("phoneModelId",12L,"colorId",3L,"state","available","unitPrice","987.65","currency","USD","terms","秘密合同","evidence","原文含价说明","phoneSnapshot",values("phoneModelId",12L,"displayName","iPhone11","phoneModelCode","0185","raw","完整原始手机数据"),"colorSnapshot",values("id",3L,"name","供方黑色","supplierColorCode","BK","notes","隐含报价条件"))));
         var result = catalog.project(source, profile(), Map.of(), true);
         assertEquals("熊抱支架款", result.get("name"));
+        assertEquals(3L,result.get("sampleQty"));
         assertEquals("0185", maps(result.get("phones")).get(0).get("phoneModelCode"));
         for (String key : List.of("unitPrice", "currency", "priceNote", "notes", "priceOptions", "sampleFeeNote", "confirmationSnapshot", "unexpectedPayload", "sourceOriginals"))
             assertFalse(result.containsKey(key), key);

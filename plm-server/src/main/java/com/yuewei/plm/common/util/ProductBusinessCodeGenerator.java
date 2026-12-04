@@ -22,11 +22,12 @@ public class ProductBusinessCodeGenerator {
     public static final String TPU_MATERIAL_CODE = "10";
     public static final String PC_MATERIAL_CODE = "20";
     public static final String PRODUCT_STATE_CODE_REGEX = "N([A-Z]{2})[0-9]{4}([0-9]{4})[A-Z0-9]{2}";
-    /** Product prefix (MBA) + two-digit material (10) + four-digit phone (1199). */
-    public static final String COMPLETE_MOLD_CODE_REGEX = "M[A-Z]{2}[0-9]{2}[DJH]?[0-9]{4}";
+    /** Product, material, optional hole marker, and base phone code. */
+    public static final String COMPLETE_MOLD_CODE_REGEX = "M([A-Z]{2})([0-9]{2})([DJH]?)([0-9]{4})";
+    public static final String COMPLETE_MOLD_CODE_TOKEN_REGEX = "(?<![A-Z0-9_-])(" + COMPLETE_MOLD_CODE_REGEX + ")(?![A-Z0-9_-])";
     private static final Pattern COMPLETE_MOLD_CODE_PATTERN = Pattern.compile(COMPLETE_MOLD_CODE_REGEX);
     private static final Pattern SHARED_PRODUCT_MAPPING_CODE_PATTERN = Pattern.compile(SHARED_PRODUCT_MAPPING_CODE_REGEX);
-    private static final Pattern COMPLETE_MOLD_CODES_IN_TEXT = Pattern.compile("(?i)(?<![A-Z0-9_-])" + COMPLETE_MOLD_CODE_REGEX + "(?![A-Z0-9_-])");
+    private static final Pattern COMPLETE_MOLD_CODES_IN_TEXT = Pattern.compile("(?i)" + COMPLETE_MOLD_CODE_TOKEN_REGEX);
     // Five-character source prefixes remain readable as catalogue evidence, without a phone identity.
     private static final Pattern IMPORTED_MOLD_CODE_PATTERN = Pattern.compile("([A-Z]{3})([0-9]{2})(?:([DJH]?)([0-9]{4}))?");
     private static final Pattern MOLD_CODE_PATTERN = Pattern.compile("(?i)(?<![A-Z0-9_-])[A-Z]{3}(?:[0-9]{2}[DJH][0-9]{4}|[0-9]{2,})(?![A-Z0-9_-])");
