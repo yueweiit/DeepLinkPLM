@@ -175,12 +175,12 @@ const record = (): ProductResearchDetail => ({
   release: null,
 });
 let wrapper: VueWrapper;
-async function start(path = "/product-research?stage=1&productId=42",attachTo?:HTMLElement) {
+async function start(path = "/product-research?stage=1&productId=42",attachTo?:HTMLElement,permissions = ["*"]) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const user = useUserStore();
   user.token = "test";
-  user.permissions = ["*"];
+  user.permissions = permissions;
   user.profile = {
     userId: 1,
     userName: "研发负责人",
@@ -283,9 +283,9 @@ const current = (step=1):any => ({
   ...(step>1?{plan:{planVersion:1,phoneModelIds:[1],method:'supplier',needsMold:true,executionMode:'outsourced'}}:{}),
  },
 });
-async function launch(d=current(),shown=d.currentStepNo){
+async function launch(d=current(),shown=d.currentStepNo,permissions?:string[]){
  vi.mocked(getProductResearchDetail).mockResolvedValue(d);vi.mocked(saveResearchDesignDraft).mockResolvedValue(d);vi.mocked(researchAction).mockResolvedValue(d);
- return start(`/product-research?step=${PRODUCT_RESEARCH_STAGES[shown-1]!.key}&productId=42`);
+ return start(`/product-research?step=${PRODUCT_RESEARCH_STAGES[shown-1]!.key}&productId=42`,undefined,permissions);
 }
 const nextButton=(step:number)=>step===1?'确认立项，开始画图':step===8?'完成本项目发模':`完成本步，进入${PRODUCT_RESEARCH_STAGES[step]!.name}`;
 const fields=(name:string)=>wrapper.findAll('.el-form-item').find(f=>f.find('.el-form-item__label').exists()&&f.get('.el-form-item__label').text()===name)!;
@@ -557,6 +557,44 @@ describe('one project and eight steps',()=>{
   for(const label of ['开发历史','设计评审','采用BOM版本','采用工艺路线版本','更多信息'])expect(wrapper.get('.development-workspace').text()).not.toContain(label);
   expect(button('单件成本估算').exists()).toBe(true);expect(button('预计费用／预算').exists()).toBe(true);expect(wrapper.get('.stage-materials').text()).toContain('从本地上传');
  });
+ it.each([
+  {account:'项目编辑账号',financePermissions:[]},
+  {account:'费用查看账号',financePermissions:['finance:read']},
+  {account:'费用编辑账号',financePermissions:['finance:read','finance:write']},
+  {account:'费用编辑权限已撤销但会话尚未刷新',financePermissions:['finance:read','finance:write'],serverCanFinanceWrite:false},
+ ])('checks and saves initiation with the allowed cost fields for $account', async ({financePermissions,serverCanFinanceWrite}) => {
+  const canRead = financePermissions.includes('finance:read');
+  const canWrite = financePermissions.includes('finance:write') && serverCanFinanceWrite !== false;
+  const d = current();
+  d.canFinanceWrite = serverCanFinanceWrite;
+  const cost = {targetCost:15.5,currency:'USD',costUnit:'每件'};
+  d.targetCost = canRead ? cost.targetCost : null;
+  if (canRead) Object.assign(d.workflow.profileDraft,cost);
+  await launch(d,1,['project:view','documents:write',...financePermissions]);
+
+  const requirements = '更新后的开发要求';
+  await wrapper.get('[data-readiness-target="requirements"] textarea').setValue(requirements);
+  await vi.waitFor(() => expect(checkResearchDesign).toHaveBeenCalledWith(42,expect.objectContaining({
+   profile:expect.objectContaining({requirements}),
+  })));
+  const checkedProfile = vi.mocked(checkResearchDesign).mock.lastCall![1].profile;
+  await button('保存草稿').trigger('click');
+  await flushPromises();
+  expect(saveResearchDesignDraft).toHaveBeenCalledWith(42,checkedProfile,expect.any(Object));
+
+  if (canWrite) {
+   expect(checkedProfile).toMatchObject(cost);
+  } else {
+   for (const field of Object.keys(cost)) expect(checkedProfile).not.toHaveProperty(field);
+  }
+  if (canRead) {
+   const costField = fields('目标单件成本');
+   expect(costField.get('input').element).toHaveProperty('disabled',!canWrite);
+   expect(Boolean(costField.getComponent(ElSelect).props('disabled'))).toBe(!canWrite);
+  } else {
+   expect(fields('目标单件成本')).toBeUndefined();
+  }
+ });
  it('saves incomplete estimates, long requirements, notes and existing file IDs without future evidence',async()=>{
   await launch();await wrapper.get('[data-readiness-target="product-name"] input').setValue('修改的新品名称');await wrapper.get('[data-readiness-target="requirements"] textarea').setValue('结构需求\n保留原始性能要求');
   await fields('补充说明').get('textarea').setValue('原始资料\n未知项留空');await wrapper.get('.material-row input[type=checkbox]').setValue(true);
@@ -580,7 +618,12 @@ describe('one project and eight steps',()=>{
  it('confirms initiation with optional dates and the owner dropdown still loading',async()=>{
   const d=current();delete d.workflow.planDraft.phoneModelIds;d.workflow.profileDraft.phoneModelIds=[];
   vi.mocked(getResearchOwnerOptions).mockReturnValue(new Promise(()=>{}));vi.spyOn(ElMessageBox,'confirm').mockResolvedValue('confirm' as any);
-  const router=await launch(d);await button(nextButton(1)).trigger('click');await flushPromises();
+  const router=await launch(d,1,['project:view','documents:write']);await button(nextButton(1)).trigger('click');await flushPromises();
+  for (const profile of [vi.mocked(saveResearchDesignDraft).mock.lastCall![1],vi.mocked(checkResearchDesign).mock.lastCall![1].profile]) {
+   expect(profile).not.toHaveProperty('targetCost');
+   expect(profile).not.toHaveProperty('currency');
+   expect(profile).not.toHaveProperty('costUnit');
+  }
   expect(confirmTimelineNode).toHaveBeenCalledWith(42,'RESEARCH_initiation','完成立项',2);expect(router.currentRoute.value.query).toEqual({step:'drawing',productId:'42'});
   expect(researchAction).not.toHaveBeenCalledWith(42,'confirm_design_basis',expect.anything(),expect.anything());
  });

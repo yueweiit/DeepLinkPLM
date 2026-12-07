@@ -377,8 +377,16 @@ public class ProductDevelopmentService {
         var draft=new LinkedHashMap<String,Object>();
         draft.put("productName",text(input.productName()).trim());draft.put("model",input.model());
         draft.put("requirements",text(input.requirements()));draft.put("expectedDeliveryDate",input.expectedDeliveryDate());
-        if(access.hasPermission("finance:read")){draft.put("targetCost",input.targetCost());draft.put("currency",input.currency());draft.put("costUnit",input.costUnit());}
-        else {var old=DevelopmentWorkflowStore.map(state.get("profileDraft"));draft.put("targetCost",old.getOrDefault("targetCost",product.getTargetCost()));draft.put("currency",old.get("currency"));draft.put("costUnit",old.get("costUnit"));}
+        if (access.hasPermission("finance:write") && access.hasPermission("finance:read")) {
+            draft.put("targetCost", input.targetCost());
+            draft.put("currency", input.currency());
+            draft.put("costUnit", input.costUnit());
+        } else {
+            var saved = DevelopmentWorkflowStore.map(state.get("profileDraft"));
+            draft.put("targetCost", saved.getOrDefault("targetCost", product.getTargetCost()));
+            draft.put("currency", saved.get("currency"));
+            draft.put("costUnit", saved.get("costUnit"));
+        }
         draft.put("notes",input.notes());draft.put("pendingReason",text(input.pendingReason()));
         draft.put("phoneModelIds",selectedPhones==null?List.of():selectedPhones);
         draft.put("ownerUserId",input.ownerUserId());

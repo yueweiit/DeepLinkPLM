@@ -4,8 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import com.yuewei.plm.repository.ProductRepository;
 import com.yuewei.plm.repository.entity.Product;
+import java.math.BigDecimal;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -58,5 +61,31 @@ class ProductDesignReadinessTest {
         assertThat(checks(result)).extracting(DevelopmentRules.ReadinessCheck::code).doesNotContain("MATERIAL_BASIS","DESIGN_REVIEW","DESIGN_DRAWING");
         assertThat(result.get("ready")).isEqualTo(true);
         assertThat(DevelopmentWorkflowStore.map(((List<?>)state.get("reviewRecords")).get(0))).containsEntry("status","draft");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, false", "true, true"})
+    void savingInitiationOnlyClearsStoredCostForFinanceEditors(boolean canReadCost, boolean canEditCost) {
+        var state = new LinkedHashMap<String, Object>();
+        var cost = new BigDecimal("15.50");
+        state.put("version", 1L);
+        state.put("profileDraft", Map.of("targetCost", cost, "currency", "USD", "costUnit", "每件"));
+        product(state);
+        when(access.hasPermission("finance:read")).thenReturn(canReadCost);
+        when(access.hasPermission("finance:write")).thenReturn(canEditCost);
+
+        var submitted = profile(List.of(), 7L);
+        var plan = Map.<String, Object>of("method", "supplier", "needsMold", true);
+        service.saveDesignDraft(42, new DevelopmentModels.DesignDraftInput(submitted, plan));
+
+        var expectedCost = canEditCost ? null : cost;
+        assertThat(DevelopmentWorkflowStore.map(state.get("profileDraft")))
+            .containsEntry("requirements", submitted.requirements())
+            .containsEntry("targetCost", expectedCost)
+            .containsEntry("currency", canEditCost ? null : "USD")
+            .containsEntry("costUnit", canEditCost ? null : "每件");
+        verify(store).save(42L, state);
+        verify(jdbc).update(startsWith("update plm_product set"), eq(submitted.productName()), eq(submitted.model()),
+            eq(submitted.requirements()), eq(expectedCost), isNull(), eq(7L), eq("产品开发负责人"), eq(42L));
     }
 }

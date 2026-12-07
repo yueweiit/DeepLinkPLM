@@ -181,13 +181,29 @@ const profile = reactive<Form>({}),
   sample = reactive<Form>({details:{phoneModelIds:[]}}),
   release = reactive<Form>({}),
   node = reactive<Form>({});
+const canMoney = computed(() => user.hasPermission("finance:read"));
+const canFinanceWrite = computed(
+  () => canMoney.value && user.hasPermission("finance:write") && detail.value?.canFinanceWrite !== false,
+);
 const designDraft = computed<DesignDraftInput>(() => {
   const references = materialReferences(keys.value);
+  const { targetCost, currency, costUnit, ...profileFields } = profile;
   const planInput:Form={...plan,references,impactAcknowledged:true,...(engineeringReason.value.trim()?{reason:engineeringReason.value.trim()}:{})};
   if(plan.suppliersRestricted)delete planInput.supplierAssignments;
   delete planInput.suppliersRestricted;
   return {
-    profile: {...profile,productName:profile.productName||'',model:profile.model||'',requirements:profile.requirements||'',targetCost:profile.targetCost??null,expectedDeliveryDate:profile.expectedDeliveryDate||null,phoneModelIds:plan.phoneModelIds||[],ownerUserId:profile.ownerUserId??null,references,version:version.value},
+    profile: {
+      ...profileFields,
+      ...(canFinanceWrite.value ? { targetCost: targetCost ?? null, currency, costUnit } : {}),
+      productName: profile.productName || '',
+      model: profile.model || '',
+      requirements: profile.requirements || '',
+      expectedDeliveryDate: profile.expectedDeliveryDate || null,
+      phoneModelIds: plan.phoneModelIds || [],
+      ownerUserId: profile.ownerUserId ?? null,
+      references,
+      version: version.value,
+    },
     plan: planInput,
   };
 });
@@ -323,10 +339,6 @@ const adoptedSample = computed(() => {
   const snapshot=(workflow.value.validationBasis as Form)?.sample;
   return snapshot?.roundNo ? snapshot : detail.value?.rounds.find(r=>r.roundId===Number(snapshot?.roundId||workflow.value.validationSampleId||workflow.value.selectedRoundId));
 });
-const canMoney = computed(() => user.hasPermission("finance:read")),
-  canFinanceWrite = computed(
-    () => canMoney.value && user.hasPermission("finance:write"),
-  );
 const promotionRows = computed(
     () => (workflow.value.promotions as Form[]) || [],
   ),
@@ -2166,7 +2178,14 @@ function resultLabel(value: string) {
               <section v-if="stage.step===1" class="work-section cost-plan-section"><div class="section-heading"><h3>{{ uiText("成本与计划") }}</h3><div v-if="canMoney" class="row-actions"><el-button link @click="openWorkspace('cost')">{{ uiText("单件成本估算") }}</el-button><el-button link @click="openSource('/development-budgets',{projectId:id,kind:'platform'})">{{ uiText("预计费用／预算") }}</el-button></div></div>
                 <el-form class="step-fields" label-position="top" :disabled="!editable||busy">
                   <el-form-item :label='uiText("初步材料／部件")' class="full-field"><el-input v-model="plan.preliminaryMaterials" type="textarea" autosize :placeholder='uiText("已知材质、部件和规格，未知留空")'/></el-form-item>
-                  <el-form-item v-if="canMoney" :label='uiText("目标单件成本")'><div class="inline-fields"><el-input-number v-model="profile.targetCost" :controls="false" :min="0" :placeholder='uiText("待确认")'/><el-select v-model="profile.currency"><el-option v-for="c in ['CNY','MXN','USD','EUR']" :key="c" :value="c"/></el-select></div></el-form-item>
+                  <el-form-item v-if="canMoney" :label='uiText("目标单件成本")'>
+                    <div class="inline-fields">
+                      <el-input-number v-model="profile.targetCost" :disabled="!canFinanceWrite" :controls="false" :min="0" :placeholder='uiText("待确认")'/>
+                      <el-select v-model="profile.currency" :disabled="!canFinanceWrite">
+                        <el-option v-for="c in ['CNY','MXN','USD','EUR']" :key="c" :value="c"/>
+                      </el-select>
+                    </div>
+                  </el-form-item>
                   <el-form-item :label='uiText("预计周期")'><el-input v-model="plan.estimatedDuration" :placeholder='uiText("如约60天；待确认可留空")'/></el-form-item>
                   <el-form-item :label='uiText("目标完成日期")'><el-date-picker v-model="profile.expectedDeliveryDate" value-format="YYYY-MM-DD" clearable/></el-form-item>
                   <el-form-item :label='uiText("补充说明")' class="full-field"><el-input ref="notesInput" v-model="profile.notes" type="textarea" autosize :placeholder='uiText("待确定的内容、需要协调的事项")'/></el-form-item>

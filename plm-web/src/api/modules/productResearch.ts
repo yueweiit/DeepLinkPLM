@@ -21,7 +21,7 @@ export interface DevelopmentProfileInput {
   productName: string;
   model: string;
   requirements: string;
-  targetCost: number | null;
+  targetCost?: number | null;
   expectedDeliveryDate: string | null;
   phoneModelIds?: number[];
   pendingReason?: string;
@@ -129,6 +129,7 @@ export interface ProductResearchDetail extends DevelopmentProfileInput {
   developmentMode?:string;
   lockStatus?: string;
   canWrite: boolean;
+  canFinanceWrite?: boolean;
   rounds: DevelopmentRound[];
   materials: DevelopmentMaterial[];
   release: DevelopmentRelease | null;
