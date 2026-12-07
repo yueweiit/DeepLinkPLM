@@ -91,10 +91,27 @@ public final class MoldEngineeringPlan {
     }
     static Map<String,Object> withScope(Map<String,Object> form,JsonNode plan) {
         if(!present(plan))return form;
-        var result=new LinkedHashMap<>(form);var holes=new LinkedHashSet<String>();var notes=new ArrayList<String>();
-        for(JsonNode row:plan.path("specifications")) {String hole=holeLabel(row.path("holeType").asText());if(!hole.isBlank())holes.add(hole);notes.add(hole+" "+row.path("structureDescription").asText());}
+        var result = new LinkedHashMap<>(form);
+        var holes = new LinkedHashSet<String>();
+        var descriptions = new LinkedHashSet<String>();
+        for (JsonNode row : plan.path("specifications")) {
+            String hole = holeLabel(row.path("holeType").asText());
+            if (!hole.isBlank()) holes.add(hole);
+            String description = row.path("structureDescription").asText("").strip();
+            if (!description.isBlank()) descriptions.add(description);
+        }
         if(holes.size()==1)result.put("holeType",holes.iterator().next());
-        result.put("remark",Objects.toString(result.get("remark"),"")+"\n本次工程规格："+String.join("；",notes)+"；办理方式："+plan.path("handling").asText());return result;
+        var notes = new ArrayList<String>();
+        if (!descriptions.isEmpty()) notes.add("本次工程规格：" + String.join("；", descriptions));
+        switch (plan.path("handling").asText()) {
+            case "new" -> notes.add("办理方式：新开");
+            case "new_set" -> notes.add("办理方式：加开一套");
+        }
+        if (!notes.isEmpty()) {
+            String remark = Objects.toString(result.get("remark"), "");
+            result.put("remark", (remark.isBlank() ? "" : remark + "\n") + String.join("\n", notes));
+        }
+        return result;
     }
     static void mapTemplateHole(Map<String,Object> form,List<Map<String,Object>> controls) {
         var control=controls.stream().filter(value->"holeType".equals(value.get("key"))).findFirst().orElseThrow(()->invalid("当前钉钉模板尚未映射孔型字段，请先核对模板"));

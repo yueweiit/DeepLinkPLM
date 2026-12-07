@@ -551,7 +551,9 @@ public class MoldApplicationService implements ApplicationRunner {
         validateExecutionRequest(Objects.requireNonNullElse(text(draft.executionIntent()),"new"),text(draft.executionReason()),true,input.requestId(),true);
     }
     private Map<String,Object> researchForm(Map<String,Object> context) {
-        var form=new LinkedHashMap<String,Object>();form.put("productName",context.get("productName"));form.put("remark",researchRemark(context));
+        var form=new LinkedHashMap<String,Object>();form.put("productName",context.get("productName"));
+        var templateControls = controls(repo.schema(props.getResearchProcessCode()), json);
+        form.put("remark", researchRemark(context, hasProductNameControl(templateControls)));
         if(context.get("phoneModelId")!=null&&context.get("phoneModelName")!=null)form.put("model",context.get("phoneModelName"));
         if(context.get("expectedDeliveryDate")!=null)form.put("expectedDeliveryDate",context.get("expectedDeliveryDate"));
         return form;
@@ -624,9 +626,32 @@ public class MoldApplicationService implements ApplicationRunner {
             audit("MOLD_APPLICATION_RESEARCH_DRAFT",id,evidence,request,access.actor());return row;
         });
     }
-    private static String researchRemark(Map<String,Object> source) {
-        String value="新品项目："+Objects.toString(source.get("productName"),"")+"（"+Objects.toString(source.get("productCode"),"")+"）\n项目负责人："+Objects.toString(source.get("ownerName"),"待补充")+"\n开发要求：\n"+Objects.toString(source.get("requirements"),"");
+    private static boolean hasProductNameControl(List<Map<String, Object>> templateControls) {
+        return templateControls.stream().anyMatch(control -> "productName".equals(control.get("key")));
+    }
+
+    private static String researchRemarkHeading(Map<String, Object> source, boolean productNameMapped) {
+        String code = Objects.toString(source.get("productCode"), "");
+        if (productNameMapped && !code.isBlank()) return "新品项目编号：" + code;
+        return "新品项目：" + Objects.toString(source.get("productName"), "") + "（" + code + "）";
+    }
+
+    private static String researchRemark(Map<String,Object> source, boolean productNameMapped) {
+        String value=researchRemarkHeading(source,productNameMapped)+"\n项目负责人："+Objects.toString(source.get("ownerName"),"待补充")+"\n开发要求：\n"+Objects.toString(source.get("requirements"),"");
         return value.length()<=4000?value:value.substring(0,3900)+"\n完整开发要求及供应商、附件版本见本申请的新品项目来源。";
+    }
+
+    /** Only adapt the generated heading to the live template; retain the rest of the saved remark. */
+    static void mapResearchRemarkHeading(Map<String, Object> form, Map<String, Object> source,
+                                         List<Map<String, Object>> templateControls) {
+        String projectName = text(source.get("productName"));
+        boolean productNameMapped = projectName != null && projectName.equals(text(form.get("productName")))
+            && hasProductNameControl(templateControls);
+        String formerHeading = researchRemarkHeading(source, !productNameMapped);
+        String remark = Objects.toString(form.get("remark"), "");
+        if (remark.equals(formerHeading) || remark.startsWith(formerHeading + "\n") || remark.startsWith(formerHeading + "\r\n")) {
+            form.put("remark", researchRemarkHeading(source, productNameMapped) + remark.substring(formerHeading.length()));
+        }
     }
 
     static String researchSuppliers(Map<String,Object> source) {
@@ -809,7 +834,8 @@ public class MoldApplicationService implements ApplicationRunner {
         String uid=identity.get(0).get("dingtalk_user_id").toString();var user=client.user(uid);var departments=new ArrayList<Long>();user.path("dept_id_list").forEach(d->departments.add(d.asLong()));
         Long dept=input.departmentId();if(dept==null&&departments.size()==1)dept=departments.get(0);if(dept==null||!departments.contains(dept))throw invalid("请确认发起人在钉钉中的所属部门");
         final long departmentId=dept;String process=storedProcess(current);if(!process.equals(effectiveProcess(current)))throw invalid("新品草稿将使用新产品流程，请先保存草稿后提交");var schema=client.schema(process);repo.saveSchema(process,schema);
-        if(controls(schema,json).stream().noneMatch(control->"holeType".equals(control.get("key"))))throw invalid("当前钉钉模板尚未映射孔型字段，请先调整并核对模板；申请草稿保留");
+        var templateControls = controls(schema, json);
+        if(templateControls.stream().noneMatch(control->"holeType".equals(control.get("key"))))throw invalid("当前钉钉模板尚未映射孔型字段，请先调整并核对模板；申请草稿保留");
         var prepared=tx().execute(tx->{lockPhones((Long)current.get("phoneModelId"));lockResearchProject(current);var row=require(id,true);ownDraft(row);if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已更新，请刷新后提交");
             assertResearchScope(row);
             codes.requireOnSaleProduct((Long)row.get("productLineId"),props.getResearchProcessCode().equals(storedProcess(row))?null:text(row.get("tipo")));
@@ -823,7 +849,7 @@ public class MoldApplicationService implements ApplicationRunner {
             var form=json.convertValue(row.get("form"),new TypeReference<Map<String,Object>>(){});
             MoldEngineeringPlan.requireHoles(engineeringPlan,form);form=MoldEngineeringPlan.withScope(form,engineeringPlan);
             if(MoldEngineeringPlan.present(engineeringPlan)&&engineeringPlan.path("specifications").findValuesAsText("holeType").stream().distinct().count()>1)throw invalid("多孔型规格需先完成钉钉明细字段映射，不使用单一孔型冒充全部规格");
-            MoldEngineeringPlan.mapTemplateHole(form,controls(schema,json));
+            MoldEngineeringPlan.mapTemplateHole(form,templateControls);
             if(text(row.get("executionReason"))!=null)form.put("remark",Objects.toString(form.get("remark"),"")+"\n新增或重新开模原因："+row.get("executionReason"));
             for(String key:process.equals(props.getResearchProcessCode())?List.of("productName","model","expectedDeliveryDate"):List.of("model","tipo","expectedDeliveryDate"))if(text(form.get(key))==null)throw invalid("请完善"+(process.equals(props.getResearchProcessCode())?"产品名、型号和期望交期":"型号、Tipo和期望交期"));
             if("research".equals(policy.mode())) {
@@ -865,12 +891,13 @@ public class MoldApplicationService implements ApplicationRunner {
             if(research!=null&&research.path("research").isObject()){
                 var source=productDevelopment.redactMoldApplicationSource(json.convertValue(research.path("research"),new TypeReference<Map<String,Object>>(){}));
                 if(Boolean.TRUE.equals(source.get("restricted"))||Boolean.TRUE.equals(source.get("suppliersRestricted")))throw invalid("新品来源或供应商资料未获授权，请由原项目工程人员核对后提交");
+                mapResearchRemarkHeading(form, source, templateControls);
                 String suppliers=researchSuppliers(source);if(!suppliers.isBlank())form.put("remark",Objects.toString(form.get("remark"),"")+"\n"+suppliers);
             }
             String remark=Objects.toString(form.get("remark"),"").replaceAll("\\s*\\[PLM-ID:[a-f0-9-]+\\]","");
             form.put("remark",remark+"\n[PLM-ID:"+prepared.get("key")+"]");
             dingFiles.fillForm(id,uid,form);
-            List<Map<String,String>> values=new ArrayList<>();for(var control:controls(schema,json)) {
+            List<Map<String,String>> values=new ArrayList<>();for(var control:templateControls) {
                 String key=control.get("key").toString();String value=text(form.get(key));
                 if(Boolean.TRUE.equals(control.get("required"))&&value==null&&!(sharedRequest&&Set.of("generatedCodes","informationComplete").contains(key)))throw invalid("钉钉模板必填字段未填写："+control.get("label")+"；请按真实业务完善，编码待定时须使用支持新品研发的原审批模板");
                 if(value!=null){if(!((List<?>)control.get("options")).isEmpty()&&!((List<?>)control.get("options")).contains(value))throw invalid("下拉选项已变化，请刷新表单");values.add(Map.of("id",control.get("id").toString(),"name",control.get("label").toString(),"value",value));}
