@@ -44,6 +44,7 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> {
                 auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                    .requestMatchers(SimpleTokenAuthenticationFilter.APPROVAL_PHOTO_REQUEST).permitAll()
                     .requestMatchers(
                         "/api/v1/health/**",
                         "/api/v1/auth/login",

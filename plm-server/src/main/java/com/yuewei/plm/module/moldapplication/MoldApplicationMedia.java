@@ -6,10 +6,14 @@ import com.yuewei.plm.infrastructure.http.SafeHttpTransport;
 import java.io.*;
 import java.net.*;
 import java.net.http.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -17,6 +21,7 @@ import static com.yuewei.plm.module.moldapplication.MoldApplicationForms.*;
 
 @Service
 public class MoldApplicationMedia {
+    private static final SecureRandom APPROVAL_PHOTO_RANDOM = new SecureRandom();
     private final JdbcTemplate jdbc;private final ObjectMapper json;private final AppProperties app;
     private final HttpClient http=SafeHttpTransport.client();private static final int MAX=50*1024*1024;
     public MoldApplicationMedia(JdbcTemplate jdbc,ObjectMapper json,AppProperties app){this.jdbc=jdbc;this.json=json;this.app=app;}
@@ -157,6 +162,74 @@ public class MoldApplicationMedia {
         if(rows.size()!=1||!"local".equals(rows.get(0).get("storage_type")))throw invalid("文件尚未下载，请管理员重试同步");
         try{Path f=file(rows.get(0).get("storage_key").toString());if(Files.size(f)>MAX)throw invalid("文件超过下载限制");return Files.readAllBytes(f);}catch(IOException e){throw invalid("本地文件不存在，请重新同步");}
     }
+
+    String issueApprovalPhotoUrl(URI origin, long id, Map<String, Object> attachment) {
+        long attachmentId = ((Number) attachment.get("attachment_id")).longValue();
+        String storageKey = Objects.toString(attachment.get("storage_key"), "");
+        if (!"local".equals(attachment.get("storage_type")) || approvalPhotoFile(storageKey).isEmpty()) {
+            throw invalid("审批图片尚未归档或原文件不可读取，请核对后重试");
+        }
+
+        byte[] random = new byte[32];
+        APPROVAL_PHOTO_RANDOM.nextBytes(random);
+        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+        String url = "https://" + origin.getRawAuthority() + MoldApplicationController.APPROVAL_PHOTO_PATH
+            + "/" + id + "/" + attachmentId + "?token=" + token;
+        int updated = jdbc.update("""
+            update plm_attachment f set dingtalk_storage_json = coalesce(f.dingtalk_storage_json, '{}'::jsonb)
+                || jsonb_build_object('approvalPhotoTokenHash', cast(? as text), 'approvalPhotoUrlHash', cast(? as text),
+                                      'approvalPhotoSubmissionKey', a.submission_key, 'approvalPhotoStorageKey', f.storage_key,
+                                      'approvalPhotoVersion', f.version_no, 'approvalPhotoSha256', f.content_sha256)
+            from plm_mold_application a
+            where a.application_id = ? and a.deleted_flag = 0 and a.status = 'submitting' and a.submission_key is not null
+              and f.owner_object_type = 'MoldApplication' and f.owner_object_id = a.application_id
+              and f.attachment_id = ? and f.deleted_flag = 0 and f.download_status = 'downloaded' and f.storage_type = 'local'
+              and f.file_category in ('key_photo', 'sample_photo') and f.content_type in ('image/jpeg', 'image/png', 'image/webp')
+              and f.storage_key = ? and f.version_no is not distinct from ? and f.content_sha256 is not distinct from ?
+            """, hash(token.getBytes(StandardCharsets.US_ASCII)), hash(url.getBytes(StandardCharsets.UTF_8)),
+            id, attachmentId, storageKey, attachment.get("version_no"), attachment.get("content_sha256"));
+        if (updated != 1) throw invalid("审批图片版本或状态已变化，请刷新申请后重试");
+        return url;
+    }
+
+    record ApprovalPhoto(Resource resource, String contentType) {}
+
+    Optional<ApprovalPhoto> approvalPhoto(long id, long attachmentId, String token) {
+        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) return Optional.empty();
+
+        var rows = jdbc.queryForList("""
+            select f.storage_key, f.content_type
+            from plm_attachment f join plm_mold_application a on a.application_id = f.owner_object_id
+            where a.application_id = ? and a.deleted_flag = 0 and a.status <> 'draft'
+              and (a.external_instance_id is not null or a.status in ('submitting', 'submission_unknown'))
+              and f.owner_object_type = 'MoldApplication' and f.attachment_id = ? and f.deleted_flag = 0
+              and f.download_status = 'downloaded' and f.storage_type = 'local'
+              and f.file_category in ('key_photo', 'sample_photo') and f.content_type in ('image/jpeg', 'image/png', 'image/webp')
+              and f.dingtalk_storage_json->>'approvalPhotoTokenHash' = ?
+              and f.dingtalk_storage_json->>'approvalPhotoSubmissionKey' = a.submission_key
+              and f.dingtalk_storage_json->>'approvalPhotoStorageKey' = f.storage_key
+              and f.dingtalk_storage_json->>'approvalPhotoVersion' is not distinct from f.version_no
+              and f.dingtalk_storage_json->>'approvalPhotoSha256' is not distinct from f.content_sha256
+            """, id, attachmentId, hash(token.getBytes(StandardCharsets.US_ASCII)));
+        if (rows.isEmpty()) return Optional.empty();
+        var photo = rows.get(0);
+        return approvalPhotoFile((String) photo.get("storage_key"))
+            .map(path -> new ApprovalPhoto(new FileSystemResource(path), (String) photo.get("content_type")));
+    }
+
+    private Optional<Path> approvalPhotoFile(String storageKey) {
+        try {
+            Path path = file(storageKey).toRealPath();
+            if (!path.startsWith(root().toRealPath()) || !Files.isRegularFile(path) || !Files.isReadable(path)) {
+                return Optional.empty();
+            }
+            long size = Files.size(path);
+            return size > 0 && size <= MAX ? Optional.of(path) : Optional.empty();
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
     public void importFiles(long id,JsonNode media,Path backup) {
         for(var m:media) {
             byte[] bytes=null;
@@ -188,6 +261,15 @@ public class MoldApplicationMedia {
         String direct=item.isTextual()?text(item):text(item.path("downloadUrl"));String fileId=text(item.path("fileId"));
         if(fileId==null&&direct==null)throw invalid("原审批附件缺少fileId及下载地址，请核对原文件");
         String sourceId=fileId==null?hash(direct.getBytes(java.nio.charset.StandardCharsets.UTF_8)):fileId,component=field.path("id").asText();
+        if ("DDPhotoField".equals(type) && direct != null && direct.contains(MoldApplicationController.APPROVAL_PHOTO_PATH + "/")
+            && Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from plm_attachment
+                  where owner_object_type = 'MoldApplication' and owner_object_id = ? and source_component_id = ?
+                    and download_status = 'downloaded' and deleted_flag = 0
+                    and dingtalk_storage_json->>'approvalPhotoUrlHash' = ?)
+                """, Boolean.class, id, component, hash(direct.getBytes(StandardCharsets.UTF_8))))) {
+            return;
+        }
         if(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_attachment where owner_object_type='MoldApplication' and owner_object_id=? and source_component_id=? and source_file_id=? and download_status='downloaded' and deleted_flag=0)",Boolean.class,id,component,sourceId)))return;
         String name=item.path("fileName").asText("钉钉文件"),category=component.equals(COMPONENTS.get("keyPhotos"))?"key_photo":type.equals("DDPhotoField")?"sample_photo":"attachment";
         byte[] bytes=null;String mime="application/octet-stream",error=null;

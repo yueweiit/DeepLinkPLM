@@ -69,6 +69,7 @@ app:
     callback-signature-token: ${APP_MOLD_APPLICATION_CALLBACK_SIGNATURE_TOKEN:}
     callback-aes-key: ${APP_MOLD_APPLICATION_CALLBACK_AES_KEY:}
     callback-owner-key: ${APP_MOLD_APPLICATION_CALLBACK_OWNER_KEY:}
+    approval-photo-base-url: ${APP_MOLD_APPLICATION_APPROVAL_PHOTO_BASE_URL:}
     import-directory: ${APP_MOLD_APPLICATION_IMPORT_DIRECTORY:}
     sync-interval-ms: ${APP_MOLD_APPLICATION_SYNC_INTERVAL_MS:900000}
   phone-watch:

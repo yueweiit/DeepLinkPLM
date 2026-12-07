@@ -40,6 +40,12 @@ public class MoldApplicationRepository {
     @Transactional
     public long ingest(String code,String id,JsonNode detail,JsonNode schema,JsonNode user,JsonNode department) {
         var form=normalize(detail);String state=detail.path("status").asText();var evidence=approvalEvidence(detail);boolean approved=evidence.granted();
+        // PLM reads archived photos through its usual file authorization; keep approval links out of form responses.
+        for (String key : List.of("keyPhotos", "samplePhotos")) {
+            if (Objects.toString(form.get(key), "").replace("\\/", "/").contains(MoldApplicationController.APPROVAL_PHOTO_PATH + "/")) {
+                form.remove(key);
+            }
+        }
         var existing=jdbc.queryForList("select application_id,remote_status,source_system from plm_mold_application where process_code=? and external_instance_id=? for update",code,id);
         if(!existing.isEmpty()&&"plm".equals(existing.get(0).get("source_system")))approved=evidence.taskAuthorized();
         if(!existing.isEmpty()&&Set.of("TERMINATED","COMPLETED").contains(Objects.toString(existing.get(0).get("remote_status"),""))&&"RUNNING".equals(state))return ((Number)existing.get(0).get("application_id")).longValue();

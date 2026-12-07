@@ -8,13 +8,17 @@ import jakarta.validation.constraints.*;
 import java.time.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-@RestController @Validated @RequiredArgsConstructor @RequestMapping("/api/v1/mold-applications")
+@RestController @Validated @RequiredArgsConstructor @RequestMapping(MoldApplicationController.BASE_PATH)
 public class MoldApplicationController {
+    static final String BASE_PATH = "/api/v1/mold-applications";
+    private static final String APPROVAL_PHOTOS = "/approval-photos";
+    public static final String APPROVAL_PHOTO_PATH = BASE_PATH + APPROVAL_PHOTOS;
     private final MoldApplicationService service;private final MoldApplicationConversion conversion;
     private final MoldApplicationMedia media;private final MoldHistoryReconciliationService history;
     private <T> ResponseVO<T> ok(T data,HttpServletRequest request){return ResponseVO.success(data,RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
@@ -58,6 +62,17 @@ public class MoldApplicationController {
     @PostMapping("/{id}/files/archive") public ResponseVO<?> archiveFiles(@PathVariable @Positive long id,HttpServletRequest r){return ok(service.archiveFiles(id,r),r);}
     @PostMapping("/{id}/file-selections") public ResponseVO<?> select(@PathVariable @Positive long id,@RequestBody List<MoldApplicationMedia.Selection> s,HttpServletRequest r){return ok(service.selectFiles(id,s,r),r);}
     @PostMapping("/{id}/files/{attachmentId}/discard-selection") public ResponseVO<?> discard(@PathVariable @Positive long id,@PathVariable @Positive long attachmentId,HttpServletRequest r){return ok(service.discardSelection(id,attachmentId,r),r);}
+    @GetMapping(APPROVAL_PHOTOS + "/{id}/{attachmentId}")
+    public ResponseEntity<Resource> approvalPhoto(@PathVariable @Positive long id, @PathVariable @Positive long attachmentId,
+                                                   @RequestParam(required = false) String token) {
+        return media.approvalPhoto(id, attachmentId, token)
+            .map(photo -> ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(photo.contentType()))
+                .body(photo.resource()))
+            .orElseGet(() -> ResponseEntity.notFound().build());
+    }
     @GetMapping("/{id}/files/{attachmentId}") public ResponseEntity<byte[]> file(@PathVariable @Positive long id,@PathVariable @Positive long attachmentId){
         byte[] data=service.download(id,attachmentId);var f=media.list(id).stream().filter(x->((Number)x.get("attachmentId")).longValue()==attachmentId).findFirst().orElseThrow();
         return ResponseEntity.ok().header("X-Content-Type-Options","nosniff").header("Cache-Control","private, no-store")

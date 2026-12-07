@@ -6,6 +6,7 @@ import com.yuewei.plm.common.constant.ErrorCodeConstants;
 import com.yuewei.plm.common.util.RequestIdUtil;
 import com.yuewei.plm.common.vo.ResponseVO;
 import com.yuewei.plm.module.auth.service.TokenSessionService;
+import com.yuewei.plm.module.moldapplication.MoldApplicationController;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -13,9 +14,13 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -24,6 +29,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
+    private static final String APPROVAL_PHOTO_PATTERN = MoldApplicationController.APPROVAL_PHOTO_PATH
+        + "/{id:[0-9]+}/{attachmentId:[0-9]+}";
+    public static final RequestMatcher APPROVAL_PHOTO_REQUEST = new OrRequestMatcher(
+        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, APPROVAL_PHOTO_PATTERN),
+        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.HEAD, APPROVAL_PHOTO_PATTERN)
+    );
     private final AppProperties appProperties;
     private final TokenSessionService tokenSessionService;
     private final ObjectMapper objectMapper;
@@ -39,7 +50,8 @@ public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
-        if (!appProperties.getSecurity().isEnabled() || isPublicPath(request.getRequestURI())) {
+        if (!appProperties.getSecurity().isEnabled() || isPublicPath(request.getRequestURI())
+                || APPROVAL_PHOTO_REQUEST.matches(request)) {
             filterChain.doFilter(request, response);
             return;
         }
