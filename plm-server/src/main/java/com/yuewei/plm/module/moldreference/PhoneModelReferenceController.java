@@ -36,6 +36,10 @@ public class PhoneModelReferenceController {
     @GetMapping("/phone-models/options") public ResponseVO<?> options(@RequestParam List<Long> ids,@RequestParam(defaultValue="false") boolean applicationScope,HttpServletRequest request) {return ok(applicationScope?service.applicationOptions(ids):service.options(ids),request);}
     @GetMapping("/phone-models/{id}") public ResponseVO<?> phone(@PathVariable @Positive long id,HttpServletRequest request) {return ok(service.phone(id),request);}
     @GetMapping("/phone-models/{id}/coverage") public ResponseVO<?> coverage(@PathVariable @Positive long id,HttpServletRequest request) {service.phone(id);return ok(coverage.batch(List.of(id)).getOrDefault(id,List.of()),request);}
+    @GetMapping("/phone-models/{id}/project-code")
+    public ResponseVO<?> projectCode(@PathVariable @Positive long id,HttpServletRequest request){
+        return ok(service.projectPhoneCode(id),request);
+    }
     @GetMapping("/phone-models/{id}/molds") public ResponseVO<?> compatibleMolds(@PathVariable @Positive long id,@RequestParam @Positive long productLineId,HttpServletRequest request) {return ok(service.compatibleMolds(id,productLineId),request);}
     @PostMapping("/phone-models") public ResponseVO<?> createPhone(@Valid @RequestBody CreatePhone dto,HttpServletRequest request) {return ok(service.createPhone(dto,request),request);}
     @PostMapping("/phone-models/code-selection-links") public ResponseVO<?> linkCodes(@Valid @RequestBody CodeSelectionBatch dto,HttpServletRequest request) {return ok(service.linkCodeSelection(dto,request),request);}

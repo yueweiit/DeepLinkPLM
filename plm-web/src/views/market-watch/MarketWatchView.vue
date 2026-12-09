@@ -66,7 +66,7 @@ async function plan(row:MarketPhoneModel){if(!row.phoneModelId)return;try{const 
 function viewFilter(value:MoldOpportunityView){query.opportunityView=value;filter()}
 const applicationEditor=ref<InstanceType<typeof MoldApplicationEditor>>(),editingId=ref<number>(),submittedId=ref<number>()
 let editorEpoch=0
-async function editApplication(id?:number){const epoch=++editorEpoch,auth=user.token;try{const row=id?await moldApi.getMoldApplication(id):undefined;if(epoch!==editorEpoch||auth!==user.token)return;if(row&&row.status!=='draft'){await openApplication(row.applicationId);return}await applicationEditor.value?.open(row);if(auth===user.token&&epoch===editorEpoch){editingId.value=id;detailVisible.value=false}}catch(e){if(auth===user.token)error.value=message(e)}}
+async function editApplication(id?:number){const epoch=++editorEpoch,auth=user.token;try{const row=id?await moldApi.getMoldApplication(id):undefined;if(epoch!==editorEpoch||auth!==user.token)return;if(row&&row.status!=='draft'){await openApplication(row.applicationId);return}await applicationEditor.value?.open(row,!id && route.query.new==='1' && route.query.productLineId ? {productLineId:Number(route.query.productLineId)} : undefined);if(auth===user.token&&epoch===editorEpoch){editingId.value=id;detailVisible.value=false}}catch(e){if(auth===user.token)error.value=message(e)}}
 async function saved(id:number){editingId.value=id;await router.replace({path:'/market-watch',query:{applicationId:id,edit:'1'}})}
 async function closeApplication(){++editorEpoch;editingId.value=undefined;if(route.query.applicationId||route.query.new||route.query.phoneModelId)await router.replace({path:'/market-watch'})}
 async function submitted(id:number){submittedId.value=id;await closeApplication();await load()}

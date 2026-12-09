@@ -23,13 +23,23 @@ class BomCatalogPostgresTest {
     MasterDataCatalogService catalog;
     PilotAccessService access;
 
+    @Test void aSavedSkuDraftRemainsEditableDuringAConflictInTheSharedRecipes() {
+        var first=Map.<String,Object>of("family",1L,"routeCode","A","effective",true,"priority",1);
+        var other=Map.<String,Object>of("family",2L,"routeCode","A","effective",true,"priority",1);
+        var draft=Map.<String,Object>of("family",3L,"routeCode","A","skuScoped",true,"skuState","draft","effective",false);
+        var rows=List.of(first,other,draft);
+        assertThat(BomCatalogRecipes.applicable(rows,true)).containsExactly(draft);
+        assertThat(BomCatalogRecipes.applicable(rows,false).get(0)).containsEntry("engineeringState","conflict");
+    }
+
     @BeforeEach void setup() {
         String url=System.getenv("PLM_BOM_CATALOG_TEST_URL");
         admin=new JdbcTemplate(new DriverManagerDataSource(url,"postgres",System.getenv("PLM_BOM_CATALOG_TEST_PASSWORD")));
         schema="catalog_"+UUID.randomUUID().toString().replace("-","");
         admin.execute("create schema "+schema);
         var ds=new DriverManagerDataSource(url+"?currentSchema="+schema,"postgres",System.getenv("PLM_BOM_CATALOG_TEST_PASSWORD"));
-        new ResourceDatabasePopulator(new ClassPathResource("masterdata/bom-catalog-fixture.sql")).execute(ds);
+        new ResourceDatabasePopulator(new ClassPathResource("masterdata/bom-catalog-fixture.sql"),
+            new ClassPathResource("db/migration/V20261209_1730__sku_bom_revision.sql")).execute(ds);
         jdbc=new JdbcTemplate(ds);
         access=mock(PilotAccessService.class);
         when(access.hasPermission("product:view")).thenReturn(true);

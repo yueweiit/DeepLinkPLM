@@ -588,7 +588,7 @@ public class ProductionConfirmationService {
     private List<ProductBom> activeProjectBoms(Long projectId) {
         return safe(bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
             .eq(ProductBom::getProductId, projectId)
-            .ne(ProductBom::getBomType,EngineeringRecipeService.TYPE)
+            .notIn(ProductBom::getBomType,EngineeringRecipeService.TYPE,SkuBomService.TYPE)
             .notIn(ProductBom::getStatus, List.of("archived")).eq(ProductBom::getDeletedFlag, 0)));
     }
 

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { t } from '@/locales'
 import { confirmCurrentBomVersion } from '@/api/modules/bom'
-import { getBomConfirmationScope, type BomConfirmationScope, type BomScopeArticle, type ScopedRecipe } from '@/api/modules/masterData'
+import { confirmSkuBom, getBomConfirmationScope, type BomConfirmationScope, type BomScopeArticle, type ScopedRecipe } from '@/api/modules/masterData'
 import { productColorSwatches } from '@/utils/productColorSwatches'
 import { colorLabel, materialLabel, productLabel, versionLabel, type BomIdentity } from '../catalogPresentation'
 
@@ -40,7 +40,8 @@ async function confirm() {
     const current=await getBomConfirmationScope(props.row.sourceId,props.recipe.bomId,props.recipe.bomRouteId)
     if(!active)return
     if(current.revision!==scope.value.revision){scope.value=current;error.value=t('适用范围或正式版本已变化，请重新核对');return}
-    await confirmCurrentBomVersion(props.recipe.bomId,current.revision)
+    if(props.recipe.skuScoped)await confirmSkuBom(props.row.sourceId,props.recipe.bomId,props.recipe.bomRouteId,current.revision)
+    else await confirmCurrentBomVersion(props.recipe.bomId,current.revision)
     if(active){ElMessage.success(t('工程版本已确认'));emit('confirmed')}
   }
   catch(e){if(active){scope.value=undefined;error.value=e instanceof Error?e.message:t('确认失败，请刷新')}}
@@ -52,7 +53,7 @@ onMounted(preview);onUnmounted(()=>{active=false})
   <el-dialog :model-value="true" append-to-body :title="t('工程确认')" width="min(460px,94vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @update:model-value="!$event && !busy && emit('close')">
     <div class="confirm-target">
       <div><strong>{{productLabel(row)}}</strong><span><i v-if="productColorSwatches[row.colorNameZh]" :style="{backgroundColor:productColorSwatches[row.colorNameZh]}" aria-hidden="true"></i>{{colorLabel(row)}}</span><b>BOM {{version}}</b></div>
-      <p>{{row.modelName}}</p><code>{{row.itemCode}}</code><p v-if="ambiguous" class="confirm-route" :title="recipe.bomCode">{{materialLabel(recipe.routeName)}} · {{recipe.internalBomCode}}</p>
+      <p>{{row.modelName}}</p><code>{{row.itemCode}}</code><p v-if="ambiguous" class="confirm-route" :title="recipe.bomCode">{{materialLabel(recipe.routeName)}} · {{recipe.skuScoped?t('型号配方'):t('共用配方')}}</p>
     </div>
     <div v-if="loading" class="scope-loading">{{t('正在读取适用范围')}}</div>
     <template v-if="scope">
@@ -60,7 +61,8 @@ onMounted(preview);onUnmounted(()=>{active=false})
         <div class="scope-list"><div v-for="[code,models] in part.rows" :key="code"><code>{{code}}</code><span><span v-for="m in models" :key="m">{{m}}</span></span></div></div>
         <span v-if="part.rows.length<part.count">{{t('可见 {n} 个品目',{n:part.rows.length})}}</span>
       </details>
-      <p v-if="scope.count">{{scope.previousVersions.length?t('整份配方及关联工艺将由 {old} 切换到 {version}。后续修改需复制新版。',{old:scope.previousVersions.join(' / '),version}):t('整份配方及关联工艺将以 {version} 生效。后续修改需复制新版。',{version})}}</p>
+      <p v-if="recipe.skuScoped">{{t('确认后仅对此型号和颜色生效')}}</p>
+      <p v-else-if="scope.count">{{scope.previousVersions.length?t('整份配方及关联工艺将由 {old} 切换到 {version}。后续修改需复制新版。',{old:scope.previousVersions.join(' / '),version}):t('整份配方及关联工艺将以 {version} 生效。后续修改需复制新版。',{version})}}</p>
       <p v-else>{{t('此版本缺少适用范围')}}</p>
     </template>
     <el-alert v-if="error" :title="error" :closable="false" type="error"><el-button link @click="preview">{{t('重试')}}</el-button></el-alert>

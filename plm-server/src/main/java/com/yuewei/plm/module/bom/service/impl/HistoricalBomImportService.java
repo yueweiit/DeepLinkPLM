@@ -200,7 +200,7 @@ public class HistoricalBomImportService {
         List<ProductBom> conflicts = bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
             .eq(ProductBom::getDeletedFlag, 0)
             .and(wrapper -> wrapper.eq(ProductBom::getBomCode, bomCode)
-                .or().ne(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE)
+                .or().notIn(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE,com.yuewei.plm.module.bom.service.SkuBomService.TYPE)
                 .eq(ProductBom::getProductId, product.getProductId()).eq(ProductBom::getVersionNo, versionNo)));
         if (conflicts != null && !conflicts.isEmpty()) {
             errors.add(new BomImportErrorVO(sourceRowNo, "BOM版本", versionNo, "产品版本或历史 BOM 编码已存在"));

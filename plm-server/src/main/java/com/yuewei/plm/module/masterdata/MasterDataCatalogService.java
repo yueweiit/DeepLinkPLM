@@ -97,7 +97,7 @@ public class MasterDataCatalogService {
                    jsonb_build_array(s.organization_id,s.source_data->>'productSeriesId',s.source_data->>'phoneModelId',
                      coalesce(s.source_data->>'version',''),case when nullif(s.source_data->>'productSeriesId','') is null
                         or nullif(s.source_data->>'phoneModelId','') is null then s.source_id end)::text as "groupKey",
-                   s.source_id as "sourceId", s.object_id as "objectId", s.object_type as "objectType", s.source_code as "itemCode",
+                   s.source_id as "sourceId", s.organization_id as "organizationId", s.object_id as "objectId", s.object_type as "objectType", s.source_code as "itemCode",
                    case when jsonb_typeof(s.source_data->'_plmLineId')='number'
                         then (s.source_data->>'_plmLineId')::bigint end as "projectId",
                    s.source_data->>'seriesCode' as "seriesCode", coalesce(ps.source_data->>'seriesNameZh',s.source_data->>'seriesCode') as "seriesName",
@@ -122,6 +122,28 @@ public class MasterDataCatalogService {
         return new PageVO<>(products,q.page,q.size,total,(total+q.size-1)/q.size);
     }
 
+    public Map<String,Object> modelActions(String productKey,boolean moldEnabled) {
+        read();
+        var args=new ArrayList<Object>();
+        String scoped=visibleBomRows(new Query(),args);
+        args.add(productKey);
+        var lines=jdbc.queryForList("""
+            with visible as (%s), parent as (
+                select min("projectId") as id from visible where "productKey"=?
+                having count(*)=count("projectId") and count(distinct "projectId")=1 and bool_and("objectType"='product'))
+            select p.product_id,p.product_name,p.sales_status,p.status,p.development_mode,p.lock_status
+              from parent join plm_product p on p.product_id=parent.id where p.deleted_flag=0 and p.product_type='product_line' and (%s)
+            """.formatted(scoped,access.visibleSqlClause("product","p.product_id")),args.toArray());
+        if(lines.isEmpty())return Map.of("canCreate",false,"canApply",false);
+        var parent=lines.get(0);
+        boolean create=access.hasPermission("project:view") && access.hasPermission("documents:write")
+            && "on_sale".equals(parent.get("sales_status")) && ("released".equals(parent.get("status"))
+               || "archived".equals(parent.get("status")) && access.hasPermission("bom:write") && access.canMaintainEngineeringData());
+        boolean apply=moldEnabled && !access.isExternal() && access.hasPermission("collaboration:view") && access.hasPermission("mold-application:create")
+            && com.yuewei.plm.module.productionmetadata.ProductSalesPolicy.moldApplicationEligibility(parent).eligible();
+        return Map.of("productId",parent.get("product_id"),"name",parent.get("product_name"),"canCreate",create,"canApply",apply);
+    }
+
     public PageVO<Map<String,Object>> bomGroups(Query q,String productKey) {
         checkBomPage(q);
         var args = new ArrayList<Object>();
@@ -140,7 +162,7 @@ public class MasterDataCatalogService {
         for (var row : rows) {
             var snapshots = BomCatalogRecipes.applicable(routes.getOrDefault(row.get("sourceId"), List.of()),true);
             var summaries = snapshots.stream().map(r -> Map.of("bomId",r.get("bomId"),"bomRouteId",r.get("bomRouteId"),
-                "version",r.get("displayVersion"),"state",r.get("engineeringState"),"routeCode",r.get("routeCode"))).toList();
+                "version",r.get("displayVersion"),"state",r.get("engineeringState"),"routeCode",r.get("routeCode"),"skuState",Objects.toString(r.get("skuState"),""))).toList();
             row.put("recipes",summaries);
             groups.computeIfAbsent((String)row.remove("groupKey"),key -> new ArrayList<>()).add(row);
         }
@@ -156,11 +178,28 @@ public class MasterDataCatalogService {
 
     private Map<String,Object> sourceSku(String sourceId) {
         read();
-        var rows=jdbc.queryForList("select s.source_data::text as data,s.object_type as type,s.object_id as id,s.source_code as article"+from()+filter(new Query(),new ArrayList<>())+" and s.source_id=?",sourceId);
+        var rows=jdbc.queryForList("select s.source_data::text as data,s.object_type as type,s.object_id as id,s.source_code as article,s.organization_id as org"+from()+filter(new Query(),new ArrayList<>())+" and s.source_id=?",sourceId);
         require(rows.size()==1,"当前 SKU 不存在或未获授权");
         return rows.get(0);
     }
 
+    public record EditScope(String org,String sourceId,long productId,String article,String articleName,Map<String,Object> recipe) {}
+    public EditScope editScope(String sourceId,long bomId,long routeId,boolean continueDraft) {
+        var sku=sourceSku(sourceId);
+        var recipes=recipesFor(sourceId,sku,parse(sku.get("data")),true);
+        var selected=recipes.stream().filter(r->Objects.equals(r.get("bomId"),bomId)
+                && Objects.equals(r.get("bomRouteId"),routeId)).findFirst()
+            .orElseThrow(()->new com.yuewei.plm.common.exception.BusinessException(40901,"所选配方已变化，请重新打开"));
+        Object routeCode=selected.get("routeCode");
+        if(continueDraft) {
+            var local=recipes.stream().filter(r->Objects.equals(r.get("routeCode"),routeCode) && r.get("skuState")!=null).toList();
+            selected=local.stream().filter(r->"draft".equals(r.get("skuState"))).findFirst()
+                .or(()->local.stream().filter(r->"confirmed".equals(r.get("skuState"))).findFirst()).orElse(selected);
+        }
+        require(!"history".equals(selected.get("engineeringState")),"请选择当前配方");
+        access.requireProcess((Long)selected.get("processId"));
+        return new EditScope((String)sku.get("org"),sourceId,((Number)sku.get("id")).longValue(),(String)sku.get("article"),text(parse(sku.get("data")),"productName"),selected);
+    }
     public Map<String,Object> sku(String sourceId) { return sku(sourceId,false); }
     public Map<String,Object> sku(String sourceId,boolean versions) {
         var source=sourceSku(sourceId);
@@ -176,7 +215,7 @@ public class MasterDataCatalogService {
     private List<Map<String,Object>> recipesFor(String sourceId, Map<String,Object> source, JsonNode data, boolean versions) {
         if (!"product".equals(source.get("type"))) return List.of();
         var request=new LinkedHashMap<String,Object>();
-        request.put("sourceId",sourceId); request.put("seriesCode",text(data,"seriesCode"));
+        request.put("sourceId",sourceId); request.put("organizationId",source.get("org")); request.put("objectId",source.get("id")); request.put("seriesCode",text(data,"seriesCode"));
         request.put("itemCode",source.get("article")); for (String key : List.of("colorCode","colorNameZh","colorNameEn","colorNameEs")) request.put(key,text(data,key));
         var routes=lookup(List.of(request)).getOrDefault(sourceId,List.of());
         var selected=BomCatalogRecipes.applicable(routes,versions);
@@ -184,9 +223,13 @@ public class MasterDataCatalogService {
         return selected;
     }
     private List<Map<String,Object>> materials(String sourceId,Map<String,Object> source,JsonNode data,boolean versions) {
-        var result=new ArrayList<Map<String,Object>>();
-        for(var route:recipesFor(sourceId,source,data,versions)){
-            String article=source.get("article").toString();
+        return recipesFor(sourceId,source,data,versions).stream().map(route->
+            materialize(route,source.get("article").toString(),(String)source.get("org"),versions)).toList();
+    }
+    public Map<String,Object> recipeMaterials(EditScope scope) {
+        return materialize(scope.recipe(),scope.article(),scope.org(),true);
+    }
+    private Map<String,Object> materialize(Map<String,Object> route,String article,String organization,boolean versions) {
             long routeId=((Number)route.get("bomRouteId")).longValue();
             String money=access.hasPermission("finance:read")?",i.unit_cost_snapshot as \"unitPrice\",i.currency_code as currency":"";
             var items=jdbc.queryForList("""
@@ -194,10 +237,21 @@ public class MasterDataCatalogService {
                   i.unit_raw as "unitRaw",i.unit_cn as "unitCn",i.unit_es as "unitEs",i.component_row_id as "componentRowId",
                   n.process_id as "nodeId",coalesce(ns.source_code,n.node_code) as "nodeCode",n.process_name as "nodeName",coalesce(ns.source_data->>'operation_code',op.process_code) as "operationCode",t.article_codes is not null as "articleSpecific",
                   inv.stock_uom as "stockUnit",material.source_data->>'_mesEffectiveUnit' as "mesEffectiveUnit",material.source_data->'_unitProjection' as "unitProjection"
-                """+money+" from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id and i.deleted_flag=0 join plm_process n on n.process_id=t.process_id left join plm_process op on op.process_id=n.operation_master_process_id left join plm_inventory inv on inv.inventory_id=i.inventory_id left join plm_master_data_source material on material.object_id=i.inventory_id and material.source_kind='material_items' left join plm_master_data_source ns on ns.object_type='process' and ns.object_id=n.process_id and ns.source_system='mes' and ns.source_kind in ('process_flow_steps','step_candidate_revision') where t.product_bom_route_id=? and (t.article_codes is null or ?=any(t.article_codes)) order by n.sequence_no,i.line_no,i.product_bom_item_id",routeId,article);
+                """+money+" "+"""
+                 from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id and i.deleted_flag=0
+                 join plm_process n on n.process_id=t.process_id left join plm_process op on op.process_id=n.operation_master_process_id
+                 left join plm_inventory inv on inv.inventory_id=i.inventory_id
+                 left join lateral (select s.source_data from plm_master_data_source s where s.object_type='inventory' and s.object_id=i.inventory_id
+                     and s.source_system='mes' and s.source_kind='material_items'
+                     order by (s.organization_id=?) desc, s.observed_at desc nulls last,s.source_id limit 1) material on true
+                 left join lateral (select s.source_code,s.source_data from plm_master_data_source s where s.object_type='process'
+                     and s.object_id=n.process_id and s.source_system='mes' and s.source_kind in ('process_flow_steps','step_candidate_revision')
+                     order by (s.organization_id=?) desc,s.observed_at desc nulls last,s.source_id limit 1) ns on true
+                 where t.product_bom_route_id=? and (t.article_codes is null or ?=any(t.article_codes))
+                 order by n.sequence_no,i.line_no,i.product_bom_item_id
+                 """,organization,organization,routeId,article);
             items.forEach(item->{if(item.get("unitProjection")!=null)item.put("unitProjection",parse(item.get("unitProjection")));});
-            if(!versions)require(!items.isEmpty(),"当前成品缺少适用投料行；不能显示共享配方全部物料");route.put("items",items);route.put("graph",graph(((Number)route.get("processId")).longValue()));result.add(route);
-        }return result;
+            if(!versions)require(!items.isEmpty(),"当前成品缺少适用投料行；不能显示共享配方全部物料");route.put("items",items);route.put("graph",graph(((Number)route.get("processId")).longValue()));return route;
     }
     public Map<String,Object> graph(long route){return graph(route,false);}
 
@@ -221,10 +275,12 @@ public class MasterDataCatalogService {
             select n.process_id as id,coalesce(s.source_code,n.node_code) as "nodeCode",n.local_node_code as "localNodeCode",
                    n.process_name as name,n.sequence_no as "stepNo",n.position_x as x,n.position_y as y,
                    n.operation_master_process_id as "operationId",coalesce(s.source_data->>'operation_code',op.process_code,n.process_param_json->>'operationCode') as "operationCode",n.process_param_json as config
-            from plm_process n left join plm_process op on op.process_id=n.operation_master_process_id
-              left join plm_master_data_source s on s.object_id=n.process_id and s.source_system='mes' and s.source_kind in ('process_flow_steps','step_candidate_revision')
-            where n.parent_process_id=? and n.deleted_flag=0
-            """+stepScope+" order by n.sequence_no,n.process_id",args);
+            from (select * from plm_process where parent_process_id=? and deleted_flag=0) n
+            left join plm_process op on op.process_id=n.operation_master_process_id
+            """ + (current ? " join" : " left join") + """
+              lateral (select s.source_code,s.source_data from plm_master_data_source s where s.object_id=n.process_id
+                and s.source_system='mes' and s.source_kind in ('process_flow_steps','step_candidate_revision')
+            """+stepScope+" order by s.observed_at desc nulls last,s.source_id limit 1) s on true order by n.sequence_no,n.process_id",args);
         nodes.forEach(n->{if(n.get("config")!=null)n.put("config",parse(n.get("config")));});
         var edges=jdbc.queryForList("select e.edge_id as id,e.from_process_id as \"fromNodeId\",e.to_process_id as \"toNodeId\","
             +edgeValues+" from plm_process_edge e"+edgeJoin+" where e.route_id=?"+edgeScope+" order by \"edgeNo\",e.edge_id",args);
@@ -241,6 +297,12 @@ public class MasterDataCatalogService {
         var recipe=target.orElseThrow();
         access.requirePermission("bom:publish"); access.requireEngineeringMaintenance();
         access.requireProduct(((Number)recipe.get("projectId")).longValue());
+        if(Boolean.TRUE.equals(recipe.get("skuScoped"))) {
+            var data=parse(source.get("data"));
+            var article=Map.of("code",source.get("article"),"model",data.path("modelName").asText());
+            return Map.of("count",1,"articles",List.of(article),"removedCount",0,"removedArticles",List.of(),
+                "previousVersions",List.of(),"revision",String.valueOf(recipe.get("revision")));
+        }
         BomConfirmationState.requireCurrentCandidate(jdbc,bomId);
         require(Boolean.TRUE.equals(jdbc.queryForObject("""
             select exists(select 1 from plm_bom_item_target t join plm_product_bom_item i

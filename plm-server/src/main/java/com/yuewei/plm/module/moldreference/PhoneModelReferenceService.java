@@ -248,8 +248,20 @@ public class PhoneModelReferenceService {
         return rows;
     }
     public Map<Long,Map<String,Object>> requireEnabledModels(List<Long> ids) { return members(ids,false); }
+    @org.springframework.beans.factory.annotation.Autowired private ProjectPhoneCodeLookup codeAuthority;
+
+    public String projectPhoneCode(long id) {
+        access.requirePhoneSelectionRead();
+        return verifyProjectCode(requireEnabledModels(List.of(id)).get(id));
+    }
+    public String verifyProjectCode(Map<String,Object> member) {
+        String code=(String)member.get("phoneModelCode"),name=(String)member.get("originalCodeName");
+        if(code==null || name==null || !"linked".equals(member.get("codeLinkStatus")))throw invalid("所选手机的机型编码待核对");
+        var brand=repository.brand(((Number)member.get("brandId")).longValue(),false);
+        return codeAuthority.verify(ProjectPhoneCodeLookup.registeredNames(member,brand),code);
+    }
     public Map<String,Object> requireSelectedPhone(long id,Long expectedCodeItemId,String expectedCode,String model) {
-        read();var member=requireEnabledModels(List.of(id)).get(id);
+        access.requirePhoneSelectionRead();var member=requireEnabledModels(List.of(id)).get(id);
         if(member.get("codeItemId")==null||!"linked".equals(member.get("codeLinkStatus")))throw invalid("所选标准手机原编码待核对，不自动分配编码");
         if(expectedCodeItemId!=null&&number(member.get("codeItemId")).longValue()!=expectedCodeItemId||expectedCode!=null&&!Objects.equals(expectedCode,member.get("phoneModelCode")))throw invalid("选择的标准手机与原编码不一致，不能用模具刻码替换");
         var selectedBrand=repository.brand(((Number)member.get("brandId")).longValue(),false);

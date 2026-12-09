@@ -4,6 +4,9 @@ import com.yuewei.plm.common.util.RequestIdUtil;
 import com.yuewei.plm.common.vo.ResponseVO;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import com.yuewei.plm.module.bom.service.SkuBomService;
+import com.yuewei.plm.module.moldapplication.MoldApplicationProperties;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.UUID;
@@ -14,6 +17,26 @@ import org.springframework.web.bind.annotation.*;
 public class MasterDataController {
     private final MasterDataCatalogService catalog;private final MasterDataImportService imports;private final MasterDataSnapshotStore store;private final PilotAccessService access;
     private final MesBomRefreshService mesBoms;
+    private final SkuBomService skuBoms;
+    private final MoldApplicationProperties moldConfig;
+
+    @GetMapping("/products/current-catalog/model-actions")
+    public ResponseVO<?> modelActions(@RequestParam String productKey,HttpServletRequest r) {
+        return response(catalog.modelActions(productKey,moldConfig.isEnabled()),r);
+    }
+    @GetMapping("/products/current-catalog/{source}/bom-edit")
+    public ResponseVO<?> edit(@PathVariable String source,@RequestParam long bomId,@RequestParam long routeId,HttpServletRequest r) {
+        return response(skuBoms.open(source,bomId,routeId),r);
+    }
+    @PutMapping("/products/current-catalog/{source}/bom-edit")
+    public ResponseVO<?> save(@PathVariable String source,@Valid @RequestBody SkuBomService.Save input,HttpServletRequest r) {
+        return response(skuBoms.save(source,input),r);
+    }
+    @PostMapping("/products/current-catalog/{source}/bom-confirm")
+    public ResponseVO<?> confirm(@PathVariable String source,@RequestParam long bomId,@RequestParam long routeId,
+                                 @RequestParam String revision,HttpServletRequest r) {
+        skuBoms.confirm(source,bomId,routeId,revision);return response(true,r);
+    }
     @GetMapping("/master-data/status") public ResponseVO<?> status(HttpServletRequest request){
         var status=new LinkedHashMap<>(catalog.status());
         status.put("mesBomRefreshEnabled",Boolean.TRUE.equals(status.get("ready")) && mesBoms.enabled());

@@ -24,6 +24,7 @@ import static com.yuewei.plm.module.masterdata.MasterDataSnapshot.require;
 public class EngineeringRecipeService {
     public static final String TYPE="engineering_template";
     public static void requireRegular(String type) {
+        require(!SkuBomService.TYPE.equals(type),"请在 BOM 管理中编辑此型号和颜色的配方");
         require(!TYPE.equals(type),"请在 BOM 模板中维护工程配方");
     }
     private final JdbcTemplate jdbc;
