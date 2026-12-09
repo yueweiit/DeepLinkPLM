@@ -56,10 +56,28 @@ public class ProductBomController {
     private final HistoricalBomMergeService historicalBomMergeService;
     private final ProductBomTemplateService productBomTemplates;
 
+    @GetMapping("/products/boms/template-directory")
+    public ResponseVO<List<ProductBomTemplateService.ProductTemplate>> templateDirectory(HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.directory(), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @GetMapping("/products/{productId}/boms/template-options/{bomId}/materials")
+    public ResponseVO<ProductBomTemplateService.Preview> templateMaterials(@PathVariable long productId,
+            @PathVariable long bomId,@RequestParam long processId,HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.preview(productId,bomId,processId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PutMapping("/products/{productId}/boms/default-template")
+    public ResponseVO<Void> defaultTemplate(@PathVariable long productId,
+            @Valid @RequestBody ProductBomTemplateService.DefaultSelection input,HttpServletRequest request) {
+        productBomTemplates.setDefault(productId,input.sourceBomId(),input.processId());
+        return ResponseVO.success(null, RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
     @GetMapping("/products/{productId}/boms/template-options")
     public ResponseVO<List<ProductBomTemplateService.Option>> templateOptions(@PathVariable Long productId,
-                                                                               HttpServletRequest request) {
-        return ResponseVO.success(productBomTemplates.options(productId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+                                      @RequestParam(defaultValue="false") boolean byRoute, HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.options(productId,byRoute), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }
 
     @GetMapping("/products/{productId}/boms/template-configuration")

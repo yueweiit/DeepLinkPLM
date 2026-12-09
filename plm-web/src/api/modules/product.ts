@@ -11,6 +11,7 @@ export interface ProductCreatePayload {
   customerId?: number | null
   parentProductId?: number | null
   bomTemplateId?: number
+  bomTemplateProcessId?: number
   productName: string
   productType: 'product_line' | 'model_variant'
   seriesName?: string
@@ -58,6 +59,31 @@ export interface ProductBomTemplateOption {
   colors?: string
   routeName?: string | null
   templateName?: string | null
+  processId: number
+  routeCode: string
+  defaultForRoute: boolean
+  defaultForProduct?: boolean
+}
+
+export interface ProductTemplateRow {
+  productId: number
+  productName: string
+  productCode: string
+  defaultBomId: number | null
+}
+export interface ProductTemplateMaterials {
+  outputQuantity: string | null
+  items: { itemId: number; routeId: number; routeName: string; nodeName?: string | null; code: string; name: string; quantity: string; unit: string }[]
+}
+
+export async function getBomTemplateDirectory(): Promise<ProductTemplateRow[]> {
+  return unwrapResponse(await request.get('/products/boms/template-directory'))
+}
+export async function getBomTemplateMaterials(productId: number, bomId: number, processId: number): Promise<ProductTemplateMaterials> {
+  return unwrapResponse(await request.get(`/products/${productId}/boms/template-options/${bomId}/materials`, { params: { processId } }))
+}
+export async function setDefaultBomTemplate(productId: number, sourceBomId: number, processId: number): Promise<void> {
+  unwrapResponse(await request.put(`/products/${productId}/boms/default-template`, { sourceBomId, processId }))
 }
 
 export interface ProductBomTemplateEntry {
@@ -90,7 +116,7 @@ export async function saveProductBomTemplateConfiguration(productId: number, tem
 }
 
 export async function getProductBomTemplateOptions(productId: number): Promise<ProductBomTemplateOption[]> {
-  return unwrapResponse<ProductBomTemplateOption[]>(await request.get(`/products/${productId}/boms/template-options`))
+  return unwrapResponse<ProductBomTemplateOption[]>(await request.get(`/products/${productId}/boms/template-options`, { params: { byRoute: true } }))
 }
 
 export async function createProductResearch(payload: ProductCreatePayload): Promise<ProductCreateResult> {
@@ -144,6 +170,7 @@ function toCreatePayload(payload: ProductCreatePayload | Partial<ProductFormPayl
     customerId: explicitPayload.customerId ?? null,
     parentProductId: productType === 'model_variant' ? payload.parentProductId ?? null : null,
     bomTemplateId: productType === 'model_variant' ? payload.bomTemplateId : undefined,
+    bomTemplateProcessId: productType === 'model_variant' && payload.bomTemplateId ? payload.bomTemplateProcessId : undefined,
     productName: payload.productName?.trim() || '',
     productType,
     developmentRequirements: explicitPayload.developmentRequirements,

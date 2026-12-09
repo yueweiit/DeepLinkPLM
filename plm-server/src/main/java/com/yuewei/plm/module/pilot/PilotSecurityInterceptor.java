@@ -59,6 +59,9 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    if(!path.equals("/api/v1/products"))access.requireProduct(Long.parseLong(path.split("/")[4]));
    return true;
   }
+  if(read&&path.equals("/api/v1/products/boms/template-directory")){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
+  }
   if(path.equals("/api/v1/products/boms/refresh-mes")){
    if(!r.getMethod().equals("POST"))throw denied();
    access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;

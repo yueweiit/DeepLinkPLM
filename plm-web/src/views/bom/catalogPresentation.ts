@@ -1,4 +1,5 @@
 import { currentLanguage, t } from '@/locales'
+import type { ProductBomTemplateOption } from '@/api/modules/product'
 import type { CurrentSku, EngineeringState, ScopedRecipe } from '@/api/modules/masterData'
 
 export type BomIdentity = Pick<CurrentSku,'sourceId'|'seriesName'|'seriesCode'|'modelName'|'itemCode'|'colorNameZh'|'colorNameEs'|'colorShortCode'> & {seriesNameEs?:string}
@@ -26,4 +27,21 @@ export function stateLabel(state:EngineeringState) {
 }
 export function preferredRecipe<T extends {state:EngineeringState}>(recipes:T[]) {
   return recipes.find(r=>r.state==='conflict') || recipes.find(r=>r.state==='pending') || recipes.find(r=>r.state==='released') || recipes[0]
+}
+
+export function groupProductTemplates(sources: ProductBomTemplateOption[]) {
+  const grouped = new Map<number, ProductBomTemplateOption[]>()
+  for (const source of sources) {
+    const group = grouped.get(source.processId)
+    if (group) group.push(source)
+    else grouped.set(source.processId, [source])
+  }
+  const groups = [...grouped.values()].map(options => ({
+    processId: options[0].processId,
+    routeCode: options[0].routeCode,
+    name: materialLabel(options[0].routeName || options[0].routeCode),
+    options
+  }))
+  return groups.map(group => ({ ...group, label: groups.some(other => other !== group && other.name === group.name)
+    ? group.name + ' · ' + group.routeCode : group.name }))
 }

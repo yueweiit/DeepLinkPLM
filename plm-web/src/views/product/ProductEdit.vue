@@ -21,6 +21,7 @@ import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompati
 import { getPhoneCompatibleMolds, type PhoneCompatibleMold } from '@/api/modules/phoneReference'
 import type { CompatiblePhone } from '@/types/molds'
 import { phoneMemberName } from '@/utils/phoneMembers'
+import { groupProductTemplates } from '@/views/bom/catalogPresentation'
 import { launchStage, legacyResearchStep } from '@/constants/productResearch'
 
 const route = useRoute()
@@ -56,7 +57,8 @@ function selectStandardPhone(rows:CompatiblePhone[]) {
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const submitting = ref(false)
-const productOptions = ref<ProductSummary[]>([])
+type ParentOption = Pick<ProductSummary,'productId'|'productName'|'productCode'|'status'|'seriesName'|'material'|'customerName'>
+const productOptions = ref<ParentOption[]>([])
 const onSaleProductIds = ref(new Set<number>())
 const salesLabels = ref<Record<number,string>>({})
 let optionRequest=0
@@ -75,6 +77,12 @@ const canSelectBomTemplate = computed(() => !isEdit.value && isModelVariant.valu
 const bomTemplates = ref<ProductBomTemplateOption[]>([])
 const bomTemplatesLoading = ref(false)
 const bomTemplatesFailed = ref(false)
+const bomProcessTemplates = computed(() => groupProductTemplates(bomTemplates.value))
+const recipeOptions = computed(() => bomProcessTemplates.value.find(p => p.processId === form.bomTemplateProcessId)?.options || [])
+function selectProcessTemplate(id?: number) {
+  form.bomTemplateProcessId = id
+  form.bomTemplateId = recipeOptions.value.find(option => option.defaultForRoute)?.bomId
+}
 let bomTemplateRequest = 0
 
 const lineStageOptions = [
@@ -311,9 +319,16 @@ async function loadOptions() {
     const [page, catalog] = await Promise.all([getProductPage({ productType: 'product_line', page: 1, size: 100 }), getSalesCatalog()])
     if(epoch!==optionRequest||token!==user.token)return
     const onSale = new Set(catalog.filter(row => row.salesStatus === 'on_sale').map(row => row.id))
+    const rows: ParentOption[] = [...page.content]
+    const requested = Number(route.query.templateProduct)
+    if (onSale.has(requested) && !rows.some(p => p.productId === requested)) {
+      const detail = await getProductDetail(requested)
+      if (epoch !== optionRequest || token !== user.token) return
+      if (detail.basicInfo.productType === 'product_line') rows.push({ ...detail.basicInfo, productId: requested })
+    }
     onSaleProductIds.value=onSale
     salesLabels.value=Object.fromEntries(catalog.map(row=>[row.id,row.salesStatus==='off_sale'?'已停售':row.salesStatus==='on_sale'?'':'在售状态待确认']))
-    productOptions.value = page.content.filter(row => isEdit.value || onSale.has(row.productId) || row.productId===form.parentProductId)
+    productOptions.value = rows.filter(row => isEdit.value || onSale.has(row.productId) || row.productId===form.parentProductId)
   } catch {
     if(epoch!==optionRequest||token!==user.token)return
     productOptions.value = []
@@ -414,6 +429,7 @@ async function loadBomTemplates() {
   const requestId = ++bomTemplateRequest
   const parentId = form.parentProductId
   form.bomTemplateId = undefined
+  form.bomTemplateProcessId = undefined
   bomTemplates.value = []
   bomTemplatesFailed.value = false
   bomTemplatesLoading.value = false
@@ -421,7 +437,16 @@ async function loadBomTemplates() {
   bomTemplatesLoading.value = true
   try {
     const options = await getProductBomTemplateOptions(parentId)
-    if (requestId === bomTemplateRequest) bomTemplates.value = options
+    if (requestId !== bomTemplateRequest) return
+    bomTemplates.value = options
+    const requested = parentId === Number(route.query.templateProduct) ? Number(route.query.templateBom) : 0
+    const requestedProcess = Number(route.query.templateProcess)
+    const pick = requested
+      ? options.find(bom => bom.bomId === requested && bom.processId === requestedProcess)
+      : options.find(bom => bom.defaultForProduct)
+    if (requested && !pick) ElMessage.warning(uiText('所选配方已不可用，请重新选择'))
+    form.bomTemplateProcessId = pick?.processId
+    form.bomTemplateId = pick?.bomId
   } catch {
     if (requestId === bomTemplateRequest) bomTemplatesFailed.value = true
   } finally {
@@ -447,7 +472,13 @@ function bomTemplateLabel(bom: ProductBomTemplateOption) {
 
 watch([canSelectBomTemplate, () => form.parentProductId, () => user.token], loadBomTemplates)
 
+const templateRequiredFromLink = computed(() => !!route.query.templateBom &&
+  Number(route.query.templateProduct) === form.parentProductId)
+const templateNotReady = computed(() => !createdCollaborationProjectId.value && canSelectBomTemplate.value &&
+  !!form.parentProductId && (bomTemplatesLoading.value || bomTemplatesFailed.value ||
+    (templateRequiredFromLink.value && !form.bomTemplateId)))
 async function handleSubmit() {
+  if (templateNotReady.value) return
   if(identityOnly.value){await saveProductIdentity();return}
   syncStageStep()
   syncCostBreakdown()
@@ -540,6 +571,14 @@ async function saveProductIdentity() {
 onMounted(async () => {
   await loadOptions()
   await loadDetail()
+  if (!isEdit.value && !collaborationItemId.value && route.query.templateProduct) {
+    const parent = Number(route.query.templateProduct)
+    form.productType = 'model_variant'
+    await nextTick()
+    if (onSaleProductIds.value.has(parent) && productOptions.value.some(p => p.productId === parent)) {
+      form.parentProductId = parent
+    } else ElMessage.warning(uiText('该产品当前不可新建型号'))
+  }
   if (!isEdit.value && collaborationItemId.value) {
     try {
       const item = await getCollaborationItem(collaborationItemId.value)
@@ -632,18 +671,23 @@ onMounted(async () => {
           </el-form-item>
 
           <el-form-item v-if="canSelectBomTemplate && form.parentProductId" :label='uiText("BOM 模板")' :required="parentProduct?.status === 'archived'">
+            <el-select :model-value="form.bomTemplateProcessId" clearable filterable :aria-label="uiText('工艺模板')"
+              :loading="bomTemplatesLoading" :disabled="submitting || !!createdCollaborationProjectId || bomTemplatesFailed"
+              :placeholder="uiText('工艺模板')" @change="selectProcessTemplate">
+              <el-option v-for="group in bomProcessTemplates" :key="group.processId" :label="group.label" :value="group.processId" />
+            </el-select>
             <el-select
               v-model="form.bomTemplateId"
               clearable
               filterable
-              :aria-label='uiText("BOM 模板")'
-              :placeholder='uiText("套用模板")'
+              :aria-label='uiText("配方")'
+              :placeholder='uiText("配方")'
               :loading="bomTemplatesLoading"
               :disabled="submitting || !!createdCollaborationProjectId || bomTemplatesFailed"
               :no-data-text='uiText("暂无可套用的 BOM")'
               style="width: 100%"
             >
-              <el-option v-for="bom in bomTemplates" :key="bom.bomId" :label="bomTemplateLabel(bom)" :value="bom.bomId" />
+              <el-option v-for="bom in recipeOptions" :key="bom.bomId" :label="bomTemplateLabel(bom)" :value="bom.bomId" />
             </el-select>
             <el-button v-if="bomTemplatesFailed" link type="primary" @click="loadBomTemplates">{{ uiText("重试") }}</el-button>
           </el-form-item>
@@ -924,7 +968,7 @@ onMounted(async () => {
 
         <div class="toolbar-actions">
           <el-button @click="router.back()">{{ uiText("取消") }}</el-button>
-          <el-button v-if="!identityOnly" type="primary" :loading="submitting" @click="handleSubmit">{{ uiText("保存") }}</el-button>
+          <el-button v-if="!identityOnly" type="primary" :loading="submitting" :disabled="templateNotReady" @click="handleSubmit">{{ uiText("保存") }}</el-button>
         </div>
       </el-form>
     </section>
