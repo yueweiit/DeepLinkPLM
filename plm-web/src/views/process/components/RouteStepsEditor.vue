@@ -23,7 +23,21 @@ const ruleSide = ref<RuleSide>()
 const step = computed(() => props.route.operations.find(node => node.nodeCode === selected.value))
 const edge = computed(() => props.route.edges?.find(link => linkKey(link) === selectedLink.value))
 const sequential = computed(() => isSimpleSequence(props.route))
-const names = computed(() => new Map(props.route.operations.map(n => [n.nodeCode, n.processName])))
+const names = computed(() => new Map(props.route.operations.map(n => [n.nodeCode, stepLabel(n.processName, n.operationCode)])))
+const duplicateNames = computed(() => {
+  const codes = new Map<string,string>(), duplicates = new Set<string>()
+  function include(name: string, code?: string | null) {
+    if (!code) return
+    if (codes.has(name) && codes.get(name) !== code) duplicates.add(name)
+    codes.set(name, code)
+  }
+  props.masters.forEach(m => include(m.processName, m.processCode))
+  props.route.operations.forEach(n => include(n.processName, n.operationCode))
+  return duplicates
+})
+function stepLabel(name: string, code?: string | null) {
+  return code && duplicateNames.value.has(name) ? name + ' · ' + code : name
+}
 const library = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return props.masters.filter(m => (m.processName + ' ' + m.processCode).toLocaleLowerCase().includes(keyword))
@@ -122,7 +136,7 @@ function predecessors(code: string) {
         <span class="order">{{ i + 1 }}</span>
         <button type="button" class="step-name" :aria-pressed="selected === node.nodeCode" @click="select(selected === node.nodeCode ? undefined : node.nodeCode)"
           @keydown.alt.up.prevent="moveStep(route,i,i-1)" @keydown.alt.down.prevent="moveStep(route,i,i+1)">
-          {{ node.processName || t('选择工序') }}
+          {{ stepLabel(node.processName || t('选择工序'), node.operationCode) }}
           <small v-if="!sequential && predecessors(node.nodeCode!)">{{ t('前置工序') }} · {{ predecessors(node.nodeCode!) }}</small>
         </button>
         <div class="row-actions">
@@ -137,19 +151,19 @@ function predecessors(code: string) {
       <aside :aria-label="t('工序库')">
         <el-input v-model="search" clearable :placeholder="t('搜索工序')" :aria-label="t('搜索工序')"/>
         <div class="palette">
-          <button v-for="master in library" :key="master.processId" draggable="true" type="button"
+          <button v-for="master in library" :key="master.processId" draggable="true" type="button" :title="master.processCode"
             @dragstart="startMaster($event, master.processId)" @click="selectMaster(master.processId)">
-            <el-icon><Rank/></el-icon>{{ master.processName }}
+            <el-icon><Rank/></el-icon>{{ master.processName }}<small v-if="duplicateNames.has(master.processName)">{{ master.processCode }}</small>
           </button>
         </div>
         <el-button v-if="allowCreateMaster" link type="primary" :icon="Plus" @click="masterDialog = true">{{ t('新增标准工序') }}</el-button>
       </aside>
-      <Canvas :route="route" :selected="selected" :selected-link="selectedLink" @select="select" @select-link="selectEdge"
+      <Canvas :step-label="stepLabel" :route="route" :selected="selected" :selected-link="selectedLink" @select="select" @select-link="selectEdge"
         @insert="selectMaster" @connect="connect" @move="position"/>
     </div>
 
     <section v-if="step" class="inspector" :aria-label="t('工序详情')">
-      <header><strong>{{ step.processName || t('工序详情') }}</strong>
+      <header><strong>{{ stepLabel(step.processName || t('工序详情'), step.operationCode) }}</strong>
         <el-button v-if="mode === 'canvas'" link :icon="Delete" @click="remove(step.nodeCode!)">{{ t('移除工序') }}</el-button>
       </header>
       <el-form label-position="top" class="fields">
@@ -167,8 +181,8 @@ function predecessors(code: string) {
     <WorkspaceDialog :model-value="!!ruleInsert" :title="t('原连接规则保留在哪一段？')" width="min(460px,92vw)"
       @update:model-value="!$event && (ruleInsert = undefined)">
       <el-radio-group v-if="ruleInsert" v-model="ruleSide" class="rule-options">
-        <el-radio value="before">{{ names.get(ruleInsert.link.fromNodeCode) }} → {{ ruleInsert.master.processName }}</el-radio>
-        <el-radio value="after">{{ ruleInsert.master.processName }} → {{ names.get(ruleInsert.link.toNodeCode) }}</el-radio>
+        <el-radio value="before">{{ names.get(ruleInsert.link.fromNodeCode) }} → {{ stepLabel(ruleInsert.master.processName, ruleInsert.master.processCode) }}</el-radio>
+        <el-radio value="after">{{ stepLabel(ruleInsert.master.processName, ruleInsert.master.processCode) }} → {{ names.get(ruleInsert.link.toNodeCode) }}</el-radio>
       </el-radio-group>
       <template #footer><el-button @click="ruleInsert = undefined">{{ t('取消') }}</el-button>
         <el-button type="primary" :disabled="!ruleSide" @click="finishSplit">{{ t('插入工序') }}</el-button></template>

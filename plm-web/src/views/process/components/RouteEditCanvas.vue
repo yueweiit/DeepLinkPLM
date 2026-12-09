@@ -8,7 +8,7 @@ import type { ProcessRouteSavePayload } from '@/api/modules/process'
 import { routeTopology } from '../processLayout'
 import { connectionError, hasLinkRule, linkKey, masterDragType, type DraftLink, type Point } from '../routeDraftGraph'
 
-const props = defineProps<{ route: ProcessRouteSavePayload; selected?: string; selectedLink?: string }>()
+const props = defineProps<{ route: ProcessRouteSavePayload; stepLabel: (name: string, code?: string | null) => string; selected?: string; selectedLink?: string }>()
 const emit = defineEmits<{
   select: [code?: string]; selectLink: [key: string]; move: [code: string, position: Point]
   connect: [from: string, to: string]; insert: [masterId: number, position: Point, onLink?: DraftLink]
@@ -43,7 +43,7 @@ const nodes = computed(() => {
     let lane = slot?.lane ?? 1
     while (taken.has(stage + '/' + lane)) lane++
     taken.add(stage + '/' + lane)
-    return { id: s.nodeCode!, name: s.processName || t('选择工序'), x: s.positionX ?? 32 + (stage - 1) * 330, y: s.positionY ?? 32 + (lane - 1) * 70 }
+    return { id: s.nodeCode!, name: props.stepLabel(s.processName || t('选择工序'), s.operationCode), x: s.positionX ?? 32 + (stage - 1) * 330, y: s.positionY ?? 32 + (lane - 1) * 70 }
   })
 })
 

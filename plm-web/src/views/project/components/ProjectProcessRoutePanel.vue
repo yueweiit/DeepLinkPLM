@@ -67,7 +67,7 @@ function remember() {
   if(props.workspaceKey && attached && user?.token===initialToken && dialogVisible.value && formReady) workspace?.saveDraft(props.workspaceKey,{
     creationId:creationId.value,mode:editorMode.value,form:routeForm,editingId:editingProcessId.value,version:creatingVersion.value,fromTemplate:applyingTemplate.value,
     selected:selectedTemplateCode.value,applied:appliedTemplateCode.value
-  })
+  }, JSON.stringify(routeForm) !== initialForm)
 }
 let initialForm = ''
 const initialToken=user?.token
@@ -854,7 +854,7 @@ async function deleteRoute() {
   }
 }
 
-watch([routeForm,selectedTemplateCode,appliedTemplateCode,editorMode],remember,{deep:true,flush:'sync'})
+watch([routeForm,selectedTemplateCode,appliedTemplateCode,editorMode], remember, {deep:true,flush:'sync'})
 watch(dialogVisible,open=>{
   if(!open && props.workspaceKey) workspace?.saveDraft(props.workspaceKey,undefined)
 })
@@ -881,6 +881,7 @@ watch(
       Object.assign(routeForm,saved.form); editingProcessId.value=saved.editingId; editing.value=!!saved.editingId
       creatingVersion.value=saved.version;applyingTemplate.value=saved.fromTemplate
       selectedTemplateCode.value=saved.selected;appliedTemplateCode.value=saved.applied;dialogVisible.value=true
+      if (!workspace?.hasUnsavedChanges(props.workspaceKey!)) initialForm = JSON.stringify(routeForm)
       void refreshSourceTemplates()
       try { library.value = await listLibraryRoutes() } catch (error) { ElMessage.error(errorMessage(error)) }
     } else if (props.autoCreate && !dialogVisible.value) await openCreate()
