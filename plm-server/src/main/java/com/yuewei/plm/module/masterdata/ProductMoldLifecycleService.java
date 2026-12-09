@@ -50,9 +50,14 @@ public class ProductMoldLifecycleService {
         var rows=jdbc.queryForList("select m.* from "+table(kind)+" m where m."+pk(kind)+"=? and ("+visible+")"+(deleted?"":" and m.deleted_flag=0")+(lock?" for update":""),id);
         if(rows.size()!=1)throw new BusinessException(40401,"资料不存在或未获授权");return rows.get(0);
     }
-    public PageVO<Map<String,Object>> products(String keyword,int page,int size){
+    public PageVO<Map<String,Object>> products(String keyword,String productType,int page,int size){
         read("product");if(page<1||size<1||size>100)throw invalid("分页无效");
         var args=new ArrayList<Object>();String where=" where p.deleted_flag=0 and ("+access.visibleSqlClause("product","p.product_id")+")";
+        if(productType!=null&&!productType.isBlank()){
+            if(!Set.of("product_line","model_variant","sku").contains(productType))throw invalid("产品类型无效");
+            where+=" and p.product_type=?";
+            args.add(productType);
+        }
         if(keyword!=null&&!keyword.isBlank()){if(keyword.length()>128)throw invalid("关键词过长");where+=" and concat_ws(' ',p.product_name,p.product_code,p.model,p.product_specific_code) ilike ?";args.add("%"+keyword.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%");}
         long total=Objects.requireNonNull(jdbc.queryForObject("select count(*) from plm_product p"+where,Long.class,args.toArray()));
         args.add(size);args.add((long)(page-1)*size);

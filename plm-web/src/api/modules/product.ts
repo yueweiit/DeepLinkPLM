@@ -57,6 +57,36 @@ export interface ProductBomTemplateOption {
   versionNo: string
   colors?: string
   routeName?: string | null
+  templateName?: string | null
+}
+
+export interface ProductBomTemplateEntry {
+  templateId: number
+  sourceBomId: number
+  templateName: string
+  bomName: string
+  versionNo: string
+  enabled: boolean
+  revision: number
+}
+
+export interface ProductBomTemplateConfiguration {
+  templates: ProductBomTemplateEntry[]
+  sources: ProductBomTemplateOption[]
+}
+
+export type ProductBomTemplateSave = Pick<ProductBomTemplateEntry, 'sourceBomId' | 'templateName' | 'enabled'>
+  & { revision?: number }
+
+export async function getProductBomTemplateConfiguration(productId: number): Promise<ProductBomTemplateConfiguration> {
+  return unwrapResponse<ProductBomTemplateConfiguration>(await request.get(`/products/${productId}/boms/template-configuration`))
+}
+
+export async function saveProductBomTemplateConfiguration(productId: number, templateId: number | undefined,
+  payload: ProductBomTemplateSave): Promise<number> {
+  const url = `/products/${productId}/boms/template-configuration`
+  const response = templateId === undefined ? await request.post(url, payload) : await request.put(`${url}/${templateId}`, payload)
+  return unwrapResponse<number>(response)
 }
 
 export async function getProductBomTemplateOptions(productId: number): Promise<ProductBomTemplateOption[]> {

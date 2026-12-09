@@ -86,7 +86,8 @@ class ProductBomTemplatePostgresTest {
             "V20260720_1001__bom_route_formal_selection.sql","V20260721_1000__bom_item_supplier_price_snapshot.sql",
             "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
             "V20261016_1720__engineering_bom_incomplete_drafts.sql",
-            "V20260719_1000__bom_production_confirmation.sql");
+            "V20260719_1000__bom_production_confirmation.sql",
+            "V20261209_1030__product_bom_template_configuration.sql");
         jdbc.execute("""
             alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);
             insert into sys_user values(1);
@@ -160,8 +161,30 @@ class ProductBomTemplatePostgresTest {
         jdbc.update("update plm_product_bom_item set line_no=10 where product_bom_id=?",original);
         var fingerprint = structure.fingerprint(original);
         assertThat(templates.options(7)).containsExactly(new ProductBomTemplateService.Option(
-            original, "产品模板", "MES-V2", "标准黑", "包装路线"));
+            original, "产品模板", "MES-V2", "标准黑", "包装路线", null));
         assertThat(templates.options(8)).isEmpty();
+        jdbc.update("insert into plm_product(product_id,product_type) values (9,'model_variant'),(10,'product_line')");
+        String name = "亮甲 2.0 通用用料";
+        var setting = new ProductBomTemplateService.SaveTemplate(original, name, true, null);
+        long template = transaction.execute(tx -> templates.save(7, null, setting));
+        assertThat(templates.options(7)).extracting(ProductBomTemplateService.Option::templateName).containsExactly(name);
+        assertThat(templates.configuration(7).templates()).containsExactly(
+            new ProductBomTemplateService.ConfiguredTemplate(template, original, name, "产品模板", "MES-V2", true, 1));
+        assertThat(templates.options(10)).isEmpty();
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.save(10, null, setting)))
+            .hasMessageContaining("该产品可套用");
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.save(7, null, setting)))
+            .hasMessageContaining("已经配置");
+        transaction.execute(tx -> templates.save(7, template,
+            new ProductBomTemplateService.SaveTemplate(original, name, false, 1)));
+        assertThat(templates.options(7)).isEmpty();
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7, original)))
+            .hasMessageContaining("已失效");
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.save(7, template,
+            new ProductBomTemplateService.SaveTemplate(original, name, true, 1))))
+            .hasMessageContaining("已更新");
+        transaction.execute(tx -> templates.save(7, template,
+            new ProductBomTemplateService.SaveTemplate(original, name, true, 2)));
 
         var otherColor = new ProductProductionColorDecision();
         otherColor.setCodeItemId(12L);
@@ -225,6 +248,20 @@ class ProductBomTemplatePostgresTest {
         assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=? and deleted_flag=0",BigDecimal.class,draft)).isEqualByComparingTo("1.23456789");
         assertThat(jdbc.queryForObject("select unit_cost_snapshot from plm_product_bom_item where product_bom_id=? and deleted_flag=0",BigDecimal.class,draft)).isEqualByComparingTo("2.25");
         assertThat(jdbc.queryForObject("select unit=uom_code from plm_product_bom_item where product_bom_id=? and deleted_flag=0",Boolean.class,draft)).isTrue();
+        var anotherModel = new Product();
+        anotherModel.setProductId(9L);
+        anotherModel.setParentProductId(7L);
+        anotherModel.setProductType("model_variant");
+        anotherModel.setProductName("第二个型号");
+        anotherModel.setModel("另一测试机型");
+        anotherModel.setPhoneModelCode("0054");
+        anotherModel.setFinishedProductCode("NHA4030005401");
+        when(productRepository.selectById(9L)).thenReturn(anotherModel);
+        long secondDraft = transaction.execute(tx -> templates.apply(
+            anotherModel, templates.lockTemplate(7, original), List.of(confirmedColor)));
+        assertThat(bom(secondDraft).getOutputInventoryCode()).isEqualTo("NHA4030005401");
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=? and deleted_flag=0",
+            BigDecimal.class,secondDraft)).isEqualByComparingTo("0.12345678");
         assertThat(structure.fingerprint(original)).isEqualTo(fingerprint);
     }
 
