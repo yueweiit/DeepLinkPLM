@@ -760,7 +760,10 @@ class MoldApplicationLocalIntegrationTest {
         var submitted=service.submit(application,new MoldApplicationService.Submit(version(saved),null,true),null);assertThat(submitted).containsEntry("status","submitted").containsEntry("instanceId","it-research-submitted-instance");assertThat(service.researchApplications(researchProject).get(0)).containsEntry("businessStatus","awaiting_approval");
         var payload=org.mockito.ArgumentCaptor.forClass(Map.class);verify(client,times(1)).submit(payload.capture());var values=(List<Map<String,String>>)payload.getValue().get("formComponentValues");
         assertThat(payload.getValue()).containsEntry("processCode",props.getResearchProcessCode());var fieldsById=new HashMap<String,String>();for(var field:values)fieldsById.put(field.get("id"),field.get("value"));assertThat(fieldsById).containsEntry(MoldApplicationForms.COMPONENTS.get("productName"),"IT LEMOS 新品").doesNotContainKey(MoldApplicationForms.COMPONENTS.get("tipo"));
-        assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("model"))).isEqualTo("IT New Phone");assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("remark"))).contains("IT LEMOS 新品","透明PC背板，TPU包边","部件：内部制作 工程部（PC样板）").doesNotContain("supplierId","supplierCode");
+        assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("model"))).isEqualTo("IT New Phone");
+        assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("remark")))
+            .contains("新品项目编号：IT-LEMOS-", "透明PC背板，TPU包边", "部件：内部制作 工程部（PC样板）", "[PLM-ID:")
+            .doesNotContain("新品项目：IT LEMOS 新品", "supplierId", "supplierCode");
         assertThat(fieldsById).doesNotContainKeys(MoldApplicationForms.COMPONENTS.get("generatedCodes"),MoldApplicationForms.COMPONENTS.get("informationComplete"));
         assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("attachments"))).contains("mock-adopted-file","工程方案.pdf");assertThat(fieldsById.get(MoldApplicationForms.COMPONENTS.get("keyPhotos"))).contains("qa-research-photo.png");
         assertThat(((JsonNode)repo.row(application,false).get("form")).path("remark").asText()).doesNotContain("供应商分工");long count=jdbc.queryForObject("select count(*) from plm_mold_application",Long.class);
