@@ -3,7 +3,7 @@ import { createPinia,setActivePinia } from 'pinia'
 import { createRouter,createMemoryHistory } from 'vue-router'
 import ElementPlus,{ElFormItem,ElSelect} from 'element-plus'
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest'
-const products=vi.hoisted(()=>({createProduct:vi.fn(),getProductBomTemplateOptions:vi.fn(),getProductDetail:vi.fn(),getProductPage:vi.fn(),updateProduct:vi.fn(),updateProductBasicInfo:vi.fn()}))
+const products=vi.hoisted(()=>({createProduct:vi.fn(),getBomTemplateMaterials:vi.fn(),getProductBomTemplateOptions:vi.fn(),getProductDetail:vi.fn(),getProductPage:vi.fn(),updateProduct:vi.fn(),updateProductBasicInfo:vi.fn()}))
 const archives=vi.hoisted(()=>({getCollaborationItem:vi.fn(),linkCollaborationProjects:vi.fn()}))
 const metadata=vi.hoisted(()=>({getSalesCatalog:vi.fn()}))
 vi.mock('@/api/modules/productionMetadata',()=>metadata)
@@ -22,6 +22,7 @@ afterEach(()=>{wrapper?.unmount();wrapper=undefined})
 async function start(path='/products/create',permissions:string[]=[]) {const pinia=createPinia();setActivePinia(pinia);useUserStore().token='project-test';useUserStore().permissions=permissions;useUserStore().profile={userId:7,userName:'工程师',roleName:'工程',department:'工程部',canMaintainEngineeringData:true};const router=createRouter({history:createMemoryHistory(),routes:['/products/create','/products/:parentProductId/models/create','/products/:id/edit','/market-watch','/projects/:id','/product-research'].map(path=>({path,component:{template:'<div />'}}))});await router.push(path);await router.isReady();wrapper=mount(ProductEdit,{global:{plugins:[ElementPlus,pinia,router],stubs:{SharedCompatiblePhoneSelector:{name:'SharedCompatiblePhoneSelector',props:['modelValue','disabled'],emits:['update:modelValue','selected'],template:'<div data-test="phone-member-picker" />'},ElForm:{props:['model','rules'],methods:{validate:()=>Promise.resolve(true)},template:'<form><slot /></form>'},ElSegmented:{props:['modelValue','options'],emits:['update:modelValue'],template:'<div><button v-for="option in options" type="button" @click="$emit(\'update:modelValue\',option.value)">{{option.label}}</button></div>'},ElSelect:{props:['modelValue'],emits:['update:modelValue'],template:'<select :value="modelValue" @change="$emit(\'update:modelValue\',$event.target.value)"><slot /></select>'},ElOption:{props:['value','label'],template:'<option :value="value">{{label}}</option>'}}}});await flushPromises();return router}
 describe('project standard-phone selection',()=>{
   it('prefills the verified phone code, owner and sole template on the catalog entry',async()=>{
+    products.getBomTemplateMaterials.mockResolvedValue({outputQuantity:'1',items:[]})
     const template={bomId:74,processId:14,routeName:'无 UV',routeCode:'NOR',versionNo:'V2',defaultForRoute:true,defaultForProduct:true}
     products.getProductBomTemplateOptions.mockResolvedValue([template])
     let finish!:(value:string)=>void
@@ -55,6 +56,27 @@ describe('project standard-phone selection',()=>{
     expect(reference.getPhoneCompatibleMolds).not.toHaveBeenCalled()
     await wrapper!.findAll('button').find(b=>b.text()==='重试')!.trigger('click');await flushPromises()
     expect(wrapper!.text()).toContain('1144')
+    expect(products.createProduct).not.toHaveBeenCalled()
+  })
+  it('shows only the selected route’s default materials and exact quantities before saving', async () => {
+    products.getProductBomTemplateOptions.mockResolvedValue([
+      {bomId:74,processId:14,routeName:'无 UV',defaultForRoute:true},
+      {bomId:79,processId:15,routeName:'有 UV',defaultForRoute:true}
+    ])
+    let finishFirst!: (rows: unknown) => void
+    products.getBomTemplateMaterials.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+      .mockResolvedValueOnce({outputQuantity:'1',items:[{itemId:2,routeId:15,name:'透明色粉',quantity:'0.01160001',unit:'g'}]})
+    await start('/products/50/models/create',['*'])
+    const process = wrapper!.findAllComponents(ElFormItem).find(f => f.props('label') === 'BOM 模板')!.findAllComponents(ElSelect)[0]
+    expect(products.getBomTemplateMaterials).not.toHaveBeenCalled()
+    process.vm.$emit('change',14); await flushPromises()
+    process.vm.$emit('change',15); await flushPromises()
+    finishFirst({outputQuantity:'1',items:[{itemId:1,routeId:14,name:'上一条工艺',quantity:'1',unit:'g'}]})
+    await flushPromises()
+    expect(products.getBomTemplateMaterials.mock.calls).toEqual([[50,74,14],[50,79,15]])
+    expect(wrapper!.get('.catalog-materials').text()).toContain('透明色粉')
+    expect(wrapper!.get('.catalog-materials').text()).toContain('0.01160001')
+    expect(wrapper!.get('.catalog-materials').text()).not.toContain('上一条工艺')
     expect(products.createProduct).not.toHaveBeenCalled()
   })
   it('uses the selected product BOM and opens the new model draft directly',async()=>{

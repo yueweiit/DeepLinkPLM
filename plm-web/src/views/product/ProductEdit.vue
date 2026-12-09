@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance } from 'element-plus'
 
-import { createProduct, getProductBomTemplateOptions, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo, type ProductBomTemplateOption } from '@/api/modules/product'
+import { createProduct, getBomTemplateMaterials, getProductBomTemplateOptions, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo, type ProductBomTemplateOption } from '@/api/modules/product'
 import { getCollaborationItem, linkCollaborationProjects } from '@/api/modules/collaboration'
 import { useWorkspace } from '@/stores/workspace'
 import { useUserStore } from '@/stores/user'
@@ -22,7 +22,9 @@ import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompati
 import { getPhoneCompatibleMolds, getProjectPhoneCode, type PhoneCompatibleMold } from '@/api/modules/phoneReference'
 import type { CompatiblePhone } from '@/types/molds'
 import { phoneMemberName } from '@/utils/phoneMembers'
-import { groupProductTemplates } from '@/views/bom/catalogPresentation'
+import { decimalLabel, groupProductTemplates } from '@/views/bom/catalogPresentation'
+import BomTemplateMaterialsTable from '@/views/bom/components/BomTemplateMaterialsTable.vue'
+import { useCachedRequest } from '@/composables/useCachedRequest'
 import { launchStage, legacyResearchStep } from '@/constants/productResearch'
 
 const route = useRoute()
@@ -502,6 +504,16 @@ function bomTemplateLabel(bom: ProductBomTemplateOption) {
 
 watch([canSelectBomTemplate, () => form.parentProductId, () => user.token], loadBomTemplates)
 
+const materialSelection = computed(() => {
+  const { parentProductId, bomTemplateId, bomTemplateProcessId } = form
+  if (catalogCreate.value && canSelectBomTemplate.value && parentProductId && bomTemplateId && bomTemplateProcessId)
+    return { parentProductId, bomTemplateId, bomTemplateProcessId, session: user.token }
+})
+const { data: materialPreview, hasCurrentData, loading: materialsLoading, error: materialsError, execute: fetchMaterials, invalidate: invalidateMaterials } =
+  useCachedRequest((q: NonNullable<typeof materialSelection.value>) =>
+    getBomTemplateMaterials(q.parentProductId, q.bomTemplateId, q.bomTemplateProcessId))
+watch(materialSelection, selection => selection ? fetchMaterials(selection) : invalidateMaterials(), { immediate: true })
+
 const templateRequiredFromLink = computed(() => !!route.query.templateBom &&
   requestedParent.value === form.parentProductId)
 const templateNotReady = computed(() => !createdCollaborationProjectId.value && canSelectBomTemplate.value &&
@@ -736,6 +748,15 @@ onMounted(async () => {
             <el-button v-if="bomTemplatesFailed" link type="primary" @click="loadBomTemplates">{{ uiText("重试") }}</el-button>
           </el-form-item>
 
+          <div v-if="materialSelection" class="catalog-materials">
+            <div v-if="materialsError" role="alert">{{ uiText(materialsError) }}
+              <el-button link @click="fetchMaterials(materialSelection, true)">{{ uiText('重试') }}</el-button>
+            </div>
+            <template v-else>
+              <span v-if="hasCurrentData && materialPreview?.outputQuantity && decimalLabel(materialPreview.outputQuantity) !== '1'">{{ uiText('基准产量') }} {{ decimalLabel(materialPreview.outputQuantity) }}</span>
+              <BomTemplateMaterialsTable v-loading="materialsLoading" compact :items="hasCurrentData ? materialPreview?.items || [] : []" />
+            </template>
+          </div>
           <el-form-item v-if="isModelVariant && !catalogCreate" :label='uiText("模具策略")'>
             <el-radio-group v-model="form.moldAction">
               <el-radio-button v-for="item in moldActionOptions" :key="item.value" :value="item.value">
