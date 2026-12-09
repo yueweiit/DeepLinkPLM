@@ -9,7 +9,7 @@ import { productColorSwatches } from '@/utils/productColorSwatches'
 import { colorLabel, productLabel, stateLabel, preferredRecipe } from '../catalogPresentation'
 import BomCatalogDrawer from './BomCatalogDrawer.vue'
 
-defineProps<{administrator?:boolean}>()
+defineProps<{administrator?:boolean;mesBomRefreshEnabled?:boolean}>()
 const emit=defineEmits<{history:[];align:[]}>()
 const route=useRoute(),router=useRouter()
 const catalogPath=route.path
@@ -136,7 +136,8 @@ function chipName(group:BomCatalogGroup,row:BomCatalogColor){
       <el-empty v-if="!request.loading.value&&!request.error.value&&!(productKey?modelRows.length:productRows.length)" :description="productKey?t('没有匹配的型号'):t('没有匹配的产品')" :image-size="48"/>
     </div>
     <footer><span>{{productKey?t('{n} 个型号',{n:total}):t('{n} 个产品',{n:total})}}</span><el-pagination v-if="total>query.size" :current-page="query.page" :page-size="query.size" :total="total" layout="prev, pager, next" :pager-count="5" @current-change="navigate({bomPage:$event,bomItem:undefined},true)"/></footer>
-    <BomCatalogDrawer v-if="chosen" :initial="chosen.row" :colors="chosen.group.colors" @close="closeItem" @color="navigate({bomItem:$event},true)" @changed="refresh"/>
+    <BomCatalogDrawer v-if="chosen" :initial="chosen.row" :colors="chosen.group.colors" :mes-bom-refresh-enabled="mesBomRefreshEnabled"
+      @close="closeItem" @color="navigate({bomItem:$event},true)" @changed="refresh"/>
   </section>
 </template>
 <style scoped>

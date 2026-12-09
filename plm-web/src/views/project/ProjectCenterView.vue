@@ -2269,7 +2269,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
           <ProjectBomPanel
             :project-id="detailTarget.productId"
             :initial-bom-id="linkedBomDraftId"
-            :edit-draft-on-open="!!linkedBomDraftId"
+            :start-action="linkedBomDraftId ? 'edit' : undefined"
           />
         </section>
 

@@ -73,6 +73,7 @@ export interface ProductBomVO {
   bomName: string
   bomType: string
   sourceType?:string
+  currentMesBaseline?: boolean
   outputQty?:string|number
   parentCode?:string
   parentName?:string

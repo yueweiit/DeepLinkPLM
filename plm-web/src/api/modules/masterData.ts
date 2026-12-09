@@ -1,7 +1,7 @@
 import request, { unwrapPage, unwrapResponse } from '../request'
 import type { ProductionStatus } from '@/types/production'
 
-export interface MasterDataStatus {enabled:boolean;ready:boolean;administrator:boolean;batch?:{sourceHash:string;committedAt:string}}
+export interface MasterDataStatus {enabled:boolean;ready:boolean;administrator:boolean;mesBomRefreshEnabled?:boolean;batch?:{sourceHash:string;committedAt:string}}
 export interface CurrentSku {
   masterDataStatus?:'active'|'inactive';
   sourceId:string;objectId:number;objectType:'product'|'partner';phoneModelId:number;itemCode:string;seriesCode:string;seriesName:string;
@@ -19,7 +19,7 @@ export interface ScopedMaterial {id:number;lineNo:number;inventoryId:number;chil
 export interface ScopedRecipe {displayVersion?:string;engineeringState?:EngineeringState;bomId:number;projectId:number;bomCode:string;internalBomCode:string;outputQty:string;parentCode:string;parentName:string;specification?:string;sourceVersion:string;versionNo:string;status:string;confirmedBy?:string;confirmedAt?:string;bomRouteId:number;processId:number;routeCode:string;routeName:string;items:ScopedMaterial[];graph:{nodes:RouteNode[];edges:RouteEdge[]}}
 export type EngineeringState = 'pending' | 'released' | 'history' | 'conflict'
 export type BomCatalogColor = Pick<CurrentSku,'sourceId'|'objectId'|'objectType'|'itemCode'|'seriesCode'|'seriesName'|'modelName'|'modelCode'|'colorShortCode'|'colorNameZh'|'colorNameEs'|'commercialVersion'> & {
-  matched?:boolean; colorCode?:string; seriesNameEs?:string; productionStatus?:ProductionStatus
+  matched?:boolean; colorCode?:string; seriesNameEs?:string; productionStatus?:ProductionStatus; projectId?:number
   recipes: {bomId:number; bomRouteId:number; routeCode:string; version:string; state:EngineeringState}[]
 }
 export interface BomCatalogProduct {key:string; seriesCode:string; seriesName:string; seriesNameEs?:string; modelCount:number}
@@ -33,6 +33,11 @@ export async function getBomConfirmationScope(sourceId:string,bomId:number,route
 }
 export interface CurrentSkuDetail {source:Record<string,unknown>;objectType:'product'|'partner';objectId:number;manufacturing:ScopedRecipe[]}
 export async function getMasterDataStatus(){return unwrapResponse<MasterDataStatus>(await request.get('/master-data/status'))}
+export async function refreshMesBoms(productId: number) {
+  return unwrapResponse<{sourceVersions: number; newVersions: number; retiredSources: number}>(
+    await request.post('/products/' + productId + '/boms/refresh-mes', null, { timeout: 65000 })
+  )
+}
 export async function getCurrentCatalog(query:CatalogQuery){return unwrapPage<CurrentSku>(await request.get('/products/current-catalog',{params:query}))}
 export async function getCurrentCatalogOptions(){return unwrapResponse<CatalogOptions>(await request.get('/products/current-catalog/options'))}
 export async function getCurrentSku(id:string,versions=false){return unwrapResponse<CurrentSkuDetail>(await request.get(`/products/current-catalog/${encodeURIComponent(id)}`,{params:versions?{versions:true}:undefined}))}

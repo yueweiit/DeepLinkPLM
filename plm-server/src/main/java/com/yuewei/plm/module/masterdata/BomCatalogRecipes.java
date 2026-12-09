@@ -16,26 +16,32 @@ final class BomCatalogRecipes {
               select * from jsonb_to_recordset(?::jsonb)
                 as s("sourceId" text, "seriesCode" text, "itemCode" text)
             ), families as materialized (
-              select ms.object_id as family, ms.source_code as "bomCode", ms.source_data->>'version' as "sourceVersion",
-                     exists(select 1 from plm_product_bom d join plm_product_bom_route_formal_selection f
+              select coalesce(latest.source_product_bom_id,latest.product_bom_id) as family,
+                     latest.product_bom_id as baseline, ms.source_code as "bomCode", ms.source_data->>'version' as "sourceVersion",
+                     ms.source_status is distinct from 'inactive' as source_active,
+                     (select bool_or(coalesce(d.source_baseline_bom_id,d.source_product_bom_id,d.product_bom_id)=latest.product_bom_id)
+                       from plm_product_bom d join plm_product_bom_route_formal_selection f
                        on f.product_bom_id=d.product_bom_id and f.status='active' and f.deleted_flag=0
-                       where d.source_product_bom_id=ms.object_id and d.source_type='mes_derivative'
-                         and d.status='released' and d.deleted_flag=0) as replaced
-              from plm_master_data_source ms where ms.source_system='mes' and ms.source_kind='bom_main'
+                       where d.product_id=latest.product_id and d.status='released' and d.deleted_flag=0
+                         and coalesce(d.source_product_bom_id,d.product_bom_id)
+                           =coalesce(latest.source_product_bom_id,latest.product_bom_id)) as baseline_adopted
+              from plm_master_data_source ms join plm_product_bom latest on latest.product_bom_id=ms.object_id and latest.deleted_flag=0
+              where ms.source_system='mes' and ms.source_kind='bom_main'
             ), revisions as materialized (
               select fam.*, b.product_bom_id as "bomId", b.product_id as "projectId", b.bom_code as "internalBomCode",
                      b.output_inventory_code as "parentCode", b.output_inventory_name as "parentName", b.quantity::text as "outputQty",
                      b.custom_bom_specification as specification, b.version_no as "versionNo", b.status,
                      b.confirmed_by as "confirmedBy", b.confirmed_at as "confirmedAt",
-                     case when b.product_bom_id=fam.family then coalesce(nullif(fam."sourceVersion",''),b.version_no) else b.version_no end as "displayVersion",
+                     case when b.product_bom_id=fam.baseline then coalesce(nullif(fam."sourceVersion",''),b.version_no) else b.version_no end as "displayVersion",
                      r.product_bom_route_id as "bomRouteId", r.process_id as "processId", r.route_code as "routeCode",
                      r.route_name as "routeName", r.binding_priority as priority, r.article_codes,
-                     (b.product_bom_id=fam.family and not fam.replaced or sel.active) as effective,
+                     (b.product_bom_id=fam.baseline and fam.baseline_adopted is null and fam.source_active or sel.active) as effective,
                      case when sel.active then 'released'
-                       when b.status='released' or (b.product_bom_id=fam.family and fam.replaced) then 'history'
+                       when b.status='released' or (b.source_type='mes_baseline'
+                         and (not fam.source_active or b.product_bom_id<>fam.baseline or fam.baseline_adopted)) then 'history'
                        else 'pending' end as "engineeringState"
               from families fam join plm_product_bom b on (b.product_bom_id=fam.family
-                or b.source_type='mes_derivative' and b.source_product_bom_id=fam.family)
+                or b.source_type in ('mes_baseline','mes_derivative') and b.source_product_bom_id=fam.family)
               join plm_product_bom_route r on r.product_bom_id=b.product_bom_id and r.deleted_flag=0 and r.status='active'
               cross join lateral (select exists(select 1 from plm_product_bom_route_formal_selection f
                 where f.product_bom_id=b.product_bom_id and f.product_bom_route_id=r.product_bom_route_id

@@ -51,6 +51,11 @@ public class BomStructureService {
             """,Boolean.class,source.getProductId(),version,family)),"此配方已有同名版本，请换一个版本号");
         var overrides=draftFields(source,source.getProductId(),version);
         overrides.put("source_product_bom_id",family);
+        if(sourceScoped(source))overrides.put("source_baseline_bom_id",jdbc.queryForObject("""
+            select case when source_type='mes_baseline' then product_bom_id
+                        else coalesce(source_baseline_bom_id,source_product_bom_id) end
+            from plm_product_bom where product_bom_id=?
+            """,Long.class,source.getProductBomId()));
         if("engineering_graph".equals(source.getSourceType()))overrides.put("source_type","engineering_graph");
         long target=cloneRow("plm_product_bom","product_bom_id",source.getProductBomId(),overrides);
         var routeIds=new HashMap<Long,Long>();
@@ -67,6 +72,7 @@ public class BomStructureService {
         long modelId=model.getProductId();
         var header=draftFields(source,modelId,"V1");
         header.put("source_type","engineering_graph");
+        header.put("source_baseline_bom_id",null);
         header.put("output_inventory_code",model.getFinishedProductCode());
         header.put("output_inventory_name",model.getProductName());
         header.put("calculated_at",null);
@@ -130,23 +136,52 @@ public class BomStructureService {
         return fields;
     }
     public void validateSave(ProductBom bom,List<BomRouteSaveDTO> routes){
-        if(!structured(bom)&&routes.stream().noneMatch(r->r.getItems().stream().anyMatch(i->i.getNodeId()!=null)))return;
-        access.requireEngineeringMaintenance();jdbc.queryForList("select product_bom_id from plm_product_bom where product_bom_id=? for update",bom.getProductBomId());String expected=fingerprint(bom.getProductBomId());
-        for(var route:routes){require(expected.equals(route.getOriginalHash()),"BOM／投料范围已变化或缺少原值校验，请重新载入，不能覆盖");
-            if(sourceScoped(bom))require(route.getArticleCodes()!=null&&!route.getArticleCodes().isEmpty(),"来源款号范围不能静默清空");
-            for(var item:route.getItems()){
-                require(item.getNodeId()!=null,"请为每行物料明确选择投料节点");
-                require(jdbc.queryForObject("select count(*) from plm_process where process_id=? and parent_process_id=? and deleted_flag=0",Long.class,item.getNodeId(),route.getProcessId())==1,"投料节点不属于所选路线版本");
+        var nodesByRoute = new HashMap<Long, Set<Long>>();
+        for (var route : routes) {
+            nodesByRoute.computeIfAbsent(route.getProcessId(), id -> new HashSet<>(jdbc.queryForList(
+                "select process_id from plm_process where parent_process_id=? and node_code is not null and deleted_flag=0",
+                Long.class, id)));
+        }
+        if (!structured(bom) && nodesByRoute.values().stream().allMatch(Set::isEmpty)
+            && routes.stream().noneMatch(r -> r.getItems().stream().anyMatch(i -> i.getNodeId() != null))) return;
+        access.requireEngineeringMaintenance();
+        jdbc.queryForList("select product_bom_id from plm_product_bom where product_bom_id=? for update", bom.getProductBomId());
+        String expected = fingerprint(bom.getProductBomId());
+        for (var route : routes) {
+            require(expected.equals(route.getOriginalHash()), "BOM／投料范围已变化或缺少原值校验，请重新载入，不能覆盖");
+            if (sourceScoped(bom)) validateSourceRoute(bom, route);
+            var nodes = nodesByRoute.get(route.getProcessId());
+            boolean requiresNodes = structured(bom) || !nodes.isEmpty();
+            for (var item : route.getItems()) {
+                if (requiresNodes || item.getNodeId() != null) {
+                    require(item.getNodeId() != null, "请为每行物料明确选择投料节点");
+                    require(nodes.contains(item.getNodeId()), "投料节点不属于所选路线版本");
+                }
                 if(item.getArticleCodes()!=null&&route.getArticleCodes()!=null)require(route.getArticleCodes().containsAll(item.getArticleCodes()),"行级专用范围必须属于 BOM 路线款号范围");
             }
         }
     }
+    private void validateSourceRoute(ProductBom bom, BomRouteSaveDTO route) {
+        require(route.getArticleCodes() != null && !route.getArticleCodes().isEmpty(), "来源款号范围不能静默清空");
+        Long origin = route.getProductBomRouteId() != null ? route.getProductBomRouteId() : route.getSourceProductBomRouteId();
+        var scope = jdbc.query("""
+            select route_code, article_codes from plm_product_bom_route
+            where product_bom_route_id=? and product_bom_id=? and deleted_flag=0
+              and route_code is not null and article_codes is not null
+            """, (rs, index) -> Map.entry(rs.getString(1), stringsArray(rs.getArray(2))), origin, bom.getProductBomId());
+        require(scope.size() == 1 && scope.get(0).getKey().equals(sourceRouteCode(route.getProcessId()))
+            && scope.get(0).getValue().containsAll(route.getArticleCodes()), "所选工艺路线超出原 MES 工艺或款号范围");
+    }
     public void saveRoute(ProductBomRoute route,BomRouteSaveDTO dto){
         if(dto.getOriginalHash()==null&&dto.getArticleCodes()==null)return;
-        var source=jdbc.queryForList("select source_code from plm_master_data_source where source_kind='process_flows' and object_type='process' and object_id=?",String.class,route.getProcessId());
-        if(source.isEmpty())source=jdbc.queryForList("select process_param_json->>'sourceRouteCode' from plm_process where process_id=? and process_param_json->>'sourceRouteCode' is not null",String.class,route.getProcessId());
-        if(!source.isEmpty())route.setRouteCode(source.get(0));
+        String source = sourceRouteCode(route.getProcessId());
+        if(source!=null)route.setRouteCode(source);
         jdbc.update("update plm_product_bom_route set route_code=?,article_codes=?::text[],binding_priority=?,binding_condition=?::jsonb where product_bom_route_id=?",route.getRouteCode(),array(dto.getArticleCodes()),dto.getBindingPriority()==null?100:dto.getBindingPriority(),dto.getBindingCondition()==null?null:dto.getBindingCondition().toString(),route.getProductBomRouteId());
+    }
+    private String sourceRouteCode(Long processId) {
+        var source = jdbc.queryForList("select source_code from plm_master_data_source where source_kind='process_flows' and object_type='process' and object_id=?", String.class, processId);
+        if (source.isEmpty()) source = jdbc.queryForList("select process_param_json->>'sourceRouteCode' from plm_process where process_id=? and process_param_json->>'sourceRouteCode' is not null", String.class, processId);
+        return source.isEmpty() ? null : source.get(0);
     }
     public void saveTarget(ProductBom bom,ProductBomRoute route,ProductBomItem item,ProductBomItemDTO dto){
         if(dto.getNodeId()==null)return;

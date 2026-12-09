@@ -20,10 +20,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import static com.yuewei.plm.module.masterdata.MasterDataSnapshot.*;
 
-/** Local, explicit migration adapter into the existing objects, never a remote synchronizer. */
+/** Applies validated source data to existing PLM objects. */
 @Service @RequiredArgsConstructor
 public class MasterDataImportService {
-    public static final long SOURCE_IMPORT_LOCK = 66817416;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final MasterDataSnapshotStore store;
@@ -32,9 +31,81 @@ public class MasterDataImportService {
     private final PartnerProductService partners;
     private final OperationLogService audit;
     private static final List<String> LOCKED_TABLES=List.of("plm_product","plm_inventory","plm_process","plm_product_bom","plm_product_bom_route","plm_product_bom_item","plm_code_item","plm_phone_brand","plm_phone_model_member","plm_partner_record","plm_partner_spec","plm_master_data_source","plm_product_phone_model","plm_process_edge","plm_bom_item_target");
+    public static final long SOURCE_IMPORT_LOCK = 66817416;
 
     public record PreviewRequest(String snapshotName,List<String> seriesCodes) {}
     public record CommitRequest(UUID importId,String sourceHash,String originalHash,String reason) {}
+    record MesBomTarget(long productId, String seriesCode, CurrentUser actor, MasterDataSnapshotStore.Loaded baseline) {}
+    record MesBomRefreshResult(int sourceVersions, int newVersions, int retiredSources) {}
+
+    MesBomTarget mesBomTarget(long productId) {
+        store.requireEnabled();
+        CurrentUser actor = access.requireEngineeringMaintenance();
+        access.requirePermission("bom:write");
+        access.requireProduct(productId);
+        var rows = jdbc.queryForList("""
+            select s.source_code,b.snapshot_name,b.source_hash,s.organization_id
+              from plm_master_data_source s join plm_product p on p.product_id=s.object_id and p.deleted_flag=0
+              join lateral (select snapshot_name,source_hash from plm_master_data_import
+                    where status='committed' and source_hash=s.batch_hash order by committed_at desc limit 1) b on true
+             where s.source_system='mes' and s.source_kind='mes_product' and s.object_type='product'
+               and p.product_id=?
+            """, productId);
+        require(rows.size()==1, "该产品尚未对齐 MES 主档");
+        var row = rows.get(0);
+        var baseline = store.load(row.get("snapshot_name").toString());
+        require(baseline.hash().equals(row.get("source_hash"))
+            && baseline.snapshot().organization().equals(row.get("organization_id")), "本期来源已变化，请重新拉取");
+        return new MesBomTarget(productId,row.get("source_code").toString(),actor,baseline);
+    }
+
+    @Transactional
+    public MesBomRefreshResult refreshMesBoms(MesBomTarget target, JsonNode capture, HttpServletRequest request) {
+        JsonNode mes = capture.path("mes");
+        var data = (ObjectNode)target.baseline().snapshot().data().deepCopy();
+        data.put("capturedAt", required(capture,"capturedAt"));
+        data.set("mes",mes);
+        var snapshot = new MasterDataSnapshot(data);
+        String series = target.seriesCode();
+        require(snapshot.rows("mes","products").stream().anyMatch(p->series.equals(text(p,"product_code"))), "MES 中找不到此产品");
+        var boms = snapshot.rows("mes","boms");
+        require(boms.stream().allMatch(b->series.equals(text(b,"parent_code")))
+            && snapshot.rows("mes","bom_bindings").stream().allMatch(b->series.equals(text(b,"product_code"))),
+            "此 MES 配方涉及多个产品，请通过来源对齐更新整份配方");
+
+        lockImport();
+        jdbc.execute("lock table "+String.join(",",LOCKED_TABLES)+" in share row exclusive mode");
+        require(Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_master_data_source
+               where source_system='mes' and source_kind='mes_product' and object_type='product'
+                 and object_id=? and source_code=? and organization_id=? and batch_hash=?)
+            """, Boolean.class,target.productId(),series,snapshot.organization(),target.baseline().hash())), "本期来源已变化，请重新拉取");
+        MasterDataAdoption.requireSourceObject(jdbc,"plm_product","product_id",target.productId());
+        var capturedAt=OffsetDateTime.parse(required(capture,"capturedAt"));
+        require(Boolean.FALSE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_master_data_source s join plm_product_bom b on b.product_bom_id=s.object_id
+                where s.source_system='mes' and s.source_kind='bom_main' and s.organization_id=? and b.product_id=? and s.observed_at>?)
+            """,Boolean.class,snapshot.organization(),target.productId(),capturedAt)),
+            "已有更新的 MES 版本，请刷新页面");
+        requireNoNewerBomPull(snapshot.organization(),List.of(series),capturedAt);
+        String hash = MasterDataSnapshotStore.sha256(encode(capture).getBytes(StandardCharsets.UTF_8));
+        var loaded = new MasterDataSnapshotStore.Loaded("mes-bom",hash,capture,snapshot);
+        var writer = new Writer(loaded,target.actor(),request,List.of(series));
+        writer.lineIds.put(series,target.productId());
+        int added = boms.isEmpty()?0:writer.refreshBoms(series,boms,target.productId(),target.baseline().snapshot());
+        int retired=jdbc.update("""
+            update plm_master_data_source s set source_status='inactive',observed_at=?,batch_hash=?
+             from plm_product_bom b where b.product_bom_id=s.object_id and b.product_id=?
+               and s.source_system='mes' and s.source_kind='bom_main' and s.organization_id=?
+               and s.source_status is distinct from 'inactive' and not (s.source_id=any(?::text[]))
+            """,capturedAt,hash,target.productId(),snapshot.organization(),array(boms.stream().map(b->required(b,"id")).toList()));
+        var result = new MesBomRefreshResult(boms.size(),added,retired);
+        audit.logRequired(OperationLogCreateCommand.builder().action("MES_BOM_REFRESH").businessType("PRODUCT_BOM")
+            .businessId(Long.toString(target.productId())).detailJson(encode(Map.of("sourceHash",hash,
+                "capturedAt",required(capture,"capturedAt"),"organizationId",snapshot.organization(),"seriesCode",series,"result",result)))
+            .request(request).build(),target.actor());
+        return result;
+    }
 
     @Transactional public Map<String,Object> preview(PreviewRequest input) {
         access.requireAdministrator();var loaded=store.load(input.snapshotName());var snapshot=loaded.snapshot();
@@ -51,13 +122,16 @@ public class MasterDataImportService {
 
     @Transactional public Map<String,Object> commit(CommitRequest input,HttpServletRequest request) {
         access.requireAdministrator();store.requireEnabled();require(input!=null&&input.importId()!=null&&input.reason()!=null&&!input.reason().isBlank()&&input.reason().length()<=1000,"请填写本地导入原因");
-        jdbc.execute("select pg_advisory_xact_lock(" + SOURCE_IMPORT_LOCK + ")");
-        jdbc.execute("select pg_advisory_xact_lock(66817399)");
+        lockImport();
         var rows=jdbc.queryForList("select * from plm_master_data_import where import_id=? and actor_id=? for update",input.importId(),access.actorId());require(rows.size()==1,"导入预览不存在或不属于当前用户");var batch=rows.get(0);
         require(Objects.equals(batch.get("source_hash"),input.sourceHash())&&Objects.equals(batch.get("original_hash"),input.originalHash()),"预览校验值不一致，请重新预览");
         if("committed".equals(batch.get("status")))return decode(batch.get("result"));
         var loaded=store.load(batch.get("snapshot_name").toString());require(loaded.hash().equals(input.sourceHash()),"来源快照已变化，请重新导出并预览");
         var preview=decode(batch.get("preview"));List<String> scope=((List<?>)preview.get("seriesCodes")).stream().map(Object::toString).toList();
+        var source=loaded.snapshot();
+        var capturedAt=Objects.requireNonNullElseGet(text(source.data().path("mes").path("snapshot").path(0),"transaction_time"),
+            ()->required(source.data(),"capturedAt"));
+        requireNoNewerBomPull(source.organization(),scope,OffsetDateTime.parse(capturedAt));
         jdbc.execute("lock table "+String.join(",",LOCKED_TABLES)+" in share row exclusive mode");
         String current=MasterDataSnapshotStore.sha256((fingerprint()+"\n"+String.join(",",scope)).getBytes(StandardCharsets.UTF_8));
         require(current.equals(input.originalHash()),"本地主资料在预览后已变化；本批未写入，请重新预览");
@@ -65,6 +139,20 @@ public class MasterDataImportService {
         var result=new LinkedHashMap<String,Object>(preview);result.put("status","committed");result.put("importId",input.importId());result.put("sourceHash",loaded.hash());result.put("written",writer.counts);result.put("remoteBusinessWrites",0);
         audit.logRequired(OperationLogCreateCommand.builder().action("MASTER_DATA_IMPORT").businessType("MASTER_DATA").businessId(input.importId().toString()).detailJson(encode(Map.of("sourceHash",loaded.hash(),"originalHash",input.originalHash(),"reason",input.reason(),"result",result))).request(request).build(),actor);
         jdbc.update("update plm_master_data_import set status='committed',committed_at=now(),result=?::jsonb where import_id=?",encode(result),input.importId());return result;
+    }
+
+    private void lockImport() {
+        jdbc.execute("select pg_advisory_xact_lock("+SOURCE_IMPORT_LOCK+")");
+        jdbc.execute("select pg_advisory_xact_lock(66817399)");
+    }
+    private void requireNoNewerBomPull(String organization,List<String> series,OffsetDateTime capturedAt) {
+        // A successful empty read advances the same watermark as a nonempty capture.
+        require(Boolean.FALSE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_operation_log where action='MES_BOM_REFRESH' and business_type='PRODUCT_BOM'
+                and result='success' and deleted_flag=0 and detail_json::jsonb->>'organizationId'=?
+                and detail_json::jsonb->>'seriesCode'=any(?::text[]) and (detail_json::jsonb->>'capturedAt')::timestamptz>?)
+            """,Boolean.class,organization,array(series),capturedAt)),
+            "已有更新的 MES 版本，请使用最新来源快照");
     }
 
     private List<String> scope(MasterDataSnapshot source,List<String> requested){
@@ -158,17 +246,82 @@ public class MasterDataImportService {
             for(var row:s.rows("mes","item_codes")){String code=text(row,"product_code");if(lineIds.containsKey(code)){save("mes","mes_product_item_code",row,"product",lineIds.get(code),text(row,"base_code"),null);baseProducts.put(required(row,"base_code"),lineIds.get(code));}}
             for(var row:s.rows("mes","item_colors"))if(baseProducts.containsKey(text(row,"base_code")))save("mes","mes_product_item_color",row,"product",baseProducts.get(text(row,"base_code")),text(row,"color_code"),null);
         }
-        void manufacturing(){
-            if(lineIds.isEmpty())return;
-            for(var m:s.rows("mes","materials")){
+        void importMaterials(List<JsonNode> materials, boolean alignNames){
+            for(var m:materials){
                 String code=required(m,"material_code");Long id=mapped("mes","material_items",m);if(id==null)id=uniqueId("select inventory_id from plm_inventory where inventory_code=?",code);
                 // 'material' is the PLM generic BOM-component category, not an inferred MES material_type.
                 String unit=required(s.data().path("mes").path("effective_units"),code);
                 if(id==null)id=insert("insert into plm_inventory(inventory_code,inventory_name,inventory_type,stock_uom,status,created_by,updated_by) values(?,?,'material',?,'draft',?,?) returning inventory_id",code,required(m,"material_name"),unit,actor.username(),actor.username());
                 else {MasterDataAdoption.requireSourceObject(jdbc,"plm_inventory","inventory_id",id);
-                    jdbc.update("update plm_inventory set inventory_name=?,version=version+1,updated_by=?,updated_at=now() where inventory_id=?",required(m,"material_name"),actor.username(),id);}
+                    if(alignNames)jdbc.update("update plm_inventory set inventory_name=?,version=version+1,updated_by=?,updated_at=now() where inventory_id=?",required(m,"material_name"),actor.username(),id);}
                 materialIds.put(code,id);save("mes","material_items",m,"inventory",id,code,null);
             }
+        }
+        int refreshBoms(String series, List<JsonNode> boms, long product, MasterDataSnapshot baseline) {
+            String routeError = "MES BOM 所用工艺路线或适用范围已变更，请先对齐 MES 工艺";
+            var routes = new HashSet<String>();
+            for (var bom : boms) {
+                var bindings = s.bindings(required(bom,"bom_code"));
+                require(!bindings.isEmpty(), "MES BOM 缺少适用工艺路线");
+                for (var binding : bindings) routes.addAll(strings(binding.path("condition_json").path("workbook_scope").path("route_codes")));
+            }
+            require(!routes.isEmpty(), "MES BOM 缺少适用工艺路线");
+            // The scenario label is descriptive. The graph, operations and binding conditions are execution data.
+            for (String code : routes) {
+                JsonNode previous = baseline.route(code);
+                require(previous != null && routingFields(previous).equals(routingFields(s.route(code)))
+                    && routeRows(baseline,"nodes",code).equals(routeRows(s,"nodes",code))
+                    && routeRows(baseline,"edges",code).equals(routeRows(s,"edges",code))
+                    && routeOperations(baseline,code).equals(routeOperations(s,code)),routeError);
+                Long id = mapped("mes","process_flows",previous,rowHash(baseline,previous));
+                require(id!=null && Objects.equals(product,jdbc.queryForObject(
+                    "select product_id from plm_process where process_id=?",Long.class,id)),routeError);
+                routeIds.put(code,id);
+            }
+            for (var node : s.rows("mes","nodes")) {
+                Long route = routeIds.get(text(node,"route_code"));
+                if (route==null) continue;
+                Long id = unchanged("mes","process_flow_steps",node);
+                require(id!=null && Objects.equals(route,jdbc.queryForObject(
+                    "select parent_process_id from plm_process where process_id=?",Long.class,id)),routeError);
+                nodeIds.put(required(node,"node_code"),id);
+            }
+            var incoming = s.rows("mes","route_bindings").stream()
+                .filter(b->series.equals(text(b,"product_code")) && routes.contains(text(b,"route_code"))).toList();
+            var installed = new HashSet<>(jdbc.queryForList("""
+                select source_id from plm_master_data_source where source_system='mes' and source_kind='product_route_binding'
+                  and organization_id=? and source_status='enabled' and source_data->>'product_code'=?
+                  and source_data->>'route_code'=any(?::text[])
+                """, String.class,s.organization(),series,array(new ArrayList<>(routes))));
+            require(routes.equals(new HashSet<>(incoming.stream().map(b->text(b,"route_code")).toList()))
+                && installed.equals(new HashSet<>(incoming.stream().map(b->required(b,"id")).toList())), routeError);
+            Map<String, JsonNode> previousBindings = new HashMap<>();
+            baseline.rows("mes","route_bindings").forEach(binding -> previousBindings.put(required(binding,"id"),binding));
+            for (var binding : incoming) {
+                JsonNode previous = previousBindings.get(required(binding,"id"));
+                require(previous != null && routingFields(previous).equals(routingFields(binding))
+                    && routeIds.get(text(binding,"route_code")).equals(mapped(
+                        "mes","product_route_binding",previous,rowHash(baseline,previous))),routeError);
+            }
+            importMaterials(s.rows("mes","materials"),false);
+            int added = 0;
+            for (var bom : boms) if (bom(bom,false)) added++;
+            return added;
+        }
+        private ObjectNode routingFields(JsonNode row) {
+            ObjectNode fields = row.deepCopy();
+            fields.remove(List.of("scenario","updated_at"));
+            return fields;
+        }
+        private List<JsonNode> routeOperations(MasterDataSnapshot snapshot, String code) {
+            var operations = new HashSet<>(routeRows(snapshot,"nodes",code).stream()
+                .map(node -> required(node,"operation_code")).toList());
+            return snapshot.rows("mes","operations").stream()
+                .filter(operation -> operations.contains(text(operation,"operation_code"))).toList();
+        }
+        void manufacturing(){
+            if(lineIds.isEmpty())return;
+            importMaterials(s.rows("mes","materials"),true);
             for(var op:s.rows("mes","operations")){
                 String code=required(op,"operation_code");Long id=mapped("mes","operation_templates",op);if(id==null)id=uniqueId("select process_id from plm_process where process_code=? and process_type='operation_master' and deleted_flag=0",code);
                 if(id==null)id=insert("insert into plm_process(process_code,process_name,process_type,version_no,status,process_param_json,created_by,updated_by) values(?,?,'operation_master',?,'draft',?::jsonb,?,?) returning process_id",code,required(op,"operation_name"),required(op,"version"),encode(op),actor.username(),actor.username());
@@ -189,12 +342,21 @@ public class MasterDataImportService {
                 long id=jdbc.queryForObject("select edge_id from plm_process_edge where route_id=? and from_process_id=? and to_process_id=?",Long.class,route,from,to);save("mes","process_flow_step_edges",edge,"process_edge",id,null,null);
             }
             for(var binding:s.rows("mes","route_bindings"))if(lineIds.containsKey(text(binding,"product_code")))save("mes","product_route_binding",binding,"process",routeIds.get(required(binding,"route_code")),text(binding,"route_code"),null);
-            for(var bom:s.rows("mes","boms"))if(lineIds.containsKey(text(bom,"parent_code")))bom(bom);
+            for(var bom:s.rows("mes","boms"))if(lineIds.containsKey(text(bom,"parent_code")))bom(bom,true);
         }
-        void bom(JsonNode bom){
+        boolean bom(JsonNode bom, boolean alignColors){
             String code=required(bom,"bom_code");long product=lineIds.get(required(bom,"parent_code"));Long id=unchanged("mes","bom_main",bom);
-            if(id!=null){ensureColors(id);save("mes","bom_main",bom,"bom",id,code,null);return;}
-            id=insert("insert into plm_product_bom(product_id,bom_code,bom_type,bom_name,quantity,output_inventory_code,output_inventory_name,version_no,status,bom_scope,source_type,frozen_flag,frozen_at,frozen_by,currency_code,conversion_rate,custom_bom_specification,is_active,created_by,updated_by) values(?,?,'mbom',?,?,?,?,?,'frozen','formal','mes_baseline',1,now(),?,?,?,?,1,?,?) returning product_bom_id",product,internalCode(code,bom),text(bom,"parent_name"),decimal(bom,"output_qty"),text(bom,"parent_code"),text(bom,"parent_name"),"MES-"+required(bom,"version")+"-"+required(bom,"id")+"-"+rowHash(bom).substring(0,8),actor.username(),text(bom,"currency"),nullableDecimal(bom,"exchange_rate"),text(bom,"custom_bom_specification"),actor.username(),actor.username());
+            if(id!=null){if(alignColors)ensureColors(id);save("mes","bom_main",bom,"bom",id,code,null);return false;}
+            String internal = internalCode(code,bom);
+            Long latest = mapped("mes","bom_main",bom);
+            Long family = latest == null ? null : jdbc.queryForObject("""
+                select coalesce(source_product_bom_id,product_bom_id) from plm_product_bom where product_bom_id=? and product_id=?
+                """,Long.class,latest,product);
+            id=uniqueId("""
+                select product_bom_id from plm_product_bom where bom_code=? and product_id=? and source_type='mes_baseline' and deleted_flag=0
+                """,internal,product);
+            if(id!=null){save("mes","bom_main",bom,"bom",id,code,null);return false;}
+            id=insert("insert into plm_product_bom(product_id,bom_code,bom_type,bom_name,quantity,output_inventory_code,output_inventory_name,version_no,status,bom_scope,source_type,source_product_bom_id,frozen_flag,frozen_at,frozen_by,currency_code,conversion_rate,custom_bom_specification,is_active,created_by,updated_by) values(?,?,'mbom',?,?,?,?,?,'frozen','formal','mes_baseline',?,1,now(),?,?,?,?,1,?,?) returning product_bom_id",product,internal,text(bom,"parent_name"),decimal(bom,"output_qty"),text(bom,"parent_code"),text(bom,"parent_name"),"MES-"+required(bom,"version")+"-"+required(bom,"id")+"-"+rowHash(bom).substring(0,8),family,actor.username(),text(bom,"currency"),nullableDecimal(bom,"exchange_rate"),text(bom,"custom_bom_specification"),actor.username(),actor.username());
             var links=new HashMap<String,Long>();
             for(var binding:s.bindings(code))if(lineIds.containsKey(text(binding,"product_code"))){var condition=binding.path("condition_json");var scope=condition.path("workbook_scope");
                 for(String route:strings(scope.path("route_codes"))){require(!links.containsKey(route),"同一配方的路线存在多个绑定，需先核实优先级");long routeId=insert("insert into plm_product_bom_route(product_bom_id,product_id,process_id,route_code,route_name,shared_bom_group_code,route_variant_no,variant_source_type,article_codes,binding_priority,binding_condition,source_binding_id,created_by,updated_by) values(?,?,?,?,?,?,?,'mes',?::text[],?,?::jsonb,?,?,?) returning product_bom_route_id",id,product,routeIds.get(route),route,required(s.route(route),"route_name"),code,"MES-"+required(bom,"id"),array(strings(scope.path("article_codes"))),binding.path("priority").asInt(),encode(condition),required(binding,"id"),actor.username(),actor.username());links.put(route,routeId);save("mes","mes_product_bom_binding",binding,"bom_route",routeId,code,null);}
@@ -207,6 +369,7 @@ public class MasterDataImportService {
                 save("mes","bom_child",item,"bom_item",itemId,text(item,"child_code"),null);
             }
             save("mes","bom_main",bom,"bom",id,code,null);
+            return true;
         }
         void skus(){
             for(var series:s.rows("crm","series")){String code=required(series,"seriesCode");if(!scope.contains(code))continue;
@@ -231,9 +394,9 @@ public class MasterDataImportService {
             var savedSpecs=(List<Map<String,Object>>)result.get("specs");
             for(var sku:values){String sourceId=required(sku,"id");var matching=savedSpecs.stream().filter(v->sourceId.equals(v.get("externalId"))).toList();require(matching.size()==1,"采购规格来源身份冲突，不能按品目码猜测");save("crm","product_sku",sku,"partner",id,text(sku,"itemCode"),phoneIds.get(required(sku,"phoneModelId")),number(matching.get(0).get("id")));}
         }
-        Long mapped(String system,String kind,JsonNode row){return mapped(system,kind,row,false);}
-        Long unchanged(String system,String kind,JsonNode row){return mapped(system,kind,row,true);}
-        Long mapped(String system,String kind,JsonNode row,boolean sameHash){
+        Long mapped(String system,String kind,JsonNode row){return mapped(system,kind,row,null);}
+        Long unchanged(String system,String kind,JsonNode row){return mapped(system,kind,row,rowHash(s,row));}
+        Long mapped(String system,String kind,JsonNode row,String expectedHash){
             var records=jdbc.queryForList("select object_id,object_type,source_hash from plm_master_data_source where source_system=? and organization_id=? and source_kind=? and source_id=?",system,s.organization(),kind,required(row,"id"));
             require(records.size()<=1,"来源映射不唯一");if(records.isEmpty())return null;var record=records.get(0);long id=number(record.get("object_id"));
             String[] target=switch(record.get("object_type").toString()){
@@ -243,7 +406,7 @@ public class MasterDataImportService {
                 case "bom"->new String[]{"plm_product_bom","product_bom_id"};default->throw invalid("未知主对象映射类型");};
             require(jdbc.queryForObject("select count(*) from "+target[0]+" v where "+target[1]+"=? and coalesce((to_jsonb(v)->>'deleted_flag')::int,0)=0",Long.class,id)==1,"原来源关联对象已删除或不存在，请人工核对，不自动重建："+kind+"/"+required(row,"id"));
             if(Set.of("plm_product","plm_inventory","plm_phone_brand","plm_phone_model_member").contains(target[0]))MasterDataAdoption.requireSourceObject(jdbc,target[0],target[1],id);
-            return sameHash&&!rowHash(row).equals(record.get("source_hash"))?null:id;
+            return expectedHash!=null&&!expectedHash.equals(record.get("source_hash"))?null:id;
         }
         void save(String system,String kind,JsonNode row,String type,long id,String code,Long phone){
             save(system,kind,row,type,id,code,phone,null);
@@ -253,16 +416,22 @@ public class MasterDataImportService {
             if(kind.equals("material_items")){String material=required(row,"material_code");data.put("_mesEffectiveUnit",required(s.data().path("mes").path("effective_units"),material));s.rows("mes","unit_projections").stream().filter(v->material.equals(text(v,"record_key"))).findFirst().ifPresent(v->data.set("_unitProjection",v));}
             jdbc.update("insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,phone_model_id,source_code,source_status,source_hash,source_data,observed_at,batch_hash,partner_spec_id) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?) on conflict(source_system,organization_id,source_kind,source_id) do update set object_type=excluded.object_type,object_id=excluded.object_id,phone_model_id=excluded.phone_model_id,source_code=excluded.source_code,source_status=excluded.source_status,source_hash=excluded.source_hash,source_data=excluded.source_data,observed_at=excluded.observed_at,batch_hash=excluded.batch_hash,partner_spec_id=excluded.partner_spec_id",system,s.organization(),kind,required(row,"id"),type,id,phone,code,text(row,"status"),rowHash(row),encode(data),OffsetDateTime.parse(required(s.data(),"capturedAt")),loaded.hash(),partnerSpec);counts.merge(system+":"+kind,1,Integer::sum);
         }
-        String rowHash(JsonNode row){
+        String rowHash(JsonNode row) { return rowHash(s,row); }
+        String rowHash(MasterDataSnapshot snapshot,JsonNode row){
             var parts=new ArrayList<Object>();parts.add(row);
             if(row.has("output_qty")){
-                String code=required(row,"bom_code");parts.add(s.items(code));parts.add(s.bindings(code));
-                var routes=new TreeSet<String>();s.items(code).forEach(i->i.path("route_targets").fieldNames().forEachRemaining(routes::add));
-                for(String route:routes)parts.add(routeState(route));
-            }else if(row.has("route_code")&&row.has("scenario")&&!row.has("priority"))parts.add(routeState(required(row,"route_code")));
+                String code=required(row,"bom_code");parts.add(snapshot.items(code));parts.add(snapshot.bindings(code));
+                var routes=new TreeSet<String>();snapshot.items(code).forEach(i->i.path("route_targets").fieldNames().forEachRemaining(routes::add));
+                for(String route:routes)parts.add(routeState(snapshot,route));
+            }else if(row.has("route_code")&&row.has("scenario")&&!row.has("priority"))parts.add(routeState(snapshot,required(row,"route_code")));
             return MasterDataSnapshotStore.sha256(encode(parts).getBytes(StandardCharsets.UTF_8));
         }
-        Object routeState(String code){return List.of(s.route(code),s.rows("mes","nodes").stream().filter(n->code.equals(text(n,"route_code"))).toList(),s.rows("mes","edges").stream().filter(n->code.equals(text(n,"route_code"))).toList());}
+        private List<JsonNode> routeRows(MasterDataSnapshot snapshot,String kind,String code) {
+            return snapshot.rows("mes",kind).stream().filter(row->code.equals(text(row,"route_code"))).toList();
+        }
+        Object routeState(MasterDataSnapshot snapshot,String code) {
+            return List.of(snapshot.route(code),routeRows(snapshot,"nodes",code),routeRows(snapshot,"edges",code));
+        }
         String internalCode(String code,JsonNode row){return code+"-"+rowHash(row).substring(0,8)+(row.has("node_code")?"-R"+routeIds.get(text(row,"route_code")):"");}
         void ensureColors(long bomId){
             for(var link:jdbc.queryForList("select product_bom_route_id,article_codes from plm_product_bom_route where product_bom_id=? and deleted_flag=0",bomId)){

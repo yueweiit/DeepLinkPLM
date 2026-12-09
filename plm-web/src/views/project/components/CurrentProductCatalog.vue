@@ -10,7 +10,7 @@ import BomCatalogWorkspace from '@/views/bom/components/BomCatalogWorkspace.vue'
 import ScopedRecipePanel from '@/views/bom/components/ScopedRecipePanel.vue'
 import {productionStatusName} from '@/utils/productionStatus'
 import {useUserStore} from '@/stores/user'
-const props=defineProps<{mode?:'product'|'sku'|'bom';administrator?:boolean}>()
+const props=defineProps<{mode?:'product'|'sku'|'bom';administrator?:boolean;mesBomRefreshEnabled?:boolean}>()
 const emit=defineEmits<{history:[];maintenance:[id:number]}>(),router=useRouter()
 const user=useUserStore()
 const bomWorkspace=ref<InstanceType<typeof BomCatalogWorkspace>>()
@@ -37,7 +37,7 @@ onMounted(()=>{if(props.mode!=='bom')void initialize()});onUnmounted(()=>{genera
 </script>
 <template>
   <section class="current-catalog" :aria-label='uiText("CRM／MES 本期资料")'>
-    <BomCatalogWorkspace v-if="mode==='bom'" :key="user.token" ref="bomWorkspace" :administrator="administrator" @align="admin" @history="emit('history')"/>
+    <BomCatalogWorkspace v-if="mode==='bom'" :key="user.token" ref="bomWorkspace" :administrator="administrator" :mes-bom-refresh-enabled="mesBomRefreshEnabled" @align="admin" @history="emit('history')"/>
     <template v-else>
     <header class="catalog-head"><div><strong>{{mode==='product'?uiText('本期产品资料'):uiText('本期 SKU')}}</strong><span>{{ uiText("共 ") }}{{options.total}}{{ uiText(" · 已上架 ") }}{{options.listed}}{{ uiText(" · 暂未上架 ") }}{{options.total-options.listed}}</span></div><div class="actions"><el-button v-if="administrator" size="small" @click="admin">{{ uiText("本地来源对齐") }}</el-button><el-button size="small" @click="emit('history')">{{ uiText("历史资料") }}</el-button><el-button size="small" @click="initialize">{{ uiText("刷新") }}</el-button></div></header>
     <div class="catalog-filters"><el-button v-if="selectedSeries" size="small" @click="query.seriesCode='';filter()">{{ uiText("全部产品") }}</el-button><el-input v-model="query.keyword" clearable :placeholder='uiText("品目编码／型号／商品名称")' :aria-label='uiText("搜索当前 SKU")'/><el-select v-model="query.seriesCode" clearable :placeholder='uiText("产品系列")' :aria-label='uiText("产品系列")' @change="filter"><el-option v-for="s in options.series" :key="s.code" :label="`${s.name} · ${s.code}`" :value="s.code"/></el-select><el-select v-model="query.brandId" clearable filterable :placeholder='uiText("品牌")' :aria-label='uiText("品牌")' @change="filter"><el-option v-for="b in options.brands" :key="b.id" :label="b.name" :value="b.id"/></el-select><el-select v-model="query.listingStatus" clearable :placeholder='uiText("上架状态")' :aria-label='uiText("上架状态")' @change="filter"><el-option value="listed" :label='uiText("已上架")'/><el-option value="unlisted" :label='uiText("暂未上架")'/></el-select><el-select v-model="query.productionStatus" clearable :placeholder='uiText("生产状态")' :aria-label='uiText("生产状态")' @change="filter"><el-option value="unknown" :label='uiText("待确认")'/><el-option value="active" :label='uiText("在用")'/><el-option value="discontinued" :label='uiText("已停产")'/></el-select></div>

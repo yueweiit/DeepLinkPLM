@@ -98,6 +98,8 @@ public class MasterDataCatalogService {
                      coalesce(s.source_data->>'version',''),case when nullif(s.source_data->>'productSeriesId','') is null
                         or nullif(s.source_data->>'phoneModelId','') is null then s.source_id end)::text as "groupKey",
                    s.source_id as "sourceId", s.object_id as "objectId", s.object_type as "objectType", s.source_code as "itemCode",
+                   case when jsonb_typeof(s.source_data->'_plmLineId')='number'
+                        then (s.source_data->>'_plmLineId')::bigint end as "projectId",
                    s.source_data->>'seriesCode' as "seriesCode", coalesce(ps.source_data->>'seriesNameZh',s.source_data->>'seriesCode') as "seriesName",
                    ps.source_data->>'seriesNameEs' as "seriesNameEs", s.source_data->>'modelName' as "modelName", coalesce(p.production_status,'unknown') as "productionStatus",
                    s.source_data->>'version' as "commercialVersion", s.source_data->>'modelCode' as "modelCode",
@@ -257,11 +259,11 @@ public class MasterDataCatalogService {
         var articles=new ArrayList<Map<String,Object>>();var removed=new ArrayList<Map<String,Object>>();
         for(var item:visible){(Boolean.TRUE.equals(item.remove("removed"))?removed:articles).add(item);}
         var previous=jdbc.queryForList("""
-            select distinct case when b.product_bom_id=? then coalesce(nullif(?,''),b.version_no) else b.version_no end
+            select distinct b.version_no
               from plm_product_bom b join plm_product_bom_route_formal_selection f on f.product_bom_id=b.product_bom_id
              where f.status='active' and f.deleted_flag=0 and b.deleted_flag=0 and b.product_id=?
                and (b.product_bom_id=? or b.source_product_bom_id=?) and b.product_bom_id<>? order by 1
-            """,String.class,recipe.get("family"),recipe.get("sourceVersion"),recipe.get("projectId"),recipe.get("family"),recipe.get("family"),bomId);
+            """,String.class,recipe.get("projectId"),recipe.get("family"),recipe.get("family"),bomId);
         return Map.of("count",counts.get("included"),"articles",articles,"removedCount",counts.get("removed"),"removedArticles",removed,"previousVersions",previous,"revision",BomConfirmationState.revision(jdbc,bomId));
     }
     private String from(){return " from plm_master_data_source s left join plm_product p on s.object_type='product' and p.product_id=s.object_id and p.deleted_flag=0 left join plm_phone_model_member pm on pm.id=s.phone_model_id left join plm_code_item c on c.code_item_id=pm.code_item_id left join plm_master_data_source ps on ps.source_system='crm' and ps.source_kind='product_series' and ps.organization_id=s.organization_id and ps.source_id=s.source_data->>'productSeriesId'";}
