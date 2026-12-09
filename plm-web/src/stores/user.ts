@@ -98,6 +98,9 @@ export const useUserStore = defineStore('user', () => {
     return permissions.value.includes('*') || permissions.value.includes(permission)
   }
 
+  const canConfigureBomTemplates = computed(() => hasPermission('bom:write') && hasPermission('product:view')
+    && hasPermission('project:view') && (hasPermission('*') || profile.value?.canMaintainEngineeringData === true))
+
   return {
     token,
     profile,
@@ -109,6 +112,7 @@ export const useUserStore = defineStore('user', () => {
     logout,
     clearSession,
     hasPermission,
+    canConfigureBomTemplates,
     changeLanguage
   }
 })

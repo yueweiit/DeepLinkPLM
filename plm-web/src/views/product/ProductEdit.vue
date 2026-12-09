@@ -440,6 +440,7 @@ function openCreatedProject(projectId: number, bomId?: number | null) {
 }
 
 function bomTemplateLabel(bom: ProductBomTemplateOption) {
+  if (bom.templateName) return [bom.templateName, bom.colors, bom.versionNo].filter(Boolean).join(' · ')
   const name = bom.routeName?.includes(bom.name) ? undefined : bom.name
   return [bom.colors, bom.routeName, name, bom.versionNo].filter(Boolean).join(' · ')
 }

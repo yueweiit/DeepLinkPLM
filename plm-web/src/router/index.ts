@@ -159,6 +159,16 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'bom-templates',
+        name: 'BomTemplateConfiguration',
+        component: () => import('@/views/bom/BomTemplateConfiguration.vue'),
+        meta: {
+          title: 'BOM 模板',
+          permission: 'bom:write',
+          breadcrumb: ['工程资料', 'BOM 模板']
+        } satisfies RouteMetaConfig
+      },
+      {
         path: 'code-center',
         name: 'CodeCenter',
         component: () => import('@/views/code/CodeCenterView.vue'),
@@ -457,6 +467,7 @@ router.beforeEach(async (to) => {
   if (to.path === '/my-tasks' && ['supplier','mexico'].includes(userStore.profile?.roleCode || '')) return '/pilot/tasks'
   if (to.path === '/my-tasks' && !userStore.hasPermission('schedule:read')) return '/403'
   if (to.meta.available === false) return '/403'
+  if (to.name === 'BomTemplateConfiguration' && !userStore.canConfigureBomTemplates) return '/403'
   if (to.path === '/reports' && !to.query.view && to.query.report) return {path:'/reports',query:{view:to.query.report==='cost'?'finance':'schedule'}}
   if (['supplier','mexico'].includes(userStore.profile?.roleCode || '') && ['/mold-schedules','/mold-delivery-tasks','/market-data','/production-totals'].includes(to.path)) return '/pilot/tasks'
 

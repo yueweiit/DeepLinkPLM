@@ -62,6 +62,26 @@ public class ProductBomController {
         return ResponseVO.success(productBomTemplates.options(productId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }
 
+    @GetMapping("/products/{productId}/boms/template-configuration")
+    public ResponseVO<ProductBomTemplateService.Configuration> templateConfiguration(@PathVariable long productId,
+                                                                                     HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.configuration(productId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PostMapping("/products/{productId}/boms/template-configuration")
+    public ResponseVO<Long> createTemplate(@PathVariable long productId,
+                                            @Valid @RequestBody ProductBomTemplateService.SaveTemplate input,
+                                            HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.save(productId, null, input), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PutMapping("/products/{productId}/boms/template-configuration/{templateId}")
+    public ResponseVO<Long> updateTemplate(@PathVariable long productId, @PathVariable long templateId,
+                                            @Valid @RequestBody ProductBomTemplateService.SaveTemplate input,
+                                            HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.save(productId, templateId, input), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
     @GetMapping("/projects/{projectId}/boms")
     public ResponseVO<List<ProductBomVO>> listByProject(@PathVariable Long projectId, HttpServletRequest request) {
         return ResponseVO.success(productBomService.listByProject(projectId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
