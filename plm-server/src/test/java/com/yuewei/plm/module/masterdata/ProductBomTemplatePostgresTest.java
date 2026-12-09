@@ -24,6 +24,8 @@ import com.yuewei.plm.module.code.service.CodeItemService;
 import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.process.dto.ProcessRouteSaveDTO;
+import com.yuewei.plm.module.process.vo.ProcessRouteVO;
 import com.yuewei.plm.module.process.repository.ProcessRepository;
 import com.yuewei.plm.module.process.service.ProcessGraphSupport;
 import com.yuewei.plm.module.process.service.impl.ProcessRouteServiceImpl;
@@ -32,6 +34,10 @@ import com.yuewei.plm.repository.entity.Product;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -474,8 +480,33 @@ class ProductBomTemplatePostgresTest {
         CurrentUserContext.set(ENGINEER);
         try {
             assertThat(library.products()).anyMatch(r->r.productId()==8 && r.processId()==null);
-            var first=transaction.execute(tx->writer.create(7L,dto,null));
+            dto.setCreationId(UUID.randomUUID());
+            pack.setPositionX(new java.math.BigDecimal("250")); pack.setPositionY(new java.math.BigDecimal("75"));
+            var workers = Executors.newFixedThreadPool(2);
+            var start = new CyclicBarrier(2);
+            String requestBody = json.writeValueAsString(dto);
+            Callable<ProcessRouteVO> submit = () -> {
+                CurrentUserContext.set(ENGINEER);
+                try {
+                    var request = json.readValue(requestBody, ProcessRouteSaveDTO.class);
+                    start.await(10, TimeUnit.SECONDS);
+                    return transaction.execute(tx -> writer.create(7L, request, null));
+                } finally { CurrentUserContext.clear(); }
+            };
+            ProcessRouteVO first;
+            try {
+                var original = workers.submit(submit);
+                var duplicate = workers.submit(submit);
+                first = original.get(20, TimeUnit.SECONDS);
+                assertThat(duplicate.get(20, TimeUnit.SECONDS).getProcessId()).isEqualTo(first.getProcessId());
+            } finally { workers.shutdownNow(); }
+            var retried = transaction.execute(tx -> writer.create(7L, dto, null));
+            assertThat(retried.getProcessId()).isEqualTo(first.getProcessId());
+            assertThat(retried.getOperations().get(1).getPositionX()).isEqualByComparingTo("250");
+            assertThat(retried.getOperations().get(1).getPositionY()).isEqualByComparingTo("75");
             dto.setProcessName("UV");dto.setFinalSelected(true);
+            assertThatThrownBy(()->transaction.execute(tx->writer.create(7L,dto,null))).hasMessageContaining("这次提交已处理");
+            dto.setCreationId(UUID.randomUUID());
             var second=transaction.execute(tx->writer.create(7L,dto,null));
             assertThat(first.getProcessCode()).isNotEqualTo(second.getProcessCode());
             assertThat(first.getVersionNo()).isEqualTo(second.getVersionNo());
@@ -491,6 +522,29 @@ class ProductBomTemplatePostgresTest {
             assertThat(applied.getProcessId()).isNotEqualTo(second.getProcessId());
             assertThat(applied.getOperations()).hasSize(2);
         } finally {CurrentUserContext.clear();}
+    }
+
+    @Test void createsAndConfirmsStandardOperationTogetherAndRollsBackAConfirmationFailure() throws Exception {
+        jdbc.execute("""
+            alter table plm_process alter column process_param_json type jsonb using process_param_json::jsonb,
+                alter column product_id drop not null
+            """);
+        migrate("V20260718_1000__process_operation_master_and_templates.sql",
+            "V20260718_1001__process_operation_business_code.sql", "V20260727_1310__process_operation_code_context.sql");
+        var service = new com.yuewei.plm.module.process.service.impl.ProcessOperationMasterServiceImpl(
+            templateMappers().getMapper(ProcessRepository.class), audit, json);
+        var dto = new com.yuewei.plm.module.process.dto.ProcessOperationMasterSaveDTO();
+        dto.setProcessCode("QA-COLOR"); dto.setProcessName("染色"); dto.setProcessCategory("后处理"); dto.setOperationType("加工");
+        dto.setConfirmOnCreate(true);
+        var master = transaction.execute(tx -> service.create(dto));
+        assertThat(master.getStatus()).isEqualTo("confirmed");
+        assertThatThrownBy(() -> transaction.execute(tx -> service.create(dto))).hasMessageContaining("already exists");
+        org.mockito.Mockito.doThrow(new IllegalStateException("confirm failed")).when(audit).logSuccess(
+            org.mockito.ArgumentMatchers.argThat(c -> c != null && c.getAction().equals(
+                com.yuewei.plm.module.operationlog.constant.OperationActionConstants.PROCESS_OPERATION_MASTER_CONFIRM)));
+        dto.setProcessCode("QA-RETRY");
+        assertThatThrownBy(() -> transaction.execute(tx -> service.create(dto))).hasMessageContaining("confirm failed");
+        assertThat(jdbc.queryForObject("select count(*) from plm_process where process_code='QA-RETRY'", Long.class)).isZero();
     }
 
     private SqlSessionTemplate templateMappers() throws Exception {

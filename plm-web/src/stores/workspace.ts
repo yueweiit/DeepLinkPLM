@@ -5,7 +5,7 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 const storageKey = 'plm.engineering.workspace.v1'
 export function clearSavedWorkspace() { sessionStorage.removeItem(storageKey) }
 
-export interface WorkTab { key: string; path: string; title: string; detail?:string }
+export interface WorkTab { key: string; path: string; title: string; detail?:string; draftDirty?:boolean }
 type Saved = { owner: number; tabs: WorkTab[]; drafts: Record<string, unknown> }
 
 export const useWorkspace = defineStore('workspace', () => {
@@ -49,8 +49,13 @@ export const useWorkspace = defineStore('workspace', () => {
     else tabs.value.push({key,path:route.fullPath,title})
     persist()
   }
-  function saveDraft(key:string, value:unknown) {
-    if(value!==undefined && !tabs.value.some(tab=>tab.key===key)) return
+  function hasUnsavedChanges(key:string) {
+    return Boolean(drafts.value[key]) && tabs.value.find(tab => tab.key === key)?.draftDirty !== false
+  }
+  function saveDraft(key:string, value:unknown, dirty = true) {
+    const tab = tabs.value.find(tab => tab.key === key)
+    if(value!==undefined && !tab) return
+    if(tab) tab.draftDirty = value !== undefined && !dirty ? false : undefined
     if(value===undefined) delete drafts.value[key]
     else drafts.value[key]=value
     persist()
@@ -67,5 +72,5 @@ export const useWorkspace = defineStore('workspace', () => {
     tabs.value=tabs.value.filter(tab=>tab.key!==key)
     saveDraft(key,undefined)
   }
-  return {tabs,drafts,activate,visit,label,remove,reset,saveDraft,getDraft}
+  return {tabs,drafts,activate,visit,label,remove,reset,saveDraft,getDraft,hasUnsavedChanges}
 })
