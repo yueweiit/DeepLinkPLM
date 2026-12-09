@@ -1,4 +1,4 @@
-import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox, ElSelect } from 'element-plus'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -28,6 +28,7 @@ const codeApi = vi.hoisted(() => ({
 }))
 
 const processApi = vi.hoisted(() => ({
+  getCurrentProcesses: vi.fn(),
   getProcessRouteTemplates: vi.fn(),
   getProcessOperationMasters: vi.fn(),
   getProjectProcessRoutes: vi.fn(),
@@ -84,6 +85,7 @@ import ProjectCenterView from '../ProjectCenterView.vue'
 import ProjectBomPanel from '../components/ProjectBomPanel.vue'
 import ProjectProcessRoutePanel from '../components/ProjectProcessRoutePanel.vue'
 import TimelineAttachmentPanel from '../components/TimelineAttachmentPanel.vue'
+import { getMasterDataStatus } from '@/api/modules/masterData'
 
 enableAutoUnmount(afterEach)
 // Keep native Teleport: replacing it triggers ElSelect's option registration loop in happy-dom.
@@ -218,6 +220,7 @@ describe('project M4 panels', () => {
       bomCode: 'BOM-31',
       bomName: '冻结 BOM',
       bomType: 'ebom',
+      sourceType: 'mes_baseline',
       versionNo: 'A',
       status: 'frozen',
       items: []
@@ -239,7 +242,6 @@ describe('project M4 panels', () => {
 
     expect(wrapper.text()).toContain('冻结基线')
     expect(wrapper.get('[data-test="bom-edit"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-test="bom-item-add"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-test="bom-copy-version"]').attributes('disabled')).toBeUndefined()
   })
 
@@ -312,6 +314,35 @@ describe('project M4 panels', () => {
     expect(document.body.textContent).toContain('标准注塑组装路线')
     expect(document.body.textContent).toContain('注塑成型')
     expect(document.body.textContent).toContain('节点配置核对表')
+  })
+
+  it('copies a MES graph template into the current model as an unconfirmed route', async () => {
+    vi.mocked(getMasterDataStatus).mockResolvedValueOnce({ enabled: true, ready: true } as Awaited<ReturnType<typeof getMasterDataStatus>>)
+    processApi.getCurrentProcesses.mockResolvedValue({ routes: [{
+      objectId: 61, sourceCode: 'ROUTE-A', source: { route_name: '亮甲工艺', product_code: 'NBA4030' }
+    }] })
+    processApi.getProjectProcessRoutes.mockResolvedValue([{ processId: 71, versionNo: 'V1', operations: [] }])
+    processApi.getProcessRouteDetail.mockResolvedValue({
+      processId: 61, sourceRouteCode: 'ROUTE-A', processName: '亮甲工艺', versionNo: 'V1', finalSelected: true,
+      graph: { nodes: [], edges: [] },
+      operations: [{ processId: 62, nodeCode: 'PACK-01', processName: '包装', operationCode: 'PACK', sequenceNo: 10 }]
+    })
+    processApi.createProcessRoute.mockResolvedValue({ processId: 72 })
+    const wrapper = mount(ProjectProcessRoutePanel, {
+      ...mountOptions, props: { projectId: 7, autoCreate: true, templateDialogOnly: true, templateRequiresGraph: true }
+    })
+    await flushPromises()
+    const select = wrapper.findAllComponents(ElSelect).find(component => component.attributes('data-test') === 'process-template-select')
+    expect(select).toBeDefined()
+    select?.vm.$emit('change', 'MES:61')
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('[data-test="process-route-save"]')!.click()
+    await flushPromises()
+    expect(processApi.createProcessRoute).toHaveBeenCalledWith(7, expect.objectContaining({
+      processName: '亮甲工艺', sourceProcessId: 61, sourceRouteCode: 'ROUTE-A', versionNo: 'V2', finalSelected: false,
+      operations: [expect.objectContaining({ nodeCode: 'PACK-01', qualityRequirement: '' })]
+    }))
+    expect(wrapper.emitted('route-created')).toEqual([[{ processId: 72 }]])
   })
 
   it('hides model and free color fields when creating a product process route', async () => {

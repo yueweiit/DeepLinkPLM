@@ -10,8 +10,8 @@ import BomCatalogDrawer from '../components/BomCatalogDrawer.vue'
 import {decimalLabel,materialLabel} from '../catalogPresentation'
 import {setLanguage} from '@/locales'
 
-const api=vi.hoisted(()=>({products:vi.fn(),groups:vi.fn(),detail:vi.fn(),scope:vi.fn(),publish:vi.fn(),options:vi.fn()}))
-vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentSku:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options}))
+const api=vi.hoisted(()=>({products:vi.fn(),groups:vi.fn(),detail:vi.fn(),scope:vi.fn(),publish:vi.fn(),options:vi.fn(),refreshMes:vi.fn()}))
+vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentSku:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options,refreshMesBoms:api.refreshMes}))
 vi.mock('@/api/modules/bom',async original=>({...await original<object>(),confirmCurrentBomVersion:api.publish}))
 vi.mock('@/stores/productionMetadata',()=>({useProductionMetadataStore:()=>({ensure:async()=>{},canMaintain:true})}))
 const plum:BomCatalogColor={sourceId:'purple',objectId:9,objectType:'product',itemCode:'SKU01',seriesCode:'SER',seriesName:'亮甲 2.0',modelName:'POCO X8 Pro',modelCode:'1297',colorNameZh:'紫色',colorShortCode:'01',recipes:[{bomId:201,bomRouteId:301,version:'V2',state:'pending',routeCode:'PACK'}]}
@@ -25,7 +25,7 @@ let wrapper:VueWrapper
 async function start(){
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}}]})
   await router.push('/')
-  wrapper=mount(BomCatalogWorkspace,{attachTo:document.body,global:{plugins:[ElementPlus,router],stubs:{ProductProductionControl:true,ProjectBomPanel:true}}})
+  wrapper=mount(BomCatalogWorkspace,{attachTo:document.body,props:{mesBomRefreshEnabled:true},global:{plugins:[ElementPlus,router],stubs:{ProductProductionControl:true,ProjectBomPanel:true}}})
   await flushPromises()
 }
 const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -88,6 +88,23 @@ describe('BOM color catalog',()=>{
     await flushPromises();finish(payload([candidate]));await flushPromises()
     expect(document.querySelector('.identity')?.textContent).toContain('SKU02');expect(document.querySelector('.version-line')?.textContent).toContain('V1')
     expect(buttons().some(b=>b.textContent?.includes('工程确认 V2'))).toBe(false);expect(api.publish).not.toHaveBeenCalled()
+    expect(buttons().some(b=>b.textContent?.trim()==='重新拉取 MES')).toBe(false)
+    expect(buttons().some(b=>b.textContent?.trim()==='编辑 BOM')).toBe(false)
+  })
+  it('pulls fresh MES data for the recipe product and refreshes the selected color',async()=>{
+    useUserStore().permissions=['bom:write','project:view']
+    api.refreshMes.mockResolvedValue({sourceVersions:1,newVersions:1})
+    await start()
+    await openFirst()
+    expect(buttons().some(b=>b.textContent?.trim()==='BOM 模板')).toBe(true)
+    expect(buttons().some(b=>b.textContent?.trim()==='编辑 BOM')).toBe(true)
+    const refreshed={...candidate,bomId:203,bomRouteId:303,displayVersion:'V3'}
+    api.detail.mockResolvedValue(payload([refreshed,older]))
+    await press('重新拉取 MES')
+    expect(api.refreshMes).toHaveBeenCalledExactlyOnceWith(8)
+    expect(api.detail).toHaveBeenLastCalledWith('purple',true)
+    expect(document.querySelector('.version-line')?.textContent).toContain('V3')
+    expect(api.publish).not.toHaveBeenCalled()
   })
   it('retains integer zeros, significant decimals and current-language material names',()=>{
     expect(decimalLabel('100.00000000')).toBe('100');expect(decimalLabel('0.00000120')).toBe('0.0000012')

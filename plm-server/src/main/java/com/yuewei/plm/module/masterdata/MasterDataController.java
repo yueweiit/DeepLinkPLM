@@ -5,6 +5,7 @@ import com.yuewei.plm.common.vo.ResponseVO;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -12,7 +13,16 @@ import org.springframework.web.bind.annotation.*;
 @RestController @RequestMapping("/api/v1") @RequiredArgsConstructor
 public class MasterDataController {
     private final MasterDataCatalogService catalog;private final MasterDataImportService imports;private final MasterDataSnapshotStore store;private final PilotAccessService access;
-    @GetMapping("/master-data/status") public ResponseVO<?> status(HttpServletRequest request){return response(catalog.status(),request);}
+    private final MesBomRefreshService mesBoms;
+    @GetMapping("/master-data/status") public ResponseVO<?> status(HttpServletRequest request){
+        var status=new LinkedHashMap<>(catalog.status());
+        status.put("mesBomRefreshEnabled",Boolean.TRUE.equals(status.get("ready")) && mesBoms.enabled());
+        return response(status,request);
+    }
+    @PostMapping("/products/{productId}/boms/refresh-mes")
+    public ResponseVO<?> refreshMesBoms(@PathVariable long productId,HttpServletRequest request){
+        return response(mesBoms.refresh(productId,request),request);
+    }
     @GetMapping("/master-data/snapshots") public ResponseVO<?> snapshots(HttpServletRequest request){access.requireAdministrator();return response(store.available(),request);}
     @PostMapping("/master-data/preview") public ResponseVO<?> preview(@RequestBody MasterDataImportService.PreviewRequest input,HttpServletRequest request){return response(imports.preview(input),request);}
     @PostMapping("/master-data/commit") public ResponseVO<?> commit(@RequestBody MasterDataImportService.CommitRequest input,HttpServletRequest request){return response(imports.commit(input,request),request);}

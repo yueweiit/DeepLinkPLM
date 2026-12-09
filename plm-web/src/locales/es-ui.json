@@ -4457,5 +4457,17 @@
   "BOM 模板": "Plantilla de BOM",
   "套用模板": "Usar plantilla",
   "暂无可套用的 BOM": "No hay una BOM disponible como plantilla",
-  "请为已归档产品选择 BOM 模板": "Seleccione una plantilla de BOM para el producto archivado"
+  "请为已归档产品选择 BOM 模板": "Seleccione una plantilla de BOM para el producto archivado",
+  "重新拉取 MES": "Actualizar desde MES",
+  "拉取当前产品的 MES BOM": "Actualizar la BOM de este producto desde MES",
+  "已拉取 {n} 个 MES BOM 新版本": "Se recibieron {n} versiones nuevas de BOM desde MES",
+  "已更新 {n} 个停用的 MES BOM 来源": "Se actualizaron {n} fuentes de BOM inactivas de MES",
+  "MES BOM 已是最新版本": "La BOM de MES está al día",
+  "MES 暂无可拉取的 BOM": "MES no tiene BOM disponibles para este producto",
+  "MES BOM 拉取失败": "No se pudo obtener la BOM de MES",
+  "套用工艺模板": "Usar plantilla de proceso",
+  "投料节点": "Nodo de consumo",
+  "金额只读": "Importes de solo lectura",
+  "专用": "Uso específico",
+  "请为每行物料明确选择投料节点": "Seleccione el nodo de consumo para cada material"
 }

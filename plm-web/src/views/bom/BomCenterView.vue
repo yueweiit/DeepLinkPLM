@@ -158,7 +158,7 @@ onUnmounted(() => clearTimeout(searchTimer))
 
 <template>
   <section v-if="!catalogChecked" class="bom-ledger" v-loading="true" aria-busy="true"/>
-  <section v-else-if="masterDataStatus?.ready&&!legacy" class="bom-ledger"><CurrentProductCatalog mode="bom" :administrator="masterDataStatus.administrator" @history="legacy=true"/></section>
+  <section v-else-if="masterDataStatus?.ready&&!legacy" class="bom-ledger"><CurrentProductCatalog mode="bom" :administrator="masterDataStatus.administrator" :mes-bom-refresh-enabled="masterDataStatus.mesBomRefreshEnabled" @history="legacy=true"/></section>
   <main v-else ref="root" class="bom-ledger" v-loading="loading">
     <header class="page-head">
       <div><h2>{{ uiText("BOM 管理") }}</h2></div>

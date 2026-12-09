@@ -65,7 +65,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   if(path.startsWith("/api/v1/master-data/")){access.requireDomesticView();if(path.equals("/api/v1/master-data/status")&&read){if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");}else access.requireAdministrator();return true;}
   if(path.equals("/api/v1/products/current-catalog")||path.startsWith("/api/v1/products/current-catalog/")){access.requireDomesticView();if(!read)throw denied();if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");return true;}
   if(read&&path.matches("/api/v1/process-routes/\\d+/graph")){access.requireDomesticView();access.requirePermission("process:view");return true;}
-  if(read&&path.equals("/api/v1/process-routes/current")){access.requireDomesticView();access.requirePermission("process:view");return true;}
+  if(read&&Set.of("/api/v1/process-routes/current","/api/v1/process-route-templates").contains(path)){access.requireDomesticView();access.requirePermission("process:view");return true;}
   if(path.startsWith("/api/v1/partner-products")||path.startsWith("/api/v1/partner-sales")||path.startsWith("/api/v1/samples")||path.startsWith("/api/v1/partner-options")||path.equals("/api/v1/partner-selections")||path.startsWith("/api/v1/partner-selections/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(path.equals("/api/v1/partner-catalog")||path.startsWith("/api/v1/partner-catalog/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(r.getMethod().equals("GET")&&path.equals("/api/v1/market-watch/config")){access.requireDomesticView();access.requirePermission("collaboration:view");return true;}

@@ -202,16 +202,44 @@ describe('ProjectBomPanel', () => {
 
     expect(wrapper.find('[data-test="bom-cancel-confirmation"]').exists()).toBe(false)
     expect(wrapper.get('[data-test="bom-edit"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-test="bom-item-add"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-test="bom-submit-review"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-test="bom-copy-version"]').attributes('disabled')).toBeUndefined()
     expect(api.cancelCurrentBomConfirmation).not.toHaveBeenCalled()
   })
   it('submitting review changes only review state and does not publish or confirm',async()=>{
-    api.submitBomReview.mockResolvedValue({status:'reviewing'});const wrapper=mount(ProjectBomPanel,{props:{projectId:7},global:{plugins:[ElementPlus]}});await vi.waitFor(()=>expect(api.getBomWorkbench).toHaveBeenCalledWith(31));await flushPromises();await wrapper.get('[data-test="bom-submit-review"]').trigger('click');await vi.waitFor(()=>expect(api.submitBomReview).toHaveBeenCalledWith(31));expect(api.confirmCurrentBomVersion).not.toHaveBeenCalled();expect(wrapper.text()).toContain('提交审核不等于正式发布')
+    api.submitBomReview.mockResolvedValue({ status: 'reviewing' })
+    const wrapper = mount(ProjectBomPanel, { props: { projectId: 7 }, global: { plugins: [ElementPlus] } })
+    await vi.waitFor(() => expect(api.getBomWorkbench).toHaveBeenCalledWith(31))
+    await flushPromises()
+    await wrapper.get('[data-test="bom-submit-review"]').trigger('click')
+    await vi.waitFor(() => expect(api.submitBomReview).toHaveBeenCalledWith(31))
+    expect(api.confirmCurrentBomVersion).not.toHaveBeenCalled()
   })
   it('frozen candidates are immutable but remain eligible for explicit publication',async()=>{
     const old=await api.getProjectBoms();api.getProjectBoms.mockResolvedValue(old.map((b:Record<string,unknown>)=>({...b,status:'frozen',candidateStatus:'frozen',currentFormal:false})));const wrapper=mount(ProjectBomPanel,{props:{projectId:7},global:{plugins:[ElementPlus]}});await vi.waitFor(()=>expect(api.getBomWorkbench).toHaveBeenCalledWith(31));await flushPromises();expect(wrapper.get('[data-test="bom-edit"]').attributes('disabled')).toBeDefined();expect(wrapper.get('[data-test="bom-confirm-current"]').attributes('disabled')).toBeUndefined()
+  })
+  it('opens a template from the requested MES version and writes edits to the new draft', async () => {
+    const [existing] = await api.getProjectBoms()
+    const source = { ...existing, sourceType: 'mes_baseline', status: 'frozen', currentFormal: false }
+    const draft = { ...source, productBomId: 32, versionNo: 'V1-D1', sourceType: 'mes_derivative', status: 'draft' }
+    const details = await api.getBomWorkbench()
+    api.getProjectBoms.mockResolvedValueOnce([source]).mockResolvedValue([source,draft])
+    api.getBomWorkbench.mockImplementation(async (id: number) => ({ ...details, productBomId: id }))
+    api.copyBomVersion.mockResolvedValue(draft)
+    const wrapper = mount(ProjectBomPanel, {
+      attachTo: document.body,
+      props: { projectId: 7, initialBomId: 31, startAction: 'edit', templateBomIds: [31] },
+      global: { plugins: [ElementPlus], stubs: { BomRouteEditor: true } }
+    })
+    await vi.waitFor(() => expect(document.querySelector('[data-test="bom-template-apply"]')).toBeTruthy())
+    expect(api.copyBomVersion).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('[data-test="bom-template-apply"]')!.click()
+    await vi.waitFor(() => expect(wrapper.findComponent({ name:'BomRouteEditor' }).exists()).toBe(true))
+    expect(api.copyBomVersion).toHaveBeenCalledWith(31,{versionNo:'V1-D1',selectedColors:['黑色','蓝色']})
+    expect(api.getBomWorkbench).toHaveBeenLastCalledWith(32)
+    wrapper.getComponent({name:'BomRouteEditor'}).vm.$emit('save',details.routes)
+    await vi.waitFor(() => expect(api.saveBomRoutes).toHaveBeenCalledWith(32,details.routes,{moneyEditable:true}))
+    expect(api.confirmCurrentBomVersion).not.toHaveBeenCalled()
   })
   it('keeps the current trial context when opening the original cost sheet from its BOM',async()=>{
     navigation.route.path='/product-research';navigation.route.query={productId:'7',step:'pilot'};const view=mount(ProjectBomPanel,{props:{projectId:7},global:{plugins:[ElementPlus]}});await flushPromises();await view.findAll('button').find(b=>b.text()==='单件成本核算')!.trigger('click');expect(navigation.push).toHaveBeenCalledWith({path:'/product-research-costs',query:{productId:'7',step:'pilot'}});

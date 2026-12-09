@@ -8,6 +8,7 @@ import { computed, ref, watch } from 'vue'
 import { commitBomImport, downloadBomImportErrors, downloadBomImportTemplate, previewBomImport } from '@/api/modules/bom'
 import type { BomImportPreview } from '@/types/bom'
 import { useUserStore } from '@/stores/user'
+import { saveBlob } from '@/utils/file'
 
 const props = defineProps<{ modelValue: boolean; productId: number; bomId: number | null }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: boolean): void; (event: 'committed'): void }>()
@@ -26,15 +27,6 @@ const previewStats = computed(() => {
     costMissing: rows.filter(row => row.unitCost == null || row.lineCost == null).length
   }
 })
-
-function saveBlob(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = fileName
-  link.click()
-  URL.revokeObjectURL(url)
-}
 
 async function selectFile(file: { raw?: File }) {
   if (!props.bomId || !file.raw || !user.hasPermission('bom:write')) return false

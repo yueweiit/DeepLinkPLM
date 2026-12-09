@@ -1,7 +1,7 @@
 ﻿<script setup lang="ts">
 import { t as uiText } from '@/locales'
 
-import { Delete, DocumentCopy, Plus, Promotion, Refresh, Upload } from '@element-plus/icons-vue'
+import { Delete, DocumentCopy, Download, Plus, Promotion, Refresh, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, reactive, ref, watch } from 'vue'
 
@@ -11,6 +11,7 @@ import {
   confirmCurrentBomVersion as confirmCurrentBomVersionApi,
   createProjectBom,
   deleteBomVersion,
+  downloadBomImportTemplate,
   getBomWorkbench,
   getProjectBoms,
   updateBom,
@@ -20,16 +21,25 @@ import {
   type ProductBomVO
 } from '@/api/modules/bom'
 import { getProjectProcessRoutes, type ProcessRouteVO } from '@/api/modules/process'
+import { getProductDetail } from '@/api/modules/product'
 import type { BomRoute, BomWorkbench } from '@/types/bom'
+import type { ProductDetail } from '@/types/product'
 import { useUserStore } from '@/stores/user'
 import { useRoute,useRouter } from 'vue-router'
 import { launchStage, legacyResearchStep } from '@/constants/productResearch'
 import { researchBusinessRoute } from '@/utils/researchNavigation'
+import { saveBlob } from '@/utils/file'
 
 import BomImportDialog from './BomImportDialog.vue'
 import BomRouteEditor from './BomRouteEditor.vue'
+import ProjectProcessRoutePanel from './ProjectProcessRoutePanel.vue'
 
-const props = defineProps<{ projectId: number; initialBomId?: number; editDraftOnOpen?: boolean }>()
+const props = defineProps<{
+  projectId: number
+  initialBomId?: number
+  startAction?: 'edit' | 'template'
+  templateBomIds?: number[]
+}>()
 const emit = defineEmits<{
   (event: 'changed'): void
 }>()
@@ -45,7 +55,19 @@ const selectedBomId = ref<number | null>(null)
 const workbench = ref<BomWorkbench | null>(null)
 const importVisible = ref(false)
 const routeEditorVisible = ref(false)
+const routeTemplateLoading = ref(false)
+const routeTemplateProject = ref<ProductDetail['basicInfo']>()
+const routeTemplateSourceCode = ref<string>()
+const routeTemplateProductType = computed(() => {
+  const type = routeTemplateProject.value?.productType
+  return type === 'product_line' || type === 'model_variant' || type === 'sku' ? type : undefined
+})
 const createVisible = ref(false)
+const templateVisible = ref(false)
+const templateLocked = ref(false)
+const templateId = ref<number>()
+const templateVersion = ref('')
+const downloadingTemplate = ref(false)
 const createForm = reactive({
   bomName: '',
   bomType: 'mbom',
@@ -63,6 +85,10 @@ async function saveMaster(){const b=selectedBom.value;if(!b)return;try{await upd
 const selectedStatus = computed(() => selectedBom.value?.status || workbench.value?.status)
 const isReadOnly = computed(() => ['released','frozen','archived'].includes(selectedStatus.value || ''))
 const canWriteBom = computed(() => user.hasPermission('bom:write'))
+const canApplyProcessTemplate = computed(() => canWriteBom.value && user.hasPermission('process:view'))
+const templateBoms = computed(() => candidateBoms.value.filter(bom =>
+  (bom.status === 'released' || (bom.status === 'frozen' && /^(mes_|engineering_graph)/.test(bom.sourceType || '')))
+  && (props.templateBomIds === undefined || props.templateBomIds.includes(bom.productBomId))))
 const canReadMoney = computed(() => user.hasPermission('finance:read'))
 const canWriteMoney = computed(() => canReadMoney.value && user.hasPermission('finance:write'))
 const canReviewBom = computed(() => canWriteBom.value && selectedStatus.value === 'draft')
@@ -86,6 +112,7 @@ const canConfirmCurrentBom = computed(() =>
     && workbench.value?.routes.length
     && workbench.value.routes.every(route => route.colors.length && route.items.length)
     && ['reviewing','frozen'].includes(selectedStatus.value || '') && user.hasPermission('bom:publish')
+    && selectedBom.value?.currentMesBaseline !== false
     && !selectedBom.value?.currentFormal
   )
 )
@@ -181,21 +208,82 @@ async function saveRoutes(routes: BomRoute[]) {
   }
 }
 
-async function lifecycle(action: 'cost' | 'review' | 'copy') {
+async function openProcessTemplate(sourceRouteCode?: string) {
+  if (!canApplyProcessTemplate.value || routeTemplateLoading.value) return
+  routeTemplateLoading.value = true
+  try {
+    const projectId = props.projectId
+    const { basicInfo } = await getProductDetail(projectId)
+    if (projectId === props.projectId && routeEditorVisible.value) {
+      routeTemplateSourceCode.value = sourceRouteCode
+      routeTemplateProject.value = basicInfo
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    routeTemplateLoading.value = false
+  }
+}
+
+function addProcessTemplateRoute(process: ProcessRouteVO) {
+  processRoutes.value = [...processRoutes.value.filter(route => route.processId !== process.processId), process]
+}
+
+function selectTemplate(id?: number) {
+  templateId.value=id
+  const source=templateBoms.value.find(bom=>bom.productBomId===id)
+  if(!source){templateVersion.value='';return}
+  const base=source.versionNo.replace(/[^A-Za-z0-9_.-]/g,'').replace(/^[^A-Za-z0-9]+/,'').slice(0,23) || 'V'
+  let next=1
+  while(boms.value.some(bom=>bom.versionNo===base+'-D'+next)) next++
+  templateVersion.value=base+'-D'+next
+}
+
+function openTemplate(bomId?: number) {
+  if(!canWriteBom.value)return
+  templateLocked.value=bomId!==undefined
+  const source=templateBoms.value.find(bom=>bom.productBomId===(bomId??selectedBomId.value))
+  selectTemplate(source?.productBomId ?? (templateLocked.value?undefined:templateBoms.value[0]?.productBomId))
+  templateVisible.value=true
+}
+
+async function applyTemplate() {
+  const id=templateId.value
+  const version=templateVersion.value.trim()
+  if(!canWriteBom.value || actionLoading.value || id===undefined)return
+  if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/.test(version) || boms.value.some(bom=>bom.versionNo===version)) {
+    ElMessage.warning(uiText('请填写未使用的版本号，最多 32 位'))
+    return
+  }
+  actionLoading.value=true
+  try {
+    const source=workbench.value?.productBomId===id ? workbench.value : await getBomWorkbench(id)
+    const selectedColors=[...new Set(source.routes.flatMap(route=>route.colors))]
+    const draft=await copyBomVersion(id,{versionNo:version,selectedColors})
+    templateVisible.value=false
+    emit('changed')
+    await load(draft.productBomId)
+    if(!loadError.value && selectedBomId.value===draft.productBomId) routeEditorVisible.value=true
+    ElMessage.success(uiText('BOM 草稿已创建'))
+  } catch(error) { ElMessage.error(errorMessage(error)) }
+  finally { actionLoading.value=false }
+}
+
+async function downloadTemplate() {
+  downloadingTemplate.value=true
+  try { saveBlob(await downloadBomImportTemplate(),'BOM-import-template.xlsx') }
+  catch(error) { ElMessage.error(errorMessage(error)) }
+  finally { downloadingTemplate.value=false }
+}
+
+async function lifecycle(action: 'cost' | 'review') {
   if (!selectedBomId.value || !workbench.value) return
-  if (!canWriteBom.value || (action !== 'copy' && isReadOnly.value) || (action === 'review' && !canReviewBom.value)) return
+  if (!canWriteBom.value || isReadOnly.value || (action === 'review' && !canReviewBom.value)) return
   if (action === 'cost' && !canWriteMoney.value) return
   actionLoading.value = true
   try {
     if (action === 'cost') await recalculateBomCosts(selectedBomId.value, workbench.value.routes)
     if (action === 'review') await submitBomReview(selectedBomId.value)
-    if (action === 'copy') {
-      const proposed = await ElMessageBox.prompt(uiText('为复制出的可编辑草稿填写新版本编号。正式源版本及 ERP 发布快照保持不变。'),uiText('复制为新版本'),{inputValue:`${workbench.value.versionNo}-COPY`,inputValidator:value => !!value?.trim() && !boms.value.some(b => b.versionNo === value.trim()) || uiText('请填写未使用的新版本编号')}).catch(() => undefined)
-      if (!proposed) return
-      const colors = workbench.value.routes.flatMap((route) => route.colors)
-      const copied = await copyBomVersion(selectedBomId.value, { versionNo: proposed.value.trim(), selectedColors: colors })
-      await load(copied.productBomId);emit('changed');ElMessage.success(uiText('已复制为可编辑的新草稿，原正式版本不变'));return
-    }
     await load(selectedBomId.value)
     emit('changed')
     ElMessage.success(action === 'review' ? (isEngineeringFormat.value ? uiText('资料校验完成，等待国内工程确认指定版本') : uiText('已提交审核，尚未正式发布或推送 ERP')) : uiText('BOM 成本已更新'))
@@ -266,11 +354,13 @@ async function cancelCurrentBomVersion() {
   }
 }
 
-watch(() => [props.projectId, props.initialBomId] as const, async () => {
+watch(() => [props.projectId,props.initialBomId] as const, async () => {
   await load()
-  if (props.editDraftOnOpen && props.initialBomId === selectedBomId.value
-    && !loadError.value && canWriteBom.value && !isReadOnly.value && workbench.value) {
-    routeEditorVisible.value = true
+  if(loadError.value || !canWriteBom.value)return
+  if(props.startAction==='template')openTemplate()
+  if(props.startAction==='edit' && props.initialBomId===selectedBomId.value) {
+    if(isReadOnly.value)openTemplate(props.initialBomId)
+    else if(workbench.value)routeEditorVisible.value=true
   }
 }, { immediate: true })
 </script>
@@ -280,10 +370,10 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
     <header class="bom-workbench__header">
       <div>
         <h4>{{ uiText("BOM 工作台") }}</h4>
-        <p>{{ uiText("工程维护 → 校验资料 → 工程确认指定版本。已确认版本只读，更改需复制新版本；来源基线不代表已审核，不向 MES／ERP 外发。") }}</p>
       </div>
       <div class="command-row">
         <el-tooltip :content='uiText("刷新")'><el-button :icon="Refresh" circle @click="load(selectedBomId || undefined)" /></el-tooltip>
+        <el-button v-if="canWriteBom" data-test="bom-template" :icon="DocumentCopy" @click="openTemplate()">{{ uiText("BOM 模板") }}</el-button>
         <el-button v-if="canWriteBom" data-test="bom-create" type="primary" :icon="Plus" @click="openCreateBom">{{ uiText("新建 BOM") }}</el-button>
       </div>
     </header>
@@ -299,9 +389,8 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
         <el-tag v-else effect="light">{{ uiText("候选") }}</el-tag>
         <el-tag v-if="selectedBom?.routeName" effect="plain">{{ selectedBom.routeName }}</el-tag>
         <div class="command-row command-row--push">
-          <el-button :icon="Upload" :disabled="!selectedBomId || isReadOnly || !canWriteBom" @click="importVisible = true">{{ uiText("导入 XLSX") }}</el-button>
+          <el-button v-if="!isEngineeringFormat" :icon="Upload" :disabled="!selectedBomId || isReadOnly || !canWriteBom" @click="importVisible = true">{{ uiText("导入 XLSX") }}</el-button>
           <el-button data-test="bom-edit" :disabled="!selectedBomId || isReadOnly || !canWriteBom" @click="routeEditorVisible = true">{{ uiText("维护 BOM 明细") }}</el-button>
-          <el-button data-test="bom-item-add" :disabled="!selectedBomId || isReadOnly || !canWriteBom" @click="routeEditorVisible = true">{{ uiText("添加明细") }}</el-button>
           <el-button
             v-if="selectedBom?.currentFormal && !isReadOnly"
             data-test="bom-cancel-confirmation"
@@ -359,11 +448,9 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
         <el-button v-if="canReadMoney && currentPage.path.startsWith('/product-research')" @click="router.push(researchBusinessRoute('cost',projectId,launchStage(currentPage.query.step??legacyResearchStep(currentPage.query.stage)).step))">{{ uiText("单件成本核算") }}</el-button>
         <el-button v-if="canReadMoney" data-test="bom-refresh-cost" :loading="actionLoading" :disabled="isReadOnly || !canWriteBom || !canWriteMoney" @click="lifecycle('cost')">{{ uiText("刷新成本") }}</el-button>
         <el-button data-test="bom-submit-review" :icon="Promotion" :disabled="!canReviewBom" @click="lifecycle('review')">{{isEngineeringFormat?(selectedStatus==='reviewing'?uiText('待工程确认'):uiText('校验并提交工程确认')):(selectedStatus==='reviewing'?uiText('审核中（未发布）'):uiText('提交审核'))}}</el-button>
-        <el-button data-test="bom-copy-version" :icon="DocumentCopy" :disabled="!canWriteBom" @click="lifecycle('copy')">{{ uiText("复制为新版本") }}</el-button>
+        <el-button v-if="selectedBom && templateBoms.includes(selectedBom)" data-test="bom-copy-version" :icon="DocumentCopy" :disabled="!canWriteBom" @click="openTemplate(selectedBom.productBomId)">{{ uiText("复制为新版本") }}</el-button>
         <el-button type="danger" plain :icon="Delete" :disabled="!canDeleteSelectedBom" @click="deleteSelectedBomVersion">{{ uiText("删除版本") }}</el-button>
       </footer>
-      <p class="bom-workbench__note">{{ uiText("提交审核不等于正式发布，也不会推 ERP。已正式发布的版本只读；如需变更，请复制新版本，不修改历史发布内容。") }}</p>
-      <p v-if="!canWriteMoney" class="bom-workbench__note">{{ uiText("内部成本仅向财务授权账号展示与维护；当前用料保存不提交金额，已保存价格由服务端保留。") }}</p>
     </div>
     <el-empty v-else :description='uiText("当前项目还没有 BOM")' />
 
@@ -398,7 +485,26 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
       </template>
     </el-dialog>
 
-    <BomImportDialog v-model="importVisible" :product-id="projectId" :bom-id="selectedBomId" @committed="load(selectedBomId || undefined)" />
+    <el-dialog v-model="templateVisible" append-to-body destroy-on-close :title="templateLocked ? uiText('复制为新版本') : uiText('BOM 模板')" width="min(500px,94vw)">
+      <el-form v-if="templateBoms.length" label-position="top">
+        <el-form-item :label="uiText('来源 BOM')">
+          <el-select :model-value="templateId" :disabled="templateLocked" :placeholder="uiText('选择已有 BOM')" filterable @change="selectTemplate">
+            <el-option v-for="bom in templateBoms" :key="bom.productBomId" :value="bom.productBomId" :label="bom.versionNo+' · '+bom.bomName"/>
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="uiText('新版本号')">
+          <el-input v-model="templateVersion" maxlength="32" data-test="bom-template-version"/>
+        </el-form-item>
+      </el-form>
+      <el-empty v-else :description="uiText('暂无可套用的 BOM')" :image-size="56"/>
+      <template #footer>
+        <el-button v-if="!templateLocked" :icon="Download" :loading="downloadingTemplate" @click="downloadTemplate">{{ uiText('下载 Excel 模板') }}</el-button>
+        <el-button @click="templateVisible=false">{{ uiText('取消') }}</el-button>
+        <el-button v-if="templateId" data-test="bom-template-apply" type="primary" :loading="actionLoading" @click="applyTemplate">{{ uiText('创建草稿') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <BomImportDialog v-model="importVisible" :product-id="projectId" :bom-id="selectedBomId" @committed="load(selectedBomId || undefined);emit('changed')" />
     <BomRouteEditor
       v-if="routeEditorVisible && workbench"
       v-model="routeEditorVisible"
@@ -407,7 +513,26 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
       :loading="actionLoading"
       :money-readable="canReadMoney"
       :money-editable="canWriteMoney"
+      :structured="isEngineeringFormat"
+      :source-scoped="selectedBom?.sourceType === 'mes_derivative'"
+      :process-template-available="canApplyProcessTemplate"
+      :process-template-loading="routeTemplateLoading"
       @save="saveRoutes"
+      @process-template="openProcessTemplate"
+    />
+    <ProjectProcessRoutePanel v-if="routeTemplateProject && routeEditorVisible"
+      :project-id="projectId"
+      :product-code="routeTemplateProject.productCode"
+      :product-name="routeTemplateProject.productName"
+      :product-type="routeTemplateProductType"
+      :template-requires-graph="isEngineeringFormat"
+      :template-source-route-code="routeTemplateSourceCode"
+      :product-specific-code="routeTemplateProject.productSpecificCode || undefined"
+      :phone-model-code="routeTemplateProject.phoneModelCode || undefined"
+      :color-code="routeTemplateProject.colorCode || undefined"
+      auto-create template-dialog-only
+      @route-created="addProcessTemplateRoute"
+      @template-closed="routeTemplateProject = undefined"
     />
   </section>
 </template>
@@ -418,7 +543,6 @@ watch(() => [props.projectId, props.initialBomId] as const, async () => {
 .bom-workbench__header { justify-content: space-between; margin-bottom: 14px; }
 .bom-workbench__header h4, .bom-workbench__header p { margin: 0; }
 .bom-workbench__header p { color: var(--plm-color-text-secondary); font-size: 13px; }
-.bom-workbench__note { margin: 8px 0 0; color: var(--plm-color-text-secondary); font-size: 12px; text-align: right; }
 .mode-panel { margin-top: 14px; }
 .formal-toolbar { flex-wrap: wrap; margin-bottom: 12px; }
 .formal-toolbar :deep(.el-select) { width: 260px; }

@@ -358,6 +358,20 @@ class ProductBomServiceImplTest {
     }
 
     @Test
+    void supersededMesBaselineCannotBeConfirmedFromTheWorkbench() {
+        var boms=mock(ProductBomRepository.class);
+        var selections=mock(ProductBomRouteFormalSelectionRepository.class);
+        var old=bom(100L,10L,"frozen");
+        old.setSourceType("mes_baseline");
+        when(boms.selectById(100L)).thenReturn(old);
+        var service=service(mock(ProductRepository.class),boms,mock(ProductBomItemRepository.class),mock(ProductBomRouteRepository.class),
+            mock(ProductBomRouteColorRepository.class),mock(ProductBomCostSnapshotRepository.class),selections,
+            mock(ProcessRepository.class),mock(OperationLogService.class));
+        assertThatThrownBy(()->service.confirmCurrentVersion(100L,null)).hasMessageContaining("MES 来源版本已更新或停用");
+        Mockito.verifyNoInteractions(selections,releaseDelivery);
+    }
+
+    @Test
     void confirmCurrentVersionCreatesMultipleFormalSelectionsForSameProcessAndClearsFreeze() {
         ProductRepository productRepository = mock(ProductRepository.class);
         ProductBomRepository bomRepository = mock(ProductBomRepository.class);

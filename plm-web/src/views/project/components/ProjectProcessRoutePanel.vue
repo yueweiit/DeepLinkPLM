@@ -4,18 +4,19 @@ import { t as uiText } from '@/locales'
 import { ArrowDown, ArrowUp, Delete, DocumentCopy, Edit, Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, reactive, ref, watch } from 'vue'
-import request,{unwrapResponse} from '@/api/request'
 import {getMasterDataStatus} from '@/api/modules/masterData'
-import {getProcessRouteDetail} from '@/api/modules/process'
 import ProcessGraphView from '@/views/process/components/ProcessGraphView.vue'
 
 import {
   createProcessRoute,
   deleteProcessRoute,
+  getCurrentProcesses,
   getProcessOperationMasters,
+  getProcessRouteDetail,
   getProcessRouteTemplates,
   getProjectProcessRoutes,
   updateProcessRoute,
+  type MesRoute,
   type ProcessOperationMasterVO,
   type ProcessOperationSavePayload,
   type ProcessRouteSavePayload,
@@ -32,10 +33,17 @@ const props = defineProps<{
   phoneModelCode?: string
   colorCode?: string
   autoCreate?: boolean
+  templateDialogOnly?: boolean
+  templateRequiresGraph?: boolean
+  templateSourceRouteCode?: string
   initialProcessId?:number
   mesGraph?:boolean
 }>()
-const emit = defineEmits<{ (event: 'changed'): void }>()
+const emit = defineEmits<{
+  (event: 'changed'): void
+  (event: 'route-created', route: ProcessRouteVO): void
+  (event: 'template-closed'): void
+}>()
 
 const loading = ref(false)
 const templateLoading = ref(false)
@@ -47,9 +55,23 @@ const operationMasterOptions = ref<ProcessOperationMasterVO[]>([])
 const operationMasterLoading = ref(false)
 const selectedProcessId = ref<number | null>(null)
 const selectedTemplateCode = ref('')
-const sourceRouteTemplates=ref<Array<{objectId:number;sourceCode:string;source:{route_name:string;product_code:string}}>>([])
+const sourceRouteTemplates = ref<MesRoute[]>([])
 const masterDataReady=ref(false)
 const dialogVisible = ref(false)
+const applyingTemplate = ref(false)
+const templateMode = computed(() => props.templateDialogOnly || applyingTemplate.value)
+const templateDetailLoading = ref(false)
+const appliedTemplateCode = ref('')
+let templateRequest = 0
+const availableSourceTemplates = computed(() => sourceRouteTemplates.value.filter(source =>
+  !props.templateSourceRouteCode || source.sourceCode === props.templateSourceRouteCode
+))
+watch(dialogVisible, visible => {
+  if (!visible) {
+    ++templateRequest
+    templateDetailLoading.value = false
+  }
+})
 const editing = ref(false)
 const creatingVersion = ref(false)
 const editingProcessId = ref<number | null>(null)
@@ -347,7 +369,7 @@ async function loadRoutes(preferredProcessId: number|undefined=props.initialProc
   try {
     const result = await getProjectProcessRoutes(props.projectId)
     routes.value = result
-    void refreshSourceTemplates()
+    if (!props.templateDialogOnly) void refreshSourceTemplates()
     const preferred = preferredProcessId ?? selectedProcessId.value
     selectedProcessId.value = result.some((item) => item.processId === preferred)
       ? preferred
@@ -359,7 +381,15 @@ async function loadRoutes(preferredProcessId: number|undefined=props.initialProc
   }
 }
 
-async function refreshSourceTemplates(){try{const status=await getMasterDataStatus();masterDataReady.value=Boolean(status.ready);if(status.ready)sourceRouteTemplates.value=unwrapResponse<{routes:typeof sourceRouteTemplates.value}>(await request.get('/process-routes/current')).routes}catch{/* Legacy mode keeps its original template service; launch explicitly requests graph mode. */}}
+async function refreshSourceTemplates() {
+  try {
+    const status = await getMasterDataStatus()
+    masterDataReady.value = Boolean(status.ready)
+    if (status.ready) sourceRouteTemplates.value = (await getCurrentProcesses()).routes
+  } catch {
+    // Standard templates still work when the MES catalog is unavailable.
+  }
+}
 
 function applyTemplate(template: ProcessRouteTemplateVO | null) {
   if (!template) return
@@ -389,7 +419,7 @@ function applyTemplate(template: ProcessRouteTemplateVO | null) {
       processName: operation.processName,
       processParamJson: operation.processParamJson || '{}',
       standardTimeMins: operation.standardTimeMins ?? 0,
-      qualityRequirement: operation.qualityRequirement,
+      qualityRequirement: operation.qualityRequirement ?? '',
       remark: operation.remark || ''
     }))
   )
@@ -435,20 +465,22 @@ function resetForm(route?: ProcessRouteVO) {
       processName: item.processName,
       processParamJson: item.processParamJson || '{}',
       standardTimeMins: item.standardTimeMins ?? 0,
-      qualityRequirement: item.qualityRequirement,
+      qualityRequirement: item.qualityRequirement ?? '',
       remark: item.remark || ''
     })) || [])
   )
   routeForm.operations.forEach(refreshBusinessOperationCode)
 }
 
-async function openCreate() {
+async function openCreate(fromTemplate = false) {
   await refreshSourceTemplates()
+  applyingTemplate.value = fromTemplate
   editing.value = false
   creatingVersion.value = false
   editingProcessId.value = null
   resetForm()
-  if(props.mesGraph||masterDataReady.value)routeForm.edges=[]
+  appliedTemplateCode.value = ''
+  if (templateMode.value || props.mesGraph || masterDataReady.value) routeForm.edges = []
   else applyTemplate(templates.value.find((item) => item.defaultTemplate) || templates.value[0] || null)
   if (!routeForm.operations.length) routeForm.operations.push(newOperation(10))
   dialogVisible.value = true
@@ -456,6 +488,7 @@ async function openCreate() {
 
 function openEdit() {
   if (!selectedRoute.value || isReadonlyRoute.value) return
+  applyingTemplate.value = false
   editing.value = true
   creatingVersion.value = false
   editingProcessId.value = selectedRoute.value.processId
@@ -481,6 +514,7 @@ function nextVersionNo() {
 
 function openCreateVersion() {
   if (!selectedRoute.value) return
+  applyingTemplate.value = false
   editing.value = false
   creatingVersion.value = true
   editingProcessId.value = null
@@ -492,8 +526,34 @@ function openCreateVersion() {
 }
 
 async function handleTemplateChange(code: string) {
-  if(code.startsWith('MES:')){try{const source=await getProcessRouteDetail(Number(code.slice(4)));resetForm(source);selectedTemplateCode.value=code;routeForm.copyTemplateOperations=false}catch(e){ElMessage.error(errorMessage(e))}return}
-  applyTemplate(templates.value.find((item) => item.routeTemplateCode === code) || null)
+  const requestId = ++templateRequest
+  templateDetailLoading.value = true
+  appliedTemplateCode.value = ''
+  try {
+    if (code.startsWith('MES:')) {
+      const source = await getProcessRouteDetail(Number(code.slice(4)))
+      if (requestId !== templateRequest) return
+      resetForm(source)
+      selectedTemplateCode.value = code
+      routeForm.copyTemplateOperations = false
+    } else {
+      resetForm()
+      applyTemplate(templates.value.find((item) => item.routeTemplateCode === code) || null)
+    }
+    if (templateMode.value) {
+      routeForm.versionNo = nextVersionNo()
+      routeForm.finalSelected = false
+    }
+    appliedTemplateCode.value = code
+  } catch (error) {
+    if (requestId === templateRequest) {
+      selectedTemplateCode.value = ''
+      resetForm()
+      ElMessage.error(errorMessage(error))
+    }
+  } finally {
+    if (requestId === templateRequest) templateDetailLoading.value = false
+  }
 }
 
 function applyOperationMaster(operation: ProcessOperationSavePayload, processId: number | null) {
@@ -596,6 +656,7 @@ function validateForm() {
 }
 
 async function saveRoute() {
+  if (templateDetailLoading.value || (templateMode.value && !appliedTemplateCode.value)) return
   const validationError = validateForm()
   if (validationError) {
     ElMessage.warning(validationError)
@@ -610,7 +671,7 @@ async function saveRoute() {
       routeTemplateVersion: routeForm.routeTemplateVersion?.trim() || undefined,
       copyTemplateOperations: Boolean(routeForm.copyTemplateOperations),
       linkedBomVersionNo: routeForm.linkedBomVersionNo?.trim() || undefined,
-      finalSelected: Boolean(routeForm.finalSelected),
+      finalSelected: !templateMode.value && Boolean(routeForm.finalSelected),
       remark: routeForm.remark?.trim() || undefined,
       graphOriginalHash:editing.value?routeForm.graphOriginalHash:undefined,
       sourceProcessId:routeForm.sourceProcessId,sourceRouteCode:routeForm.sourceRouteCode,edges:routeForm.edges,
@@ -640,7 +701,7 @@ async function saveRoute() {
           : undefined,
         codeGenerationContext: currentCodeGenerationContext(),
         processName: item.processName.trim(),
-        qualityRequirement: item.qualityRequirement.trim(),
+        qualityRequirement: item.qualityRequirement?.trim() || '',
         processParamJson: item.processParamJson?.trim() || '{}',
         remark: item.remark?.trim() || undefined
       }))
@@ -649,9 +710,12 @@ async function saveRoute() {
       ? await updateProcessRoute(editingProcessId.value, payload)
       : await createProcessRoute(props.projectId, payload)
     dialogVisible.value = false
-    await loadRoutes(result.processId)
+    if (props.templateDialogOnly) emit('route-created', result)
+    else await loadRoutes(result.processId)
     emit('changed')
     ElMessage.success(editing.value ? uiText('工艺路线已更新') : creatingVersion.value ? uiText('工艺路线新版本已创建') : uiText('工艺路线已创建'))
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
   } finally {
     actionLoading.value = false
   }
@@ -683,22 +747,22 @@ watch(
   () => [props.projectId, props.productCode],
   async () => {
     await Promise.all([loadTemplates(), loadOperationMasters(), loadRoutes()])
-    if (props.autoCreate && !dialogVisible.value) openCreate()
+    if (props.autoCreate && !dialogVisible.value) await openCreate()
   },
   { immediate: true }
 )
 </script>
 
 <template>
-  <div class="m4-panel" v-loading="loading">
+  <div v-if="!templateDialogOnly" class="m4-panel" v-loading="loading">
     <div class="m4-panel__toolbar">
       <div>
         <h4 class="section-title">{{ uiText("工艺路线") }}</h4>
-        <p class="page-panel-desc">{{ uiText("从标准路线模板新建结构化 Process，保存后以节点核对表确认真实后端工序关系。") }}</p>
       </div>
       <div class="m4-panel__actions">
         <el-button :icon="Refresh" circle :title='uiText("刷新工艺路线")' @click="loadRoutes()" />
-        <el-button data-test="process-create" type="primary" :icon="Plus" @click="openCreate">{{ uiText("新建工艺路线") }}</el-button>
+        <el-button data-test="process-template" :icon="DocumentCopy" @click="openCreate(true)">{{ uiText("套用工艺模板") }}</el-button>
+        <el-button data-test="process-create" type="primary" :icon="Plus" @click="openCreate()">{{ uiText("新建工艺路线") }}</el-button>
       </div>
     </div>
 
@@ -761,13 +825,15 @@ watch(
     </template>
 
     <el-empty v-else :description='uiText("当前项目还没有工艺路线")'>
-      <el-button data-test="process-create-empty" type="primary" :icon="Plus" @click="openCreate">{{ uiText("新建工艺路线") }}</el-button>
+      <el-button data-test="process-create-empty" type="primary" :icon="Plus" @click="openCreate()">{{ uiText("新建工艺路线") }}</el-button>
     </el-empty>
+  </div>
 
-    <el-dialog v-model="dialogVisible" width="min(1080px, 94vw)" append-to-body>
+    <el-dialog v-model="dialogVisible" width="min(1080px, 94vw)" append-to-body
+      @closed="templateDialogOnly && emit('template-closed')">
       <template #header>
         <div class="process-dialog-title">
-          <span>{{ editing ? uiText('编辑工艺路线') : creatingVersion ? uiText('创建工艺路线新版本') : uiText('新建工艺路线') }}</span>
+          <span>{{ templateMode ? uiText('套用工艺模板') : editing ? uiText('编辑工艺路线') : creatingVersion ? uiText('创建工艺路线新版本') : uiText('新建工艺路线') }}</span>
           <el-tag v-if="productName || productCode" effect="plain">{{ productName || productCode }}</el-tag>
         </div>
       </template>
@@ -776,14 +842,14 @@ watch(
           <el-select
             v-model="selectedTemplateCode"
             data-test="process-template-select"
-            :loading="templateLoading"
+            :loading="templateLoading || templateDetailLoading"
             filterable
             :placeholder='uiText("选择标准工艺路线")'
             @change="handleTemplateChange"
           >
-            <el-option v-for="source in sourceRouteTemplates" :key="source.objectId" :value="`MES:${source.objectId}`" :label="`MES · ${source.source.route_name} · ${source.source.product_code}`"/>
+            <el-option v-for="source in availableSourceTemplates" :key="source.objectId" :value="`MES:${source.objectId}`" :label="`MES · ${source.source.route_name} · ${source.source.product_code}`"/>
             <el-option
-              v-for="template in templates"
+              v-for="template in templateRequiresGraph ? [] : templates"
               :key="template.routeTemplateCode"
               :label="`${template.routeTemplateName} / ${template.versionNo}`"
               :value="template.routeTemplateCode"
@@ -802,7 +868,7 @@ watch(
         </el-form-item>
         <el-form-item v-if="routeForm.edges===undefined" :label='uiText("编码预览")'><el-input :model-value="generatedCodePreview" disabled /></el-form-item>
         <el-form-item :label='uiText("BOM 版本")'><el-input v-model="routeForm.linkedBomVersionNo" maxlength="50" :placeholder='uiText("后续最终确认时补齐")' /></el-form-item>
-        <el-form-item :label='uiText("最终确认")'><el-switch v-model="routeForm.finalSelected" /></el-form-item>
+        <el-form-item v-if="!templateMode" :label='uiText("最终确认")'><el-switch v-model="routeForm.finalSelected" /></el-form-item>
         <el-form-item :label='uiText("备注")' class="route-form-head__wide"><el-input v-model="routeForm.remark" maxlength="500" /></el-form-item>
       </el-form>
 
@@ -921,10 +987,10 @@ watch(
 
       <template #footer>
         <el-button @click="dialogVisible = false">{{ uiText("取消") }}</el-button>
-        <el-button data-test="process-route-save" type="primary" :loading="actionLoading" @click="saveRoute">{{ creatingVersion ? uiText('保存新版本') : uiText('保存完整路线') }}</el-button>
+        <el-button data-test="process-route-save" type="primary" :loading="actionLoading"
+          :disabled="templateDetailLoading || (templateMode && !appliedTemplateCode)" @click="saveRoute">{{ creatingVersion ? uiText('保存新版本') : uiText('保存完整路线') }}</el-button>
       </template>
     </el-dialog>
-  </div>
 </template>
 
 <style scoped>

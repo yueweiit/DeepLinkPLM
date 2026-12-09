@@ -129,6 +129,31 @@ class BomCatalogPostgresTest {
         jdbc.update("update plm_bom_item_target set article_codes=array['SKU02'] where product_bom_route_id=10");
         assertThat(records(catalog.sku("a",true),"manufacturing")).anyMatch(v -> "history".equals(v.get("engineeringState")) && records(v,"items").isEmpty());
     }
+    @Test void newMesBaselineRemainsPendingWhileAnOlderConfirmedRecipeStaysEffective() {
+        jdbc.update("""
+            insert into plm_product_bom
+              (product_bom_id,product_id,bom_code,output_inventory_code,output_inventory_name,quantity,version_no,status,source_product_bom_id,source_type)
+              select 5,product_id,'B5',output_inventory_code,output_inventory_name,quantity,'MES-V2-x','frozen',1,'mes_baseline'
+                from plm_product_bom where product_bom_id=1
+            """);
+        jdbc.update("insert into plm_product_bom_route values (50,5,1000,'R','染色',90,'{SKU01,SKU02}','active',0)");
+        jdbc.update("insert into plm_bom_item_target values (50,10,100001,null)");
+        var preview=BomConfirmationState.revision(jdbc,2);
+        jdbc.update("update plm_master_data_source set object_id=5,source_data='{\"version\":\"V2\"}' where source_id='bm1'");
+
+        assertThat(BomConfirmationState.revision(jdbc,2)).isNotEqualTo(preview);
+        assertThat(records(catalog.sku("a"),"manufacturing")).extracting(r->r.get("bomId")).containsExactly(3L);
+        assertThat(records(catalog.sku("a",true),"manufacturing")).extracting(r->r.get("bomId"),r->r.get("engineeringState"))
+            .contains(tuple(5L,"pending"),tuple(3L,"released"),tuple(1L,"history"));
+        jdbc.update("update plm_product_bom_route_formal_selection set status=case when product_bom_id=1 then 'active' else 'invalidated' end");
+        assertThat(catalog.confirmationScope("a",5,50).get("previousVersions")).isEqualTo(List.of("MES-V1-xx"));
+        jdbc.update("update plm_product_bom_route_formal_selection set status=case when product_bom_id=3 then 'active' else 'invalidated' end");
+
+        jdbc.update("update plm_master_data_source set source_status='inactive' where source_id='bm1'");
+        assertThat(records(catalog.sku("a"),"manufacturing")).extracting(r->r.get("bomId")).containsExactly(3L);
+        assertThat(records(catalog.sku("a",true),"manufacturing")).extracting(r->r.get("bomId"),r->r.get("engineeringState"))
+            .contains(tuple(5L,"history"),tuple(3L,"released"));
+    }
     @Test void scopeFollowsAllRoutesOfTheBomAndOnlyNamesVisibleModels(){
         var scope=catalog.confirmationScope("a",2,20);
         assertThat(scope.get("count")).isEqualTo(4L);

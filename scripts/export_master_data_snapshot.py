@@ -30,6 +30,29 @@ CRM_READ_PATHS = frozenset({
     '/api/external/product/brand/list', '/api/external/product/model/list',
     '/api/external/product/color/list',
 })
+MES_API_REMOTE = r'''
+import os,re,subprocess,sys
+from pathlib import Path
+
+webs=subprocess.check_output([
+ 'docker','ps','--filter','label=com.docker.compose.project=deeplink-mes-bluegreen',
+ '--filter','label=com.docker.compose.service=web','--format','{{.Names}} {{.Ports}}'
+],text=True).splitlines()
+container='deeplink-mes-api-1'
+if webs:
+ # Match the deployed MES ingress, since both blue-green slots may be running.
+ ingress=Path('/etc/nginx/sites-enabled/lemos-case.com').read_text()
+ ports=re.findall(r'(?m)^\s*location\s+/api/mes/\s*\{[^}]*?^\s*proxy_pass\s+http://127\.0\.0\.1:(\d+)/api/mes/;',ingress)
+ if len(ports)!=1:
+  raise RuntimeError('MES ingress has no unique active slot')
+ published='127.0.0.1:'+ports[0]+'->80/tcp'
+ active=[name for name,ports in (row.split(maxsplit=1) for row in webs)
+         if published in ports.split(', ') and re.fullmatch(r'deeplink-mes-bg-[0-9a-f]{12}-web',name)]
+ if len(active)!=1:
+  raise RuntimeError('MES ingress has no matching running web slot')
+ container=active[0].removesuffix('-web')+'-api'
+os.execvp('docker',['docker','exec','-i',container,'python','-',*sys.argv[1:]])
+'''
 CRM_REMOTE = r'''
 import asyncio,json,sys
 from decimal import Decimal
@@ -214,16 +237,24 @@ def scope_snapshot(crm, mes, listed_ids):
             'classification': {'purchasedSeriesCodes': ['NSF4030']}}
 
 
-def ssh(control, host, command, payload, env=None, password_file=None):
+def ssh(control, host, command, payload, env=None, password_file=None, timeout=180):
     args = ssh_command(host, command, control, bool(password_file))
     value = subprocess.run(args, input=payload.encode(), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=180, env=env)
+                           stderr=subprocess.PIPE, timeout=timeout, env=env)
     if value.returncode:
         # Never print arbitrary process output or configuration values.
         raise RuntimeError('Read-only source export failed; SSH/container status ' + str(value.returncode))
     if len(value.stdout) > 64 * 1024 * 1024:
         raise RuntimeError('Snapshot exceeds the allowed size')
     return json.loads(value.stdout, parse_float=Decimal)
+
+
+def mes_command(*args):
+    return shlex.join(['python3', '-c', MES_API_REMOTE, *args])
+
+
+def read_mes(codes, host, control, env, password_file, timeout=180):
+    return ssh(control, host, mes_command(json.dumps(codes)), MES_REMOTE, env, password_file, timeout)
 
 
 def private_json(path, value):
@@ -243,11 +274,10 @@ def export(output, host='yuewei@155.138.234.129', control=None, password_file=No
         raise ValueError('Output must be a new immutable snapshot directory')
     os.umask(0o077)
     with ssh_environment(password_file) as env:
-        crm = ssh(control, host, 'docker exec -i deeplink-mes-api-1 python -', CRM_REMOTE, env, password_file)
+        crm = ssh(control, host, mes_command(), CRM_REMOTE, env, password_file)
         validate_crm(crm)
         codes = sorted({s['seriesCode'] for s in crm['series'] if s.get('seriesCode')})
-        command = 'docker exec -i deeplink-mes-api-1 python - ' + shlex.quote(json.dumps(codes))
-        mes = ssh(control, host, command, MES_REMOTE, env, password_file)
+        mes = read_mes(codes, host, control, env, password_file)
         command = "docker exec -i shop-crm-mysql sh -c 'MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql --default-character-set=utf8mb4 --batch --skip-column-names -u root --database=shop_ordering'"
         listed = ssh(control, host, command, SHOP_SQL, env, password_file)
     snapshot = scope_snapshot(crm, mes, listed or [])
@@ -270,17 +300,24 @@ def export(output, host='yuewei@155.138.234.129', control=None, password_file=No
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--ssh-control', type=Path)
-    parser.add_argument('--ssh-host', default='yuewei@155.138.234.129')
+    parser.add_argument('--ssh-host', default=os.getenv('PLM_SOURCE_SSH_HOST', 'yuewei@155.138.234.129'))
     parser.add_argument('--password-file', type=Path, default=os.getenv('PLM_SOURCE_SSH_PASSWORD_FILE') or None)
     outputs = parser.add_mutually_exclusive_group(required=True)
     outputs.add_argument('--output', type=Path)
     outputs.add_argument('--output-root', type=Path)
+    outputs.add_argument('--mes-product', help='Return one product’s MES data on stdout')
     parser.add_argument('--interval-seconds', type=int, default=0)
     args = parser.parse_args()
     if args.interval_seconds < 0 or 0 < args.interval_seconds < 60:
         parser.error('Interval must be zero or at least 60 seconds')
-    if args.interval_seconds and args.output:
+    if args.interval_seconds and not args.output_root:
         parser.error('Scheduled export requires --output-root')
+    if args.mes_product:
+        with ssh_environment(args.password_file) as env:
+            mes = read_mes([args.mes_product], args.ssh_host, args.ssh_control, env, args.password_file, timeout=45)
+        captured_at = mes['snapshot'][0]['transaction_time']
+        print(json.dumps({'capturedAt': captured_at, 'mes': mes}, ensure_ascii=False, default=str))
+        return
     while True:
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         output = args.output or args.output_root / ('crm-mes-' + stamp + '-' + uuid.uuid4().hex[:8])
