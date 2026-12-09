@@ -81,7 +81,7 @@ onUnmounted(()=>{generation++})
 </script>
 <template>
   <SkuBomEditor v-if="editing && recipe" :source-id="row.sourceId" :title="[productLabel(row),row.modelName,colorLabel(row)].join(' · ')" :recipe="recipe" @close="editing=false" @saved="saved"/>
-  <el-drawer v-else :model-value="true" :title="productLabel(row)" destroy-on-close append-to-body size="min(820px,100vw)" class="bom-catalog-drawer" @update:model-value="!$event && emit('close')">
+  <el-drawer v-else :model-value="true" :title="productLabel(row)" destroy-on-close append-to-body size="min(820px,100vw)" class="bom-catalog-drawer" :before-close="() => emit('close')">
     <template #header="{titleId}">
       <div class="bom-heading">
         <div class="headline"><strong :id="titleId">{{productLabel(row)}}</strong>

@@ -23,10 +23,11 @@ const older:ScopedRecipe={...candidate,bomId:202,bomRouteId:302,displayVersion:'
 const payload=(recipes:ScopedRecipe[])=>({source:{},objectType:'product',objectId:9,manufacturing:recipes})
 let wrapper:VueWrapper
 async function start(){
-  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}}]})
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}},{path:'/products/:parentProductId/models/create',component:{template:'<div/>'}}]})
   await router.push('/')
   wrapper=mount(BomCatalogWorkspace,{attachTo:document.body,props:{mesBomRefreshEnabled:true},global:{plugins:[ElementPlus,router],stubs:{ProductProductionControl:true,ProjectBomPanel:true}}})
   await flushPromises()
+  return router
 }
 const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>('button')]
 const press=async(label:string)=>{const b=buttons().find(b=>b.textContent?.trim()===label);expect(b).toBeTruthy();b!.click();await flushPromises()}
@@ -136,6 +137,18 @@ describe('BOM color catalog',()=>{
     expect(api.save).toHaveBeenCalledExactlyOnceWith('purple',expect.objectContaining({bomId:201,routeId:301,revision:'base-hash',
       requestId:expect.any(String),items:[{itemId:18,inventoryId:undefined,nodeId:6,quantity:'19.00000001'}]}))
     expect(document.querySelector('.version-line')?.textContent).toContain('V1')
+  })
+  it('closes the color detail before opening the new model page',async()=>{
+    api.actions.mockResolvedValue({productId:50,name:'骑士',canCreate:true,canApply:false})
+    const router=await start()
+    await openFirst()
+    const drawer=wrapper.getComponent(BomCatalogDrawer)
+    document.querySelector<HTMLButtonElement>('.bom-catalog-drawer .el-drawer__close-btn')!.click()
+    expect(drawer.emitted('close')).toHaveLength(1)
+    await flushPromises()
+    await press('新建型号')
+    expect(router.currentRoute.value.path).toBe('/products/50/models/create')
+    expect(api.save).not.toHaveBeenCalled()
   })
   it('targets only the SKU when confirming its draft and reopens that confirmed recipe',async()=>{
     useUserStore().permissions=['bom:publish']
