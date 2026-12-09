@@ -192,9 +192,9 @@ public class MasterDataCatalogService {
             var items=jdbc.queryForList("""
                 select i.product_bom_item_id as id,i.line_no as "lineNo",i.inventory_id as "inventoryId",i.item_code as "childCode",i.item_name as "childName",i.quantity::text as quantity,i.uom_code as unit,
                   i.unit_raw as "unitRaw",i.unit_cn as "unitCn",i.unit_es as "unitEs",i.component_row_id as "componentRowId",
-                  n.process_id as "nodeId",ns.source_code as "nodeCode",n.process_name as "nodeName",op.process_code as "operationCode",t.article_codes is not null as "articleSpecific",
+                  n.process_id as "nodeId",coalesce(ns.source_code,n.node_code) as "nodeCode",n.process_name as "nodeName",coalesce(ns.source_data->>'operation_code',op.process_code) as "operationCode",t.article_codes is not null as "articleSpecific",
                   inv.stock_uom as "stockUnit",material.source_data->>'_mesEffectiveUnit' as "mesEffectiveUnit",material.source_data->'_unitProjection' as "unitProjection"
-                """+money+" from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id and i.deleted_flag=0 join plm_process n on n.process_id=t.process_id left join plm_process op on op.process_id=n.operation_master_process_id left join plm_inventory inv on inv.inventory_id=i.inventory_id left join plm_master_data_source material on material.object_id=i.inventory_id and material.source_kind='material_items' left join plm_master_data_source ns on ns.object_type='process' and ns.object_id=n.process_id and ns.source_kind='process_flow_steps' where t.product_bom_route_id=? and (t.article_codes is null or ?=any(t.article_codes)) order by n.sequence_no,i.line_no,i.product_bom_item_id",routeId,article);
+                """+money+" from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id and i.deleted_flag=0 join plm_process n on n.process_id=t.process_id left join plm_process op on op.process_id=n.operation_master_process_id left join plm_inventory inv on inv.inventory_id=i.inventory_id left join plm_master_data_source material on material.object_id=i.inventory_id and material.source_kind='material_items' left join plm_master_data_source ns on ns.object_type='process' and ns.object_id=n.process_id and ns.source_system='mes' and ns.source_kind in ('process_flow_steps','step_candidate_revision') where t.product_bom_route_id=? and (t.article_codes is null or ?=any(t.article_codes)) order by n.sequence_no,i.line_no,i.product_bom_item_id",routeId,article);
             items.forEach(item->{if(item.get("unitProjection")!=null)item.put("unitProjection",parse(item.get("unitProjection")));});
             if(!versions)require(!items.isEmpty(),"当前成品缺少适用投料行；不能显示共享配方全部物料");route.put("items",items);route.put("graph",graph(((Number)route.get("processId")).longValue()));result.add(route);
         }return result;
@@ -220,9 +220,9 @@ public class MasterDataCatalogService {
         var nodes=jdbc.queryForList("""
             select n.process_id as id,coalesce(s.source_code,n.node_code) as "nodeCode",n.local_node_code as "localNodeCode",
                    n.process_name as name,n.sequence_no as "stepNo",n.position_x as x,n.position_y as y,
-                   n.operation_master_process_id as "operationId",coalesce(op.process_code,n.process_param_json->>'operationCode') as "operationCode",n.process_param_json as config
+                   n.operation_master_process_id as "operationId",coalesce(s.source_data->>'operation_code',op.process_code,n.process_param_json->>'operationCode') as "operationCode",n.process_param_json as config
             from plm_process n left join plm_process op on op.process_id=n.operation_master_process_id
-              left join plm_master_data_source s on s.object_id=n.process_id and s.source_system='mes' and s.source_kind='process_flow_steps'
+              left join plm_master_data_source s on s.object_id=n.process_id and s.source_system='mes' and s.source_kind in ('process_flow_steps','step_candidate_revision')
             where n.parent_process_id=? and n.deleted_flag=0
             """+stepScope+" order by n.sequence_no,n.process_id",args);
         nodes.forEach(n->{if(n.get("config")!=null)n.put("config",parse(n.get("config")));});
@@ -241,6 +241,7 @@ public class MasterDataCatalogService {
         var recipe=target.orElseThrow();
         access.requirePermission("bom:publish"); access.requireEngineeringMaintenance();
         access.requireProduct(((Number)recipe.get("projectId")).longValue());
+        BomConfirmationState.requireCurrentCandidate(jdbc,bomId);
         require(Boolean.TRUE.equals(jdbc.queryForObject("""
             select exists(select 1 from plm_bom_item_target t join plm_product_bom_item i
                 on i.product_bom_item_id=t.product_bom_item_id and i.deleted_flag=0
@@ -252,10 +253,26 @@ public class MasterDataCatalogService {
             removed_codes as (select unnest(article_codes) from previous_routes except select code from new_codes),
             coverage(code,removed) as (select code,false from new_codes union all select *,true from removed_codes)
             """;
-        var counts=jdbc.queryForMap(scope+"select count(code) filter(where not removed) as included,count(code) filter(where removed) as removed from coverage",bomId,bomId);
+        Object oldArg=bomId,newArg=bomId;
+        if(Boolean.TRUE.equals(recipe.get("candidate"))) {
+            var previousCodes=new TreeSet<String>();
+            var previousRoutes=jdbc.queryForList("select product_bom_route_id from ("+BomConfirmationState.PREVIOUS_ROUTES+") previous",Long.class,bomId);
+            previousRoutes.forEach(id->previousCodes.addAll(BomConfirmationState.effectiveArticles(jdbc,id)));
+            var newCodes=new TreeSet<String>();
+            var candidateRoutes=jdbc.queryForList("select product_bom_route_id from plm_product_bom_route where product_bom_id=? and deleted_flag=0 and status='active'",Long.class,bomId);
+            candidateRoutes.forEach(id->newCodes.addAll(BomConfirmationState.effectiveArticles(jdbc,id)));
+            oldArg=json.valueToTree(previousCodes).toString(); newArg=json.valueToTree(newCodes).toString();
+            scope="""
+                with previous_codes as (select jsonb_array_elements_text(?::jsonb) as code),
+                new_codes as (select jsonb_array_elements_text(?::jsonb) as code),
+                removed_codes as (select code from previous_codes except select code from new_codes),
+                coverage(code,removed) as (select code,false from new_codes union all select code,true from removed_codes)
+                """;
+        }
+        var counts=jdbc.queryForMap(scope+"select count(code) filter(where not removed) as included,count(code) filter(where removed) as removed from coverage",oldArg,newArg);
         var visible=jdbc.queryForList(scope+"select distinct s.source_code as code,s.source_data->>'modelName' as model,cv.removed"
             +from()+" join coverage cv on cv.code=s.source_code "+filter(new Query(),new ArrayList<>())
-            +" and s.object_type='product' and s.source_data->>'seriesCode'=? order by code,model",bomId,bomId,recipe.get("parentCode"));
+            +" and s.object_type='product' and s.source_data->>'seriesCode'=? order by code,model",oldArg,newArg,recipe.get("parentCode"));
         var articles=new ArrayList<Map<String,Object>>();var removed=new ArrayList<Map<String,Object>>();
         for(var item:visible){(Boolean.TRUE.equals(item.remove("removed"))?removed:articles).add(item);}
         var previous=jdbc.queryForList("""

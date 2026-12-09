@@ -33,7 +33,17 @@ public class ProcessGraphSupport {
         }
         access.requireEngineeringMaintenance();validate(dto.getOperations(),dto.getEdges());
         if(dto.getSourceProcessId()!=null){var source=jdbc.queryForMap("select product_id,process_param_json->>'sourceRouteCode' as source_route_code from plm_process where process_id=? and deleted_flag=0",dto.getSourceProcessId());access.requireProduct(((Number)source.get("product_id")).longValue());require(Objects.equals(dto.getSourceRouteCode(),source.get("source_route_code")),"复制路线的来源身份不一致，不能猜测");}
-        for(var node:dto.getOperations())if(node.getOperationMasterProcessId()!=null)require(jdbc.queryForObject("select count(*) from plm_process where process_id=? and process_type='operation_master' and deleted_flag=0 and process_code=?",Long.class,node.getOperationMasterProcessId(),node.getOperationCode())==1,"节点所选工序与明确编码不一致");
+        for(var node:dto.getOperations()) if(node.getOperationMasterProcessId()!=null) {
+            var masters=jdbc.queryForList("""
+                select p.product_id,c.object_id as candidate from plm_process p left join plm_master_data_source c
+                  on c.source_system='mes' and c.source_kind='operation_candidate_revision' and c.object_id=p.process_id
+                 where p.process_id=? and p.deleted_flag=0 and p.process_type='operation_master'
+                   and ((c.object_id is null and p.process_code=?) or c.source_code=?)
+                """,node.getOperationMasterProcessId(),node.getOperationCode(),node.getOperationCode());
+            require(masters.size()==1,"节点所选工序与明确编码不一致");
+            if(masters.get(0).get("candidate")!=null)
+                access.requireProduct(((Number)masters.get(0).get("product_id")).longValue());
+        }
         if(id!=null){jdbc.queryForList("select process_id from plm_process where process_id=? for update",id);require(Objects.equals(dto.getGraphOriginalHash(),fingerprint(id)),"路线在打开后已变化，请重新加载，不能覆盖");require(jdbc.queryForObject("select count(*) from plm_bom_item_target t join plm_product_bom_item i using(product_bom_item_id) join plm_product_bom b on b.product_bom_id=t.product_bom_id where t.route_process_id=? and i.deleted_flag=0 and b.deleted_flag=0 and b.status<>'archived'",Long.class,id)==0,"路线已有明确投料绑定，请复制新版本并在 BOM 中明确改用，不能改变旧节点身份");}
     }
     public ProcessEntity node(ProcessEntity route,ProcessOperationDTO dto,LocalDateTime now,String actor){

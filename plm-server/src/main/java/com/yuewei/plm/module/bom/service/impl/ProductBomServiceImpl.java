@@ -97,6 +97,11 @@ public class ProductBomServiceImpl implements ProductBomService {
             rows.stream().filter(bom->"mes_baseline".equals(bom.getSourceType()))
                 .forEach(bom->bom.setCurrentMesBaseline(current.contains(bom.getProductBomId())));
         }
+        if(rows.stream().anyMatch(bom->"mes_candidate".equals(bom.getSourceType()))) {
+            var pending=new java.util.HashSet<>(jdbc.queryForList("select jsonb_array_elements_text(obs.ids)::bigint from ("+
+                BomConfirmationState.CANDIDATE_OBSERVATIONS+") obs where obs.business_id=?",Long.class,projectId.toString()));
+            rows.stream().filter(bom->"mes_candidate".equals(bom.getSourceType())).forEach(bom->bom.setCurrentMesBaseline(pending.contains(bom.getProductBomId())));
+        }
         return rows;
     }
 
@@ -307,6 +312,7 @@ public class ProductBomServiceImpl implements ProductBomService {
             throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT,"适用范围或正式版本已变化，请重新核对");
         }
         if(STATUS_RELEASED.equals(bom.getStatus())){releaseDelivery.released(bom);return getById(bomId);}
+        BomConfirmationState.requireCurrentCandidate(jdbc,bomId);
         if("mes_baseline".equals(bom.getSourceType()) && !Boolean.TRUE.equals(jdbc.queryForObject(
             "select exists("+BomConfirmationState.ACTIVE_MES_BASELINES+" and object_id=?)",Boolean.class,bomId))){
             throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT,"MES 来源版本已更新或停用，请核对当前版本");

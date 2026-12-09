@@ -40,7 +40,7 @@ class MesBomRefreshService {
         var sources = imports.mesBomSources(productId);
         MasterDataSnapshot.require(sources.size()==1, "该产品尚未对齐 MES 主档");
         var target = imports.mesBomTarget(sources.get(0), actor, new HashMap<>());
-        return imports.refreshMesBoms(target, read("--mes-product=" + target.seriesCode()), request);
+        return imports.refreshMesBoms(target, read("--mes-product=" + target.seriesCode()), false, request);
     }
 
     List<ProductResult> refreshAll(HttpServletRequest request) {
@@ -65,7 +65,7 @@ class MesBomRefreshService {
                 var partition = json.createObjectNode().put("capturedAt", capture.get("capturedAt").textValue());
                 partition.set("mes", mes);
                 // Each proxy call commits independently. A rejected recipe cannot roll back a different product.
-                result = imports.refreshMesBoms(target, partition, request);
+                result = imports.refreshMesBoms(target, partition, true, request);
             } catch (BusinessException rejected) {
                 error = rejected.getMessage();
             } catch (DataAccessException | TransactionException failed) {

@@ -65,7 +65,9 @@ it('syncs all authorized products without selecting a product or writing a templ
   api.getMasterDataStatus.mockResolvedValue({ mesBomRefreshEnabled: true })
   api.refreshAllMesBoms.mockResolvedValue([
     { productId: 51, productName: '亮甲 2.0', seriesCode: 'NBA4030', result: { sourceVersions: 2, newVersions: 1, retiredSources: 0 } },
-    { productId: 52, productName: '天眼阶梯', seriesCode: 'NTEST', error: '工艺路线待对齐' }
+    { productId: 52, productName: '天眼阶梯', seriesCode: 'NTEST', error: '工艺路线待对齐' },
+    { productId: 53, productName: '幻甲', seriesCode: 'NDN4030',
+      result: { sourceVersions: 3, newVersions: 0, retiredSources: 0, newCandidateBoms: 3, newCandidateRoutes: 2, candidateBoms: 3 } }
   ])
   const wrapper = mount(BomTemplateConfiguration, { global: { plugins: [ElementPlus] } })
   try {
@@ -76,6 +78,7 @@ it('syncs all authorized products without selecting a product or writing a templ
     expect(api.refreshAllMesBoms).toHaveBeenCalledTimes(1)
     expect(dialog?.textContent).toContain('新增 1 个版本')
     expect(dialog?.textContent).toContain('工艺路线待对齐')
+    expect(dialog?.textContent).toContain('新增 2 个工艺候选 · 新增 3 个 BOM 候选')
     expect(api.saveProductBomTemplateConfiguration).not.toHaveBeenCalled()
   } finally { wrapper.unmount() }
 })

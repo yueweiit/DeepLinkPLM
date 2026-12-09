@@ -49,7 +49,7 @@ public class ProductBomTemplateService {
     private static final String ROUTE_HAS_MATERIALS = """
         exists (select 1 from plm_product_bom_item i
                  where i.product_bom_id=b.product_bom_id and i.deleted_flag=0
-                   and case when b.source_type in ('mes_baseline','mes_derivative','engineering_graph')
+                   and case when b.source_type in ('mes_baseline','mes_derivative','mes_candidate','engineering_graph')
                      then exists (select 1 from plm_bom_item_target t where t.product_bom_item_id=i.product_bom_item_id
                                     and t.product_bom_route_id=r.product_bom_route_id)
                      else i.product_bom_route_id=r.product_bom_route_id end)

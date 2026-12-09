@@ -66,7 +66,8 @@ class MesBomRefreshPostgresTest {
             alter table plm_product_bom add column quantity numeric(18,6) not null default 1,
                 add column output_inventory_code text,add column output_inventory_name text,
                 add column conversion_rate numeric,add column is_active integer;
-            alter table plm_process add column operation_master_process_id bigint;
+            alter table plm_process add column operation_master_process_id bigint, add column lock_status text;
+            alter table plm_process add check(process_type in ('routing','operation','change','quality_gate','sample_process','operation_master','route_template','route_template_operation'));
             create table sys_user(user_id bigint primary key);
             create table plm_product(product_id bigint primary key,product_name text,deleted_flag int default 0);
             create table plm_phone_model_member(id bigint primary key);
@@ -76,7 +77,7 @@ class MesBomRefreshPostgresTest {
             create table plm_code_item(code_item_id bigint primary key,code_type text,code_value text,status text,deleted_flag int default 0);
             create table plm_inventory(inventory_id bigserial primary key,inventory_code text unique,inventory_name text,inventory_type text,
                 stock_uom text,status text,created_by text,updated_by text,deleted_flag int default 0,lifecycle_status text default 'active');
-            create table plm_operation_log(action text,business_type text,business_id text,result text,detail_json text,deleted_flag int default 0);
+            create table plm_operation_log(action text,business_type text,business_id text,result text,detail_json text,deleted_flag int default 0,log_id bigserial);
             """);
         migrate("V20260713_1140__m4_bom_legacy_compatibility.sql","V20260718_1100__bom_workbench_route_cost_import.sql",
             "V20260720_1001__bom_route_formal_selection.sql","V20260721_1000__bom_item_supplier_price_snapshot.sql",
@@ -321,6 +322,78 @@ class MesBomRefreshPostgresTest {
         assertThat(jdbc.queryForObject("select process_id from plm_bom_item_target where product_bom_id=?",Long.class,initial)).isEqualTo(200);
         ((ObjectNode)moved.path("mes").path("nodes").get(0)).putObject("config_json").putObject("reportingRule").put("mode","none");
         assertThatThrownBy(()->pull("2026-12-09T01:03:00Z",moved)).hasMessageContaining("对齐 MES 工艺");
+    }
+
+    @Test void batchStagesExactGraphsAndScopedRecipesAndKeepsInstalledSourcesAndLatestObservation() throws Exception {
+        pull("2026-12-09T01:00:00Z",source);
+        long original=baselineId();
+        var mes=(ObjectNode)source.path("mes").deepCopy();
+        ((ObjectNode)mes.path("bom_items").get(0)).put("quantity","1.00000001");
+        mes.withArray("operations").addObject().put("id","o2").put("operation_code","INJ")
+            .put("operation_name","注塑").put("version","V2");
+        mes.withArray("routes").addObject().put("id","r2").put("route_code","ROUTE-B").put("product_code","NHA4030")
+            .put("route_name","新注塑路线").put("version","V1");
+        for (int i=1;i<=2;i++) mes.withArray("nodes").addObject().put("id","n-b"+i).put("node_code","B"+i)
+            .put("route_code","ROUTE-B").put("operation_code","INJ").put("step_no",i).put("step_name","注塑"+i).putObject("config_json").put("reporting","none");
+        mes.withArray("edges").addObject().put("id","e-b").put("route_code","ROUTE-B").put("from_node_code","B1")
+            .put("to_node_code","B2").put("relation_type","finish_to_start").put("edge_no",1);
+        var routeBinding=mes.withArray("route_bindings").addObject().put("id","rb-b").put("route_code","ROUTE-B")
+            .put("product_code","NHA4030").put("status","enabled");
+        routeBinding.putObject("condition_json").putArray("color_names").add("黑色");
+        var other=(ObjectNode)mes.path("boms").get(0).deepCopy();
+        mes.withArray("boms").add(other.put("id","b2").put("bom_code","BOM-B"));
+        var binding=(ObjectNode)mes.path("bom_bindings").get(0).deepCopy();
+        ((ArrayNode)binding.at("/condition_json/workbook_scope/route_codes")).removeAll().add("ROUTE-B");
+        mes.withArray("bom_bindings").add(binding.put("id","b-bb").put("bom_code","BOM-B"));
+        var item=(ObjectNode)mes.path("bom_items").get(0).deepCopy();
+        item.putObject("route_targets").putObject("ROUTE-B").put("node_code","B2").put("process_code","INJ");
+        mes.withArray("bom_items").add(item.put("id","i-b").put("bom_code","BOM-B"));
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("true");
+        Files.writeString(exporter,"""
+            from pathlib import Path
+            import json,sys
+            assert json.loads(sys.argv[1].split('=',1)[1])==['NHA4030']
+            print(Path(__file__).with_suffix('.json').read_text())
+            """);
+        var first=batchCapture("2026-12-09T01:01:00Z",mes);
+        assertThat(first.newCandidateBoms()).isEqualTo(2);
+        assertThat(first.newCandidateRoutes()).isOne();
+        assertThat(baselineId()).isEqualTo(original);
+        assertThat(jdbc.queryForObject("select count(*) from plm_master_data_source where source_kind='process_flows'",Long.class)).isOne();
+        long firstB=jdbc.queryForObject("select object_id from plm_master_data_source where source_kind='bom_candidate_revision' and source_code='BOM-B'",Long.class);
+        assertThat(bom(firstB).getBomScope()).isEqualTo("candidate");
+        assertThat(bom(firstB).getSourceType()).isEqualTo("mes_candidate");
+        assertThat(jdbc.queryForObject("select count(*) from plm_process_edge",Long.class)).isOne();
+        assertThat(jdbc.queryForObject("select count(*) from plm_bom_item_target t join plm_process n on n.process_id=t.process_id where t.product_bom_id=? and n.process_name='注塑2'",Long.class,firstB)).isOne();
+        assertThat(jdbc.queryForObject("select count(*) from plm_product_bom_route_formal_selection",Long.class)).isZero();
+        var requests=List.<java.util.Map<String,Object>>of(java.util.Map.of("sourceId","s","seriesCode","NHA4030","itemCode","NHA4030005201","colorNameZh","黑色"));
+        var visible=BomCatalogRecipes.find(jdbc,json,requests,"true").get("s");
+        assertThat(BomCatalogRecipes.applicable(visible,false)).extracting(row->row.get("bomId")).containsExactly(original);
+        assertThat(BomCatalogRecipes.applicable(visible,true)).filteredOn(row->"pending".equals(row.get("engineeringState"))).hasSize(3);
+        var changed=mes.deepCopy();
+        ((ObjectNode)changed.path("bom_items").get(1)).put("quantity","3.00000002");
+        assertThat(batchCapture("2026-12-09T01:02:00Z",changed).newCandidateBoms()).isOne();
+        assertThatThrownBy(()->com.yuewei.plm.module.bom.service.BomConfirmationState.requireCurrentCandidate(jdbc,firstB)).hasMessageContaining("替代");
+        var repeated=batchCapture("2026-12-09T01:03:00Z",mes);
+        assertThat(repeated.newCandidateBoms()).isZero();
+        assertThat(repeated.newCandidateRoutes()).isZero();
+        com.yuewei.plm.module.bom.service.BomConfirmationState.requireCurrentCandidate(jdbc,firstB);
+        var withoutBinding=mes.deepCopy();
+        ((ArrayNode)withoutBinding.path("bom_bindings")).remove(1);
+        var incomplete=batchCapture("2026-12-09T01:04:00Z",withoutBinding);
+        assertThat(incomplete.missingRoutes()).containsExactly("BOM-B");
+        assertThat(incomplete.candidateBoms()).isOne();
+        assertThat(incomplete.retiredSources()).isZero();
+        assertThatThrownBy(()->com.yuewei.plm.module.bom.service.BomConfirmationState.requireCurrentCandidate(jdbc,firstB)).hasMessageContaining("替代");
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=?",BigDecimal.class,original)).isEqualByComparingTo("0.12345678");
+    }
+    private MasterDataImportService.MesBomRefreshResult batchCapture(String time,ObjectNode mes) throws Exception {
+        var value=json.createObjectNode().put("capturedAt",time);
+        value.putObject("products").set("NHA4030",mes);
+        Files.writeString(capture,value.toString());
+        var row=refresh.refreshAll(null).get(0);
+        assertThat(row.error()).isNull();
+        return row.result();
     }
 
     private void migrate(String... files) {

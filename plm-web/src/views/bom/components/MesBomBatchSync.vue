@@ -39,10 +39,14 @@ async function synchronize() {
 
 function status(row: MesBomProductResult) {
   if (!row.result) return t(row.error || 'MES BOM 同步失败，请重试')
-  const { newVersions, retiredSources, sourceVersions } = row.result
+  const { newVersions, retiredSources, sourceVersions, candidateBoms, newCandidateBoms, newCandidateRoutes, missingRoutes } = row.result
   const changes = []
   if (newVersions) changes.push(t('新增 {n} 个版本', { n: newVersions }))
   if (retiredSources) changes.push(t('停用 {n} 个来源', { n: retiredSources }))
+  if (newCandidateRoutes) changes.push(t('新增 {n} 个工艺候选', { n: newCandidateRoutes }))
+  if (newCandidateBoms) changes.push(t('新增 {n} 个 BOM 候选', { n: newCandidateBoms }))
+  else if (candidateBoms) changes.push(t('{n} 份 BOM 候选已同步', { n: candidateBoms }))
+  if (missingRoutes?.length) changes.push(t('{n} 份缺少适用路线', { n: missingRoutes.length }))
   return changes.join(' · ') || (sourceVersions ? t('已是最新') : t('MES 暂无 BOM'))
 }
 </script>
