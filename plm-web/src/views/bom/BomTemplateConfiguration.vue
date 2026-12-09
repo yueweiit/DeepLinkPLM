@@ -12,7 +12,8 @@ import {
   type ProductBomTemplateConfiguration,
   type ProductBomTemplateEntry
 } from '@/api/modules/product'
-import { decimalLabel, materialLabel, groupProductTemplates } from './catalogPresentation'
+import { decimalLabel, groupProductTemplates } from './catalogPresentation'
+import BomTemplateMaterialsTable from './components/BomTemplateMaterialsTable.vue'
 import { useUserStore } from '@/stores/user'
 import { t } from '@/locales'
 import MesBomBatchSync from './components/MesBomBatchSync.vue'
@@ -32,8 +33,6 @@ const bomId = ref<number>()
 const processId = ref<number>()
 const materials = ref<ProductTemplateMaterials>()
 const materialError = ref('')
-const multipleRoutes = computed(() => new Set(materials.value?.items.map(row => row.routeId)).size > 1)
-const materialKey = (row: ProductTemplateMaterials['items'][number]) => row.routeId + '-' + row.itemId
 const loadingMaterials = ref(false)
 const directoryError = ref('')
 let materialsRequest = 0
@@ -258,14 +257,7 @@ onMounted(loadDirectory)
             <span v-if="materials?.outputQuantity">{{ t('基准产量') }} {{ decimalLabel(materials.outputQuantity) }}</span>
           </div>
           <el-alert v-if="materialError" :title="materialError" type="error" :closable="false" />
-          <el-table v-else v-loading="loadingMaterials" :data="materials?.items || []" :row-key="materialKey" :empty-text="t('暂无用料')">
-            <el-table-column v-if="multipleRoutes" :label="t('工艺路线')" min-width="160"><template #default="{row}">{{ materialLabel(row.routeName) }}</template></el-table-column>
-            <el-table-column v-if="materials?.items.some(row => row.nodeName)" :label="t('投料节点')" min-width="110"><template #default="{row}">{{ row.nodeName && materialLabel(row.nodeName) }}</template></el-table-column>
-            <el-table-column prop="code" :label="t('物料编码')" min-width="125" />
-            <el-table-column :label="t('物料')" min-width="180"><template #default="{row}">{{ materialLabel(row.name) }}</template></el-table-column>
-            <el-table-column :label="t('用量')" align="right" width="125"><template #default="{row}">{{ decimalLabel(row.quantity) }}</template></el-table-column>
-            <el-table-column prop="unit" :label="t('单位')" width="80" />
-          </el-table>
+          <BomTemplateMaterialsTable v-else v-loading="loadingMaterials" :items="materials?.items || []" />
         </template>
         <el-empty v-else-if="!loading" :description="t('待补物料清单和用量')" :image-size="54">
           <el-button v-if="user.hasPermission('project:view')" @click="maintenanceTab='bom'; maintain=true">{{ t('维护产品 BOM') }}</el-button>
