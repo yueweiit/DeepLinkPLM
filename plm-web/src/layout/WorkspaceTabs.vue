@@ -6,7 +6,7 @@ import { useWorkspace, type WorkTab } from '@/stores/workspace'
 import { t } from '@/locales'
 const workspace=useWorkspace(), route=useRoute(), router=useRouter()
 async function close(tab:WorkTab) {
-  if(workspace.drafts[tab.key]) {
+  if(workspace.hasUnsavedChanges(tab.key)) {
     try { await ElMessageBox.confirm(t('关闭并丢弃未保存的更改？'),t('关闭标签'),{type:'warning'}) }
     catch { return }
   }
@@ -23,7 +23,7 @@ async function close(tab:WorkTab) {
 <template>
   <nav class="work-tabs" :aria-label="t('已打开的页面')">
     <div v-for="tab in workspace.tabs" :key="tab.key" :class="{current:route.path===tab.key}">
-      <button type="button" :aria-current="route.path===tab.key?'page':undefined" @click="router.push(tab.path)">{{ t(tab.title) }}{{tab.detail ? " · "+tab.detail : ""}}<span v-if="workspace.drafts[tab.key]" :aria-label="t('未保存')"> ·</span></button>
+      <button type="button" :aria-current="route.path===tab.key?'page':undefined" @click="router.push(tab.path)">{{ t(tab.title) }}{{tab.detail ? " · "+tab.detail : ""}}<span v-if="workspace.hasUnsavedChanges(tab.key)" :aria-label="t('未保存')"> ·</span></button>
       <button v-if="workspace.tabs.length>1 || tab.key!=='/dashboard'" class="close" type="button" :aria-label="t('关闭标签')+' '+t(tab.title)" @click="close(tab)"><el-icon><Close/></el-icon></button>
     </div>
   </nav>
