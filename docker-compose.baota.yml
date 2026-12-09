@@ -34,9 +34,6 @@ services:
       TZ: Asia/Shanghai
       APP_MASTER_DATA_ENABLED: "${APP_MASTER_DATA_ENABLED:-false}"
       APP_MASTER_DATA_SNAPSHOT_ROOT: /app/data/master-data
-      APP_MES_BOM_EXPORTER: "${APP_MES_BOM_EXPORTER:-}"
-      PLM_SOURCE_SSH_HOST: "${PLM_SOURCE_SSH_HOST:-yuewei@155.138.234.129}"
-      PLM_SOURCE_SSH_PASSWORD_FILE: "${PLM_SOURCE_SSH_PASSWORD_FILE:-}"
       APP_MOLD_SALES_ROOT: /app/data/mold-sales
       APP_MOLD_SALES_EXPORTER: /opt/plm/scripts/export_mold_sales.py
       APP_MOLD_SALES_SSH_HOST: "${APP_MOLD_SALES_SSH_HOST:-${PLM_SOURCE_SSH_HOST:-yuewei@155.138.234.129}}"
