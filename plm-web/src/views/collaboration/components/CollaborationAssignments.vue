@@ -2,7 +2,8 @@
 import { t as uiText } from '@/locales'
 
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElDialog, ElMessage } from 'element-plus'
+import {WorkspaceDialog as ElDialog} from '@/layout/workspaceOverlay'
+import {ElMessage } from 'element-plus'
 import { getCollaborationAssignments, saveCollaborationAssignments } from '@/api/modules/collaboration'
 import type { AssignmentSettings } from '@/types/collaboration'
 const props=withDefaults(defineProps<{modelValue?:boolean;pageMode?:boolean}>(),{modelValue:false,pageMode:false})

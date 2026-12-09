@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import {
@@ -23,6 +23,7 @@ const productId = ref<number>()
 const products = ref<ProductTemplateRow[]>([])
 const search = ref('')
 const router = useRouter()
+const pageQuery=()=>router?.currentRoute?.value.query || {}
 const user = useUserStore()
 const selected = computed(() => products.value.find(p => p.productId === productId.value))
 const visibleProducts = computed(() => products.value.filter(p =>
@@ -72,7 +73,7 @@ function message(error: unknown, fallback: string) {
 const groups = computed(() => groupProductTemplates(catalog.value?.sources || []))
 const variants = computed(() => groups.value.find(group => group.processId === processId.value)?.options || [])
 const chosen = computed(() => variants.value.find(row => row.bomId === bomId.value))
-const canReference = computed(() => !!chosen.value && (!catalog.value?.templates.length ||
+const canReference = computed(() => !!chosen.value && (chosen.value.engineering && !catalog.value?.templates.some(row=>row.sourceBomId===bomId.value && !row.enabled) || !catalog.value?.templates.length ||
   catalog.value.templates.some(row => row.sourceBomId === bomId.value && row.enabled)))
 
 async function loadDirectory() {
@@ -83,8 +84,9 @@ async function loadDirectory() {
     const rows = await getBomTemplateDirectory()
     if (request !== searchRequest) return
     products.value = rows
-    const product = rows.find(p => p.productId === productId.value) || rows[0]
-    await selectProduct(product?.productId)
+    const query=pageQuery()
+    const product = rows.find(p => p.productId === Number(query.product)) || rows.find(p => p.productId===productId.value) || rows[0]
+    await selectProduct(product?.productId,Number(query.bom)||bomId.value,Number(query.process)||processId.value)
   } catch (cause) {
     if (request === searchRequest) directoryError.value = message(cause, '读取产品失败')
   } finally {
@@ -195,6 +197,20 @@ async function save() {
   }
 }
 
+function directoryUrl() {
+  if(router?.currentRoute?.value.path==='/bom-templates' && productId.value) {
+    void router.replace({path:'/bom-templates',query:{product:productId.value,process:processId.value,bom:bomId.value}})
+  }
+}
+async function chooseProduct(id:number) {await selectProduct(id);directoryUrl()}
+async function chooseProcess(id:number) {await selectProcess(id);directoryUrl()}
+async function chooseRecipe(id:number) {await selectRecipe(id);directoryUrl()}
+function author(document:string,source?:number) {
+  if(productId.value) void router.push({name:'EngineeringRecipe',params:{productId:productId.value,document},
+      query:{process:processId.value,source}})
+}
+let activatedOnce=false
+onActivated(()=>{if(activatedOnce) void loadDirectory();activatedOnce=true})
 onMounted(loadDirectory)
 </script>
 
@@ -213,7 +229,7 @@ onMounted(loadDirectory)
         <el-input v-model="search" clearable :prefix-icon="Search" :aria-label="t('搜索产品')" :placeholder="t('搜索产品')" />
         <nav :aria-label="t('所属产品')">
           <button v-for="p in visibleProducts" :key="p.productId" type="button" :disabled="saving"
-            :aria-current="p.productId===productId ? 'true' : undefined" @click="selectProduct(p.productId)">
+            :aria-current="p.productId===productId ? 'true' : undefined" @click="chooseProduct(p.productId)">
             <span>{{ p.productName }}</span><small>{{ p.defaultBomId ? p.productCode : t('待补用料') }}</small>
           </button>
           <el-empty v-if="!productsLoading && !visibleProducts.length" :description="t('没有匹配的产品')" :image-size="48" />
@@ -222,16 +238,19 @@ onMounted(loadDirectory)
       <section v-if="selected" class="recipe">
         <header class="template-toolbar">
           <h3>{{ selected.productName }}</h3>
+          <div class="template-actions">
+            <el-button :disabled="loading || saving" @click="author('new')">{{t('新建 BOM 模板')}}</el-button>
+            <el-button v-if="processId && chosen" @click="author('color-'+processId+'-'+bomId,bomId)">{{t('新增颜色配方')}}</el-button>
           <el-button v-if="canReference && user.hasPermission('documents:write') && user.hasPermission('project:view')"
-            type="primary" :disabled="loading || saving || !materials?.items.length" @click="useRecipe">{{ t('引用到新型号') }}</el-button>
+            type="primary" :disabled="loading || saving || !materials?.items.length" @click="useRecipe">{{ t('引用到新型号') }}</el-button></div>
         </header>
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <template v-else-if="catalog?.sources.length">
           <div class="variants">
-            <el-select :model-value="processId" :aria-label="t('工艺模板')" :placeholder="t('工艺模板')" :disabled="saving" @change="selectProcess">
+            <el-select :model-value="processId" :aria-label="t('工艺模板')" :placeholder="t('工艺模板')" :disabled="saving" @change="chooseProcess">
               <el-option v-for="group in groups" :key="group.processId" :value="group.processId" :label="group.label" />
             </el-select>
-            <el-select :model-value="bomId" :aria-label="t('配方')" filterable :disabled="saving" :placeholder="t('选择已有 BOM')" @change="selectRecipe">
+            <el-select :model-value="bomId" :aria-label="t('配方')" filterable :disabled="saving" :placeholder="t('选择已有 BOM')" @change="chooseRecipe">
               <el-option v-for="source in variants" :key="source.bomId" :value="source.bomId" :label="[source.colors,source.versionNo].filter(Boolean).join(' · ')" />
             </el-select>
             <el-tag v-if="chosen?.defaultForRoute" type="success" effect="plain">{{ t('默认配方') }}</el-tag>
@@ -251,6 +270,10 @@ onMounted(loadDirectory)
         <el-empty v-else-if="!loading" :description="t('待补物料清单和用量')" :image-size="54">
           <el-button v-if="user.hasPermission('project:view')" @click="maintenanceTab='bom'; maintain=true">{{ t('维护产品 BOM') }}</el-button>
         </el-empty>
+        <section v-if="catalog?.drafts?.length" class="settings">
+          <h4>{{t('工程草稿')}}</h4>
+          <el-button v-for="d in catalog.drafts" :key="d.bomId" @click="author(String(d.bomId))">{{d.name}} · {{d.color}}</el-button>
+        </section>
         <details v-if="catalog?.sources.length || catalog?.templates.length" class="settings">
           <summary>{{ t('模板配置') }}</summary>
           <el-button :icon="Plus" :disabled="!catalog?.sources.length || saving" @click="open()">{{ t('新增模板') }}</el-button>

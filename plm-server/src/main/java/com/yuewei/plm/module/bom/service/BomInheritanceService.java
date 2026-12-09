@@ -101,6 +101,7 @@ public class BomInheritanceService {
         if (source == null) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "来源 BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(source.getBomType());
         if(BomStructureService.structured(source))return structure.copyVersion(source,versionNo);
         return inherit(sourceBomId, source.getProductId(), selectedColors, versionNo);
     }
@@ -117,7 +118,9 @@ public class BomInheritanceService {
     ) {
         ProductBom source = bomRepository.selectById(sourceBomId);
         if(source!=null&&BomStructureService.structured(source)&&!source.getProductId().equals(targetProductId))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"MES 配方有明确款号／节点范围，不能按颜色复制给其他机型。可从来源路线建立本项目工程草稿，再明确实际用料，不自动继承其他机型专用料");
-        if (source == null || !"released".equals(source.getStatus())) {
+        boolean engineeringTemplate=source!=null && templateColors!=null && EngineeringRecipeService.TYPE.equals(source.getBomType())
+            && "frozen".equals(source.getStatus()) && !source.getProductId().equals(targetProductId);
+        if (source == null || (!engineeringTemplate && !"released".equals(source.getStatus()))) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "只能继承已发布正式 BOM");
         }
         Product target = productRepository.selectById(targetProductId);
@@ -183,7 +186,7 @@ public class BomInheritanceService {
         target.setProductId(targetProductId);
         target.setBomCode("BOM-" + targetProductId + "-" + System.currentTimeMillis());
         target.setBomName(source.getBomName());
-        target.setBomType(source.getBomType());
+        target.setBomType(EngineeringRecipeService.TYPE.equals(source.getBomType()) ? "EBOM" : source.getBomType());
         target.setBomScope("candidate");
         target.setSourceType("inherited");
         target.setSourceProductId(source.getProductId());

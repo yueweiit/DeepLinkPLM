@@ -18,6 +18,7 @@ import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
 import com.yuewei.plm.module.bom.service.BomStructureService;
 import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
 import com.yuewei.plm.module.bom.service.ProductBomWorkflowService;
+import com.yuewei.plm.module.bom.service.EngineeringRecipeService;
 import com.yuewei.plm.module.code.entity.CodeItem;
 import com.yuewei.plm.module.code.service.CodeItemService;
 import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
@@ -87,7 +88,7 @@ class ProductBomTemplatePostgresTest {
             "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
             "V20261016_1720__engineering_bom_incomplete_drafts.sql",
             "V20260719_1000__bom_production_confirmation.sql",
-            "V20261209_1030__product_bom_template_configuration.sql","V20261209_1430__product_default_bom.sql");
+            "V20261209_1030__product_bom_template_configuration.sql","V20261209_1430__product_default_bom.sql","V20261209_1530__engineering_templates.sql");
         jdbc.execute("""
             alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);
             insert into sys_user values(1);
@@ -369,6 +370,127 @@ class ProductBomTemplatePostgresTest {
         assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=? and deleted_flag=0",
             BigDecimal.class,secondDraft)).isEqualByComparingTo("0.02000001");
         assertThat(structure.fingerprint(original)).isEqualTo(fingerprint);
+    }
+
+    @Test void engineersNewColorWithoutProductionConfirmationAndCopiesItsExactRecipeToANewModel() throws Exception {
+        var source=createSingleColorTemplate();
+        migrate("V20261012_1320__bom_amount_unknown.sql");
+        jdbc.execute("""
+            alter table plm_product add column product_type text,add column product_name text,add column product_code text;
+            update plm_product set product_type='product_line',product_code='NBA',product_name='亮甲 2.0' where product_id=7;
+            update plm_product set product_type='model_variant' where product_id=8;
+            alter table plm_process alter column process_param_json type jsonb using process_param_json::jsonb;
+            update plm_process set node_code='NODE1',sequence_no=10,process_param_json='{"operationCode":"PACK","speed":3}' where process_id=200;
+            update plm_bom_item_target set article_codes=null;
+            insert into plm_code_item(code_item_id,code_type,code_value,status,code_name) values(13,'color','03','enabled','蓝色');
+            """);
+        migrate("V20260718_1001__process_operation_business_code.sql","V20260727_1310__process_operation_code_context.sql");
+        var session=templateMappers();
+        var boms=session.getMapper(ProductBomRepository.class);
+        var routes=session.getMapper(ProductBomRouteRepository.class);
+        var colors=session.getMapper(ProductBomRouteColorRepository.class);
+        var items=session.getMapper(ProductBomItemRepository.class);
+        var costs=session.getMapper(ProductBomCostSnapshotRepository.class);
+        var processes=session.getMapper(ProcessRepository.class);
+        var products=mock(ProductRepository.class);
+        var parent=new Product();parent.setProductId(7L);parent.setProductName("亮甲 2.0");parent.setProductType("product_line");
+        var model=new Product();model.setProductId(8L);model.setProductName("新型号");model.setProductType("model_variant");model.setParentProductId(7L);
+        when(products.selectById(7L)).thenReturn(parent);when(products.selectById(8L)).thenReturn(model);
+        var routeWriter=new ProcessRouteServiceImpl(products,processes,boms,routes,audit,null,json);
+        var graph=new ProcessGraphSupport(jdbc,json,access,audit);
+        ReflectionTestUtils.setField(routeWriter,"sourceGraph",new MasterDataCatalogService(jdbc,json,access,null));
+        ReflectionTestUtils.setField(routeWriter,"graphSupport",graph);
+        var structure=new BomStructureService(jdbc,json,access,boms,audit);
+        var catalog=new ProductBomTemplateService(jdbc,boms,routeWriter,null,null,structure,access,json);
+        var code=new CodeItem();code.setCodeItemId(13L);code.setCodeValue("03");code.setCodeName("蓝色");
+        var codes=mock(CodeItemService.class);when(codes.requireEnabledColor(13L,"03")).thenReturn(code);
+        var suppliers=mock(com.yuewei.plm.module.partner.SupplierProfileService.class);
+        var workflow=new ProductBomWorkflowService(boms,routes,colors,items,costs,null,null,codes,processes,null,access,suppliers,jdbc);
+        ReflectionTestUtils.setField(workflow,"structure",structure);
+        var headers=new com.yuewei.plm.module.bom.service.impl.ProductBomServiceImpl(products,boms,items,routes,colors,costs,
+            mock(com.yuewei.plm.module.bom.repository.ProductBomRouteFormalSelectionRepository.class),processes,audit,null,access,jdbc,suppliers);
+        var recipes=new EngineeringRecipeService(jdbc,catalog,headers,workflow,boms,structure,access);
+        var item=new ProductBomItemDTO();item.setInventoryId(20L);item.setItemCode("MAT-A");item.setItemName("原料");item.setLineNo(1);
+        item.setNodeId(200L);item.setQuantity(new BigDecimal("0.02345678"));item.setUnit("g");
+        var request=new EngineeringRecipeService.Save(UUID.randomUUID(),"亮甲蓝",100,13,source,null,new BigDecimal("2.5"),List.of(item),null);
+        var original=structure.fingerprint(source);
+        CurrentUserContext.set(ENGINEER);
+        try {
+            var draft=transaction.execute(tx->recipes.save(7,null,request,null));
+            assertThat(transaction.execute(tx->recipes.save(7,null,request,null)).bomId()).isEqualTo(draft.bomId());
+            var duplicate=new EngineeringRecipeService.Save(UUID.randomUUID(),"重复",100,13,source,null,BigDecimal.ONE,List.of(item),null);
+            assertThatThrownBy(()->transaction.execute(tx->recipes.save(7,null,duplicate,null))).hasMessageContaining("已有草稿");
+            assertThat(catalog.options(7,true)).noneMatch(s->s.bomId()==draft.bomId());
+            assertThatThrownBy(()->transaction.executeWithoutResult(tx->headers.deleteVersion(draft.bomId(),null))).isInstanceOf(Exception.class);
+            var ordinaryCopies=new com.yuewei.plm.module.bom.service.BomInheritanceService(products,boms,routes,colors,items,costs,processes);
+            assertThatThrownBy(()->transaction.execute(tx->ordinaryCopies.copyVersion(draft.bomId(),"V2",List.of()))).hasMessageContaining("BOM 模板");
+            assertThatThrownBy(()->transaction.execute(tx->workflow.freeze(draft.bomId()))).hasMessageContaining("BOM 模板");
+            assertThatThrownBy(()->transaction.execute(tx->workflow.publish(draft.bomId()))).hasMessageContaining("BOM 模板");
+            transaction.executeWithoutResult(tx->recipes.confirm(7,draft.bomId(),new EngineeringRecipeService.Confirm(1)));
+            assertThat(catalog.options(7,true)).anyMatch(s->s.bomId()==draft.bomId() && s.engineering() && !s.defaultForRoute());
+            assertThat(catalog.preview(7,draft.bomId(),100).items().get(0).quantity()).isEqualTo("0.02345678");
+            long child=transaction.execute(tx->catalog.apply(model,catalog.lockTemplate(7,draft.bomId(),100L),List.of(),100L));
+            assertThat(bom(child).getBomType()).isEqualTo("EBOM");
+            assertThat(bom(child).getQuantity()).isEqualByComparingTo("2.5");
+            assertThat(jdbc.queryForObject("select color_code from plm_product_bom_route_color where product_bom_id=? and deleted_flag=0",String.class,child)).isEqualTo("03");
+            assertThat(jdbc.queryForObject("select count(*) from plm_product_production_color_decision where code_item_id=13",Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from plm_product_bom_route_formal_selection",Integer.class)).isZero();
+            assertThat(structure.fingerprint(source)).isEqualTo(original);
+            verify(access).requirePermission("bom:publish");
+            assertThatThrownBy(()->transaction.execute(tx->recipes.save(7,null,duplicate,null))).hasMessageContaining("已有配方");
+            var revision=new EngineeringRecipeService.Save(UUID.randomUUID(),"蓝色二版",100,13,draft.bomId(),draft.bomId(),BigDecimal.ONE,List.of(item),null);
+            var next=transaction.execute(tx->recipes.save(7,null,revision,null));
+            assertThat(next.bomId()).isNotEqualTo(draft.bomId());
+        } finally { CurrentUserContext.clear(); }
+    }
+
+    @Test void createsIndependentV1RoutesAndPublishesOnlyAnExplicitlyConfirmedGenericSnapshot() throws Exception {
+        jdbc.execute("""
+            alter table plm_product add column product_type text,add column product_code text,add column product_name text;
+            update plm_product set product_type='product_line',product_name='新品',product_code='P7';
+            alter table plm_process alter column process_param_json type jsonb using process_param_json::jsonb
+            """);
+        migrate("V20260718_1001__process_operation_business_code.sql","V20260727_1310__process_operation_code_context.sql");
+        var session=templateMappers();
+        var products=mock(ProductRepository.class);
+        var product=new Product();product.setProductId(7L);product.setProductName("透甲 2.0");product.setProductType("product_line");
+        when(products.selectById(7L)).thenReturn(product);
+        var writer=new ProcessRouteServiceImpl(products,session.getMapper(ProcessRepository.class),session.getMapper(ProductBomRepository.class),
+            session.getMapper(ProductBomRouteRepository.class),audit,null,json);
+        var graph=new ProcessGraphSupport(jdbc,json,access,audit);
+        ReflectionTestUtils.setField(writer,"sourceGraph",new MasterDataCatalogService(jdbc,json,access,null));
+        ReflectionTestUtils.setField(writer,"graphSupport",graph);
+        var library=new com.yuewei.plm.module.process.service.EngineeringRouteLibrary(jdbc,writer,access,graph,json);
+        var dto=new com.yuewei.plm.module.process.dto.ProcessRouteSaveDTO();
+        dto.setProcessName("无 UV");dto.setVersionNo("V1");
+        var pack=new com.yuewei.plm.module.process.dto.ProcessOperationDTO();
+        pack.setNodeCode("P");pack.setOperationCode("PACK");pack.setProcessName("包装");pack.setSequenceNo(20);
+        pack.setProcessParamJson("{\"speed\":4,\"phoneModelCode\":\"1144\"}");
+        var inject=new com.yuewei.plm.module.process.dto.ProcessOperationDTO();
+        inject.setNodeCode("I");inject.setOperationCode("INJECT");inject.setProcessName("注塑");inject.setSequenceNo(10);
+        dto.setOperations(List.of(inject,pack));
+        dto.setEdges(List.of(new com.yuewei.plm.module.process.dto.ProcessRouteSaveDTO.Edge("I","P",1,"finish_to_start",null,json.readTree("{\"ok\":true}"))));
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("true");
+        CurrentUserContext.set(ENGINEER);
+        try {
+            assertThat(library.products()).anyMatch(r->r.productId()==8 && r.processId()==null);
+            var first=transaction.execute(tx->writer.create(7L,dto,null));
+            dto.setProcessName("UV");dto.setFinalSelected(true);
+            var second=transaction.execute(tx->writer.create(7L,dto,null));
+            assertThat(first.getProcessCode()).isNotEqualTo(second.getProcessCode());
+            assertThat(first.getVersionNo()).isEqualTo(second.getVersionNo());
+            assertThat(library.list()).isEmpty();
+            assertThatThrownBy(()->library.publish(first.getProcessId(),"通用",first.getGraphOriginalHash())).hasMessageContaining("先工程确认");
+            var entry=library.publish(second.getProcessId(),"通用 UV",second.getGraphOriginalHash());
+            assertThat(library.publish(second.getProcessId(),"通用 UV",second.getGraphOriginalHash())).isEqualTo(entry);
+            var copy=library.read(entry.templateId());
+            assertThat(copy.getEdges()).hasSize(1);assertThat(copy.getEdges().get(0).condition().get("ok").asBoolean()).isTrue();
+            assertThat(copy.getOperations().get(1).getProcessParamJson()).contains("speed").doesNotContain("1144");
+            assertThat(copy.getSourceProcessId()).isNull();
+            var applied=transaction.execute(tx->writer.create(7L,copy,null));
+            assertThat(applied.getProcessId()).isNotEqualTo(second.getProcessId());
+            assertThat(applied.getOperations()).hasSize(2);
+        } finally {CurrentUserContext.clear();}
     }
 
     private SqlSessionTemplate templateMappers() throws Exception {

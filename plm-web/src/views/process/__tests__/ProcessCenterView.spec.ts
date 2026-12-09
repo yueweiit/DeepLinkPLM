@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import {createPinia,setActivePinia} from 'pinia'
 import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -22,6 +23,7 @@ import ProcessCenterView from '../ProcessCenterView.vue'
 
 describe('ProcessCenterView', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     processApi.getProcessOperationMasters.mockResolvedValue([])
     processApi.getProcessRouteTemplates.mockResolvedValue([])
     processApi.getProcessCenterSnapshot.mockResolvedValue({

@@ -15,6 +15,8 @@ public interface ProductBomService {
 
     ProductBomVO create(Long projectId, ProductBomCreateDTO dto, HttpServletRequest request);
 
+    ProductBomVO createEngineeringDraft(Long projectId, ProductBomCreateDTO dto, HttpServletRequest request);
+
     ProductBomVO update(Long bomId, ProductBomUpdateDTO dto, HttpServletRequest request);
 
     ProductBomVO addItem(Long bomId, ProductBomItemDTO dto, HttpServletRequest request);

@@ -6,6 +6,7 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import 'element-plus/dist/index.css'
 import '@/styles/index.scss'
 
+import { WorkspaceDialog,WorkspaceDrawer } from './layout/workspaceOverlay'
 import App from './App.vue'
 import router from './router'
 import { createLocalePlugin } from './locales'
@@ -20,6 +21,8 @@ Object.entries(ElementPlusIconsVue).forEach(([key, component]) => {
 app.use(createPinia())
 app.use(router)
 app.use(ElementPlus)
+app.component('ElDialog',WorkspaceDialog)
+app.component('ElDrawer',WorkspaceDrawer)
 app.use(createLocalePlugin())
 
 registerDirectives(app)

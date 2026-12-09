@@ -25,6 +25,7 @@ import com.yuewei.plm.module.bom.repository.ProductBomRouteColorRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteFormalSelectionRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
 import com.yuewei.plm.module.bom.service.BomConfirmationState;
+import com.yuewei.plm.module.bom.service.EngineeringRecipeService;
 import com.yuewei.plm.module.bom.service.ProductBomService;
 import com.yuewei.plm.module.bom.vo.ProductBomItemVO;
 import com.yuewei.plm.module.bom.vo.ProductBomVO;
@@ -80,6 +81,7 @@ public class ProductBomServiceImpl implements ProductBomService {
         Set<Long> currentFormalBomIds = currentFormalBomIds(projectId);
         var rows=productBomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
                 .eq(ProductBom::getProductId, projectId)
+                .ne(ProductBom::getBomType,EngineeringRecipeService.TYPE)
                 .eq(ProductBom::getDeletedFlag, 0)
                 .orderByDesc(ProductBom::getProductBomId))
             .stream()
@@ -120,6 +122,17 @@ public class ProductBomServiceImpl implements ProductBomService {
     @Override
     @Transactional
     public ProductBomVO create(Long projectId, ProductBomCreateDTO dto, HttpServletRequest request) {
+        EngineeringRecipeService.requireRegular(dto.getBomType());
+        return createHeader(projectId,dto,request);
+    }
+
+    @Override @Transactional
+    public ProductBomVO createEngineeringDraft(Long projectId,ProductBomCreateDTO dto,HttpServletRequest request) {
+        if(!EngineeringRecipeService.TYPE.equals(dto.getBomType())) throw new IllegalArgumentException("工程模板类型无效");
+        return createHeader(projectId,dto,request);
+    }
+
+    private ProductBomVO createHeader(Long projectId,ProductBomCreateDTO dto,HttpServletRequest request) {
         Product product = getProductOrThrow(projectId);
         ProcessEntity processRoute = requireProjectRoute(projectId, dto.getProcessId());
         Long graphNodes=jdbc.queryForObject("select count(*) from plm_process where parent_process_id=? and node_code is not null and deleted_flag=0",Long.class,dto.getProcessId());
@@ -130,7 +143,8 @@ public class ProductBomServiceImpl implements ProductBomService {
         ProductBom bom = new ProductBom();
         bom.setQuantity(dto.getOutputQty());bom.setOutputInventoryCode(dto.getParentCode());bom.setOutputInventoryName(dto.getParentName());bom.setCustomBomSpecification(dto.getCustomBomSpecification());
         bom.setProductId(projectId);
-        bom.setBomCode("BOM-" + projectId + "-" + System.currentTimeMillis());
+        bom.setBomCode("BOM-" + projectId + "-" + (EngineeringRecipeService.TYPE.equals(dto.getBomType())
+            ? UUID.randomUUID().toString().replace("-","") : System.currentTimeMillis()));
         bom.setBomName(dto.getBomName());
         bom.setBomType(dto.getBomType());
         bom.setBomScope(BOM_SCOPE_CANDIDATE);
@@ -142,7 +156,11 @@ public class ProductBomServiceImpl implements ProductBomService {
         bom.setRemark(dto.getRemark());
         fillCreateAudit(bom, now, operator);
         productBomRepository.insert(bom);
-        if(graph){access.requireEngineeringMaintenance();jdbc.update("update plm_product_bom set quantity=?,currency_code=null where product_bom_id=?",dto.getOutputQty(),bom.getProductBomId());}
+        if(graph) {
+            access.requireEngineeringMaintenance();
+            // Engineering recipes carry quantities only. Keep the header currency default used by this installation.
+            if(!EngineeringRecipeService.TYPE.equals(dto.getBomType())) jdbc.update("update plm_product_bom set quantity=?,currency_code=null where product_bom_id=?",dto.getOutputQty(),bom.getProductBomId());
+        }
         ProductBomRoute route = new ProductBomRoute();
         route.setProductBomId(bom.getProductBomId());
         route.setProductId(projectId);
@@ -163,6 +181,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     @Override
     @Transactional
     public ProductBomVO update(Long bomId, ProductBomUpdateDTO dto, HttpServletRequest request) {
+        EngineeringRecipeService.requireRegular(dto.getBomType());
         ProductBom bom = requireEditableBom(bomId);
         if(structure!=null&&com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)&&!structure.fingerprint(bomId).equals(dto.getOriginalHash()))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"BOM 主档或明细已变化，请重新载入后维护");
         validateOutput(dto.getOutputQty());
@@ -305,6 +324,8 @@ public class ProductBomServiceImpl implements ProductBomService {
     public ProductBomVO confirmCurrentVersion(Long bomId, HttpServletRequest request) {
         BomConfirmationState.lock(jdbc,bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        if (com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE.equals(bom.getBomType()))
+            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请在 BOM 模板中执行工程确认");
         access.requirePermission("bom:publish");access.requireProduct(bom.getProductId());
         access.requireEngineeringMaintenance();
         String expected = request == null ? null : request.getHeader("If-Match");
@@ -408,6 +429,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     private ProductBom requireEditableBom(Long bomId) {
         lock(bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         if(com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)){access.requireEngineeringMaintenance();access.requireProduct(bom.getProductId());}
         if (Set.of(STATUS_ARCHIVED,STATUS_RELEASED,STATUS_FROZEN).contains(bom.getStatus())||Integer.valueOf(1).equals(bom.getFrozenFlag())) {
             throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN, "已发布、冻结或归档BOM不能修改，请复制新版本");
@@ -422,6 +444,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     private ProductBom requireDeletableBom(Long bomId) {
         lock(bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         if (Set.of(STATUS_ARCHIVED,STATUS_RELEASED,STATUS_FROZEN).contains(bom.getStatus())) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "已发布、冻结或归档BOM不能删除");
         }

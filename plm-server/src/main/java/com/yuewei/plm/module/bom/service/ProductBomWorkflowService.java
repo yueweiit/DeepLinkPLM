@@ -125,7 +125,21 @@ public class ProductBomWorkflowService {
 
     @Transactional
     public void saveRoutes(Long bomId, List<BomRouteSaveDTO> routes) {
-        ProductBom bom = requireEditable(bomId);
+        saveRoutes(requireEditable(bomId), routes);
+    }
+
+    void saveEngineeringRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        requireEngineeringDraft(bom);
+        saveRoutes(bom,routes);
+    }
+
+    private void requireEngineeringDraft(ProductBom bom) {
+        if (!EngineeringRecipeService.TYPE.equals(bom.getBomType()) || !"draft".equals(bom.getStatus()))
+            throw validation("请选择工程模板草稿");
+    }
+
+    private void saveRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        Long bomId=bom.getProductBomId();
         validateRoutes(routes,BomStructureService.sourceScoped(bom));
         if(structure!=null)structure.validateSave(bom,routes);
         boolean moneyEditable=access.hasPermission("finance:write");
@@ -507,6 +521,7 @@ public class ProductBomWorkflowService {
         if (bom == null || Integer.valueOf(1).equals(bom.getDeletedFlag())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         return bom;
     }
 

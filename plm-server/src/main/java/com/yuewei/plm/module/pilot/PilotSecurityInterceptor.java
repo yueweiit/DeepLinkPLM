@@ -59,6 +59,11 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    if(!path.equals("/api/v1/products"))access.requireProduct(Long.parseLong(path.split("/")[4]));
    return true;
   }
+  if(read && path.matches("/api/v1/process-library(?:/products|/[0-9]+)?")
+      || "POST".equals(r.getMethod()) && path.matches("/api/v1/process-routes/[0-9]+/common-template")
+      || path.matches("/api/v1/products/[0-9]+/boms/engineering-recipes(?:/[0-9]+(?:/confirm)?)?")){
+    access.requireEngineeringMaintenance();return true; // Reviewed services enforce product, process and action scope.
+  }
   if(read&&path.equals("/api/v1/products/boms/template-directory")){
    access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
   }

@@ -71,6 +71,7 @@ public class BomStructureService {
     long copyProductTemplate(ProductBom source,Product model,List<TemplateRoute> routes) {
         long modelId=model.getProductId();
         var header=draftFields(source,modelId,"V1");
+        if (EngineeringRecipeService.TYPE.equals(source.getBomType())) header.put("bom_type","EBOM");
         header.put("source_type","engineering_graph");
         header.put("source_baseline_bom_id",null);
         header.put("output_inventory_code",model.getFinishedProductCode());

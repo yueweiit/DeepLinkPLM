@@ -20,6 +20,7 @@ import {
 } from '@/api/modules/process'
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
 import PageContainer from '@/components/PageContainer/index.vue'
+import {useUserStore} from '@/stores/user'
 import CurrentProcessList from './components/CurrentProcessList.vue'
 import {getMasterDataStatus,type MasterDataStatus} from '@/api/modules/masterData'
 import ProjectTimeRangeFilter, { type ProjectTimeRangeValue } from '@/components/ProjectTimeRangeFilter/index.vue'
@@ -42,6 +43,7 @@ import { normalizeLegacyProductTarget } from '@/utils/projectRoute'
 
 type DetailSectionKey = 'overview' | 'operations' | 'attachments' | 'changes' | 'impacts'
 
+const user=useUserStore()
 const route = useRoute()
 const masterDataStatus=ref<MasterDataStatus>(),legacy=ref(false)
 const catalogChecked=ref(false)
@@ -479,7 +481,7 @@ function returnToCurrent() {
 
 <template>
   <section v-if="!catalogChecked" v-loading="true" class="process-page"/>
-  <section v-else-if="!showHistory" class="process-page"><CurrentProcessList @history="legacy=true"/></section>
+  <section v-else-if="!showHistory" class="process-page"><CurrentProcessList :authoring="!!user.profile?.canMaintainEngineeringData || user.hasPermission('*')" @history="legacy=true"/></section>
   <PageContainer v-else :title='uiText("工艺管理")'>
     <el-button v-if="masterDataStatus?.ready" size="small" @click="returnToCurrent">{{ uiText("返回本期 MES 工艺") }}</el-button>
     <section class="process-management-tabs">

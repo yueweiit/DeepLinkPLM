@@ -62,6 +62,7 @@ export interface ProductBomTemplateOption {
   processId: number
   routeCode: string
   defaultForRoute: boolean
+  engineering?: boolean
   defaultForProduct?: boolean
 }
 
@@ -73,7 +74,7 @@ export interface ProductTemplateRow {
 }
 export interface ProductTemplateMaterials {
   outputQuantity: string | null
-  items: { itemId: number; routeId: number; routeName: string; nodeName?: string | null; code: string; name: string; quantity: string; unit: string }[]
+  items: { itemId: number; routeId: number; routeName: string; nodeName?: string | null; code: string; name: string; quantity: string; unit: string; inventoryId?: number|null; nodeId?: number|null; unitRaw?: string|null; unitCn?: string|null; unitEs?: string|null; specification?:string|null; lossRate?:number|null; remark?:string|null }[]
 }
 
 export async function getBomTemplateDirectory(): Promise<ProductTemplateRow[]> {
@@ -96,7 +97,10 @@ export interface ProductBomTemplateEntry {
   revision: number
 }
 
+export interface EngineeringRecipeDraft { bomId:number; processId:number; colorId:number; name:string; color:string; revision:number }
 export interface ProductBomTemplateConfiguration {
+  recipeColors?: {bomId:number;processId:number;routeId:number;colorId:number;colorName:string}[]
+  drafts?: EngineeringRecipeDraft[]
   templates: ProductBomTemplateEntry[]
   sources: ProductBomTemplateOption[]
 }

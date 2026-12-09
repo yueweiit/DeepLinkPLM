@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import { ArrowRight, Refresh, Search } from '@element-plus/icons-vue'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getCurrentProcesses, getCurrentProcessGraph, type MesOperation, type MesRoute } from '@/api/modules/process'
 import { useCachedRequest } from '@/composables/useCachedRequest'
+import {getEngineeringProducts,type ProductRouteRow} from '@/api/modules/engineeringTemplates'
 import { t } from '@/locales'
 import ProjectProcessRoutePanel from '@/views/project/components/ProjectProcessRoutePanel.vue'
 import ProcessDefinitionDialog from './ProcessDefinitionDialog.vue'
 import ProcessGraphView from './ProcessGraphView.vue'
 import { matchesProcess, operationCategory, operationName, processValue, routeName, routeProductKey, routeProductName } from '../processPresentation'
 
+const props=defineProps<{authoring?:boolean}>()
+const engineering=ref<ProductRouteRow[]>([])
+const directoryError=ref('')
+async function loadEngineering() {
+  if(!props.authoring) return
+  try {engineering.value=await getEngineeringProducts();directoryError.value=''}
+  catch(e) {directoryError.value=e instanceof Error?e.message:t('读取产品失败')}
+}
+let visited=false
+onActivated(()=>{if(visited) void loadEngineering();visited=true})
+onMounted(loadEngineering)
 const emit = defineEmits<{history: []}>()
 const location = useRoute(), router = useRouter()
 const catalog = useCachedRequest(getCurrentProcesses)
@@ -18,6 +30,11 @@ const tab = computed(() => location.query.processTab === 'operations' ? 'operati
 const searches = reactive({products:'',routes:'',operations:''})
 const operations = computed(() => catalog.data.value?.operations || [])
 const routes = computed(() => catalog.data.value?.routes || [])
+const localRoutes=computed(()=>engineering.value.filter(p=>p.processId && !routes.value.some(r=>r.objectId===p.processId)))
+const engineeringProducts=computed(()=>[...new Map(engineering.value.map(row=>[row.productId,row])).values()])
+function author(productId?:number,selected?:number,create=false) {
+  return router.push({name:'EngineeringRoute',params:{productId:productId || 'select',document:create?'new':selected?'route-'+selected:undefined},query:{create:create?'1':undefined,selected}})
+}
 const products = computed(() => {
   const groups = new Map<string,MesRoute[]>()
   for (const route of routes.value) {
@@ -56,10 +73,16 @@ const rows = computed(() => {
   if (currentList.value === 'operations') return operations.value.filter(op => matchesProcess(search.value,
     [operationName(op),op.source.operation_name,op.source.operation_name_es,op.sourceCode,op.source.category,op.source.category_es])).map(op =>
     ({key:String(op.objectId),name:operationName(op),secondary:operationCategory(op),count:references.value.get(op.objectId)?.length || 0}))
-  if (product.value) return product.value[1].filter(r => routeMatches(r,search.value)).map(r =>
-    ({key:String(r.objectId),name:routeName(r),secondary:r.source.version || '—',count:r.operationIds.length}))
-  return products.value.filter(([,items]) => productMatches(items[0],search.value) || items.some(r => routeMatches(r,search.value))).map(([key,items]) =>
-    ({key,name:routeProductName(items[0]),secondary:items[0].source.product_code || '—',count:items.length}))
+  if (product.value) {
+    const local=localRoutes.value.filter(row=>String(row.productId)===product.value?.[0] && matchesProcess(search.value,[row.processName || '']))
+      .map(row=>({key:'local-'+row.processId,name:row.processName || '',secondary:row.versionNo || '',count:row.nodes}))
+    return [...local,...product.value[1].filter(r => routeMatches(r,search.value)).map(r =>
+    ({key:String(r.objectId),name:routeName(r),secondary:r.source.version || '—',count:r.operationIds.length}))]
+  }
+  const missing=engineeringProducts.value.filter(row=>!products.value.some(([id])=>id===String(row.productId)) && matchesProcess(search.value,[row.productName,row.productCode]))
+    .map(row=>({key:'product-'+row.productId,name:row.productName,secondary:row.productCode,count:localRoutes.value.filter(r=>r.productId===row.productId).length}))
+  return [...products.value.filter(([,items]) => productMatches(items[0],search.value) || items.some(r => routeMatches(r,search.value))).map(([key,items]) =>
+    ({key,name:routeProductName(items[0]),secondary:items[0].source.product_code || '—',count:items.length+localRoutes.value.filter(p=>String(p.productId)===key).length})),...missing]
 })
 const listArea = ref<HTMLElement>(), routeTitle = ref<HTMLElement>()
 async function navigate(fields: Record<string,string|undefined>,focusKey?:string) {
@@ -82,6 +105,8 @@ function openReference(route: MesRoute) {
   return openRoute(route)
 }
 function openRow(key:string) {
+  if(key.startsWith('product-')) {void author(Number(key.slice(8)));return}
+  if(key.startsWith('local-')) {void author(Number(product.value?.[0]),Number(key.slice(6)));return}
   if (currentList.value === 'operations') { definitionId.value=Number(key); return }
   if (product.value) {
     const route=product.value[1].find(r=>String(r.objectId)===key)
@@ -100,7 +125,7 @@ function openDefinition(op:MesOperation) { definitionId.value=op.objectId }
 watch([() => location.query.processTab,() => location.query.processProduct,() => location.query.processRoute],() => { definitionId.value=undefined })
 async function refresh() {
   const previous=active.value?.objectId
-  await catalog.execute(undefined,true)
+  await Promise.all([catalog.execute(undefined,true),loadEngineering()])
   if (previous && active.value?.objectId===previous && !catalog.error.value) await graph.execute(previous,true)
 }
 watch(() => active.value?.objectId,id => {
@@ -119,10 +144,12 @@ onMounted(() => catalog.execute(undefined))
       </el-radio-group>
       <div class="controls">
         <el-input v-if="!active" v-model="search" clearable :prefix-icon="Search" :placeholder="placeholder" :aria-label="placeholder"/>
+        <el-button v-if="authoring && tab==='routes'" size="small" type="primary" @click="author(Number(product?.[0])||undefined,undefined,true)">{{t('新建工艺路线')}}</el-button>
         <el-button size="small" @click="emit('history')">{{t('历史资料')}}</el-button>
         <el-button size="small" :icon="Refresh" :title="t('刷新')" :aria-label="t('刷新')" @click="refresh"/>
       </div>
     </header>
+    <el-alert v-if="directoryError" :title="directoryError" type="error" :closable="false"/>
     <el-alert v-if="catalog.error.value" type="error" :title="t(catalog.error.value)" :closable="false"/>
     <div v-else v-loading="catalog.loading.value" class="body">
       <nav v-if="product && tab==='routes'" :aria-label="t('当前位置')" class="path"><button type="button" @click="navigate({processProduct:undefined,processRoute:undefined},product[0])">{{t('产品')}}</button><el-icon aria-hidden="true"><ArrowRight/></el-icon>
