@@ -20,7 +20,9 @@ import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
 import com.yuewei.plm.module.process.repository.ProcessRepository;
 import com.yuewei.plm.repository.ProductRepository;
 import com.yuewei.plm.repository.entity.Product;
+import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.mockito.ArgumentCaptor;
@@ -89,6 +91,16 @@ class BomInheritanceServiceTest {
         verify(colorRepository).insert(colorCaptor.capture());
         assertThat(colorCaptor.getValue().getColorName()).isEqualTo("蓝色");
         verify(routeRepository).insert(any(ProductBomRoute.class));
+        verify(bomRepository, never()).updateById(source);
+    }
+
+    @Test void explicitProductTemplatePreservesItsOutputQuantityAndConversionRateInTheNewDraft() {
+        source.setQuantity(new BigDecimal("2"));
+        source.setConversionRate(new BigDecimal("0.25"));
+        var draft = service.inheritProductTemplate(10L, 2L, Map.of(100L, List.of(color(100L, "蓝色"))), Map.of());
+        assertThat(draft.getQuantity()).isEqualByComparingTo("2");
+        assertThat(draft.getConversionRate()).isEqualByComparingTo("0.25");
+        verify(bomRepository).insert(draft);
         verify(bomRepository, never()).updateById(source);
     }
 

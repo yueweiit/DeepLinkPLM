@@ -87,7 +87,7 @@ class ProductBomTemplatePostgresTest {
             "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
             "V20261016_1720__engineering_bom_incomplete_drafts.sql",
             "V20260719_1000__bom_production_confirmation.sql",
-            "V20261209_1030__product_bom_template_configuration.sql");
+            "V20261209_1030__product_bom_template_configuration.sql","V20261209_1430__product_default_bom.sql");
         jdbc.execute("""
             alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);
             insert into sys_user values(1);
@@ -112,6 +112,97 @@ class ProductBomTemplatePostgresTest {
 
     @AfterEach void cleanup() {
         if (schema!=null) admin.execute("drop schema "+schema+" cascade");
+    }
+
+    @Test void listsOneDefaultPerProductAndCopiesOnlyEligibleMaterialsInTheirOriginalUnits() {
+        long initial=createSingleColorTemplate();
+        jdbc.execute("""
+            alter table plm_product add column product_type text,add column product_name text,add column product_code text;
+            update plm_product set product_type='product_line',product_name='产品'||product_id,product_code='P'||product_id;
+            insert into plm_product(product_id,product_type) values(9,'product_line'),(10,'model_variant');
+            update plm_bom_item_target set article_codes=null;
+            insert into plm_product_bom(product_bom_id,product_id,bom_code,bom_name,bom_type,version_no,status,bom_scope,source_type,quantity)
+              values(62,7,'BOM-ALT','另一配方','mbom','V1','released','formal','erp',2);
+            insert into plm_process(process_id,product_id,process_code,process_name,process_type,parent_process_id,node_code)
+              values(101,7,'R-UV','UV路线','routing',null,null),(202,7,'UV-N','UV打印','operation',101,'UV-N');
+            insert into plm_product_bom_route(product_bom_route_id,product_bom_id,product_id,process_id,route_code,route_name,shared_bom_group_code,route_variant_no)
+              values(92,62,7,100,'ROUTE-A','包装路线','ALT','BASE'),(93,60,7,101,'R-UV','UV路线','UV','BASE');
+            insert into plm_product_bom_route_color(product_bom_id,product_bom_route_id,code_item_id,color_code,color_name)
+              values(60,93,11,'01','标准黑');
+            insert into plm_product_bom_item(product_bom_item_id,product_bom_id,product_bom_route_id,product_id,inventory_id,line_no,item_code,item_name,quantity,unit,uom_code)
+              values(83,60,93,7,20,2,'MAT-A','UV原料',0.02000001,'g','g');
+            insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id)
+              values(83,60,93,101,202);
+            insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,
+                source_status,source_hash,source_data,observed_at,batch_hash)
+              values('mes','org','product_route_binding','87','process',100,'enabled',repeat('d',64),'{"is_default":true}',now(),repeat('b',64));
+            insert into plm_product_bom_route_color(product_bom_id,product_bom_route_id,code_item_id,color_code,color_name)
+              values(62,92,11,'01','标准黑');
+            insert into plm_product_bom_item(product_bom_id,product_bom_route_id,product_id,inventory_id,line_no,item_code,item_name,quantity,unit,uom_code)
+              values(62,92,7,20,1,'MAT-A','原料',2.34000001,'旧单位','g');
+            """);
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("p.product_id in (7,8)");
+        var templates = new ProductBomTemplateService(jdbc,null,null,null,null,null,access,json);
+        assertThat(templates.directory()).containsExactly(new ProductBomTemplateService.ProductTemplate(7,"产品7","P7",initial),
+            new ProductBomTemplateService.ProductTemplate(8,"产品8","P8",null));
+        var material=templates.preview(7,initial,100).items().get(0);
+        assertThat(material.code()).isEqualTo("MAT-A");
+        assertThat(material.quantity()).isEqualTo("0.12345678");
+        assertThat(material.unit()).isEqualTo("g");
+        assertThat(templates.preview(7,initial,100).items()).hasSize(1);
+        assertThat(templates.preview(7,initial,101).items()).singleElement().satisfies(uv->{
+            assertThat(uv.nodeName()).isEqualTo("UV打印");
+            assertThat(uv.quantity()).isEqualTo("0.02000001");
+        });
+        jdbc.update("update plm_bom_item_target set article_codes='{SKU-UV}' where product_bom_route_id=93");
+        assertThat(templates.options(7,false)).extracting(ProductBomTemplateService.Option::bomId).doesNotContain(initial);
+        assertThat(templates.options(7,true).stream().filter(o->o.bomId()==initial).map(ProductBomTemplateService.Option::processId))
+            .containsExactly(100L);
+        jdbc.update("update plm_bom_item_target set article_codes=null where product_bom_route_id=93");
+        var second=templates.preview(7,62,100);
+        assertThat(new BigDecimal(second.outputQuantity())).isEqualByComparingTo("2");
+        assertThat(second.items()).singleElement().satisfies(row -> {
+            assertThat(row.quantity()).isEqualTo("2.34000001");
+            assertThat(row.unit()).isEqualTo("g");
+        });
+        assertThatThrownBy(()->templates.preview(8,initial,100)).hasMessageContaining("该产品");
+        transaction.executeWithoutResult(tx->templates.setDefault(7,62,100));
+        assertThat(templates.directory().get(0).defaultBomId()).isEqualTo(62L);
+        assertThat(templates.options(7,true).stream().filter(ProductBomTemplateService.Option::defaultForProduct)
+            .map(ProductBomTemplateService.Option::bomId)).containsExactly(62L);
+        transaction.executeWithoutResult(tx->templates.setDefault(7,initial,101));
+        assertThat(templates.options(7,true).stream().filter(ProductBomTemplateService.Option::defaultForRoute)
+            .map(ProductBomTemplateService.Option::bomId)).containsExactlyInAnyOrder(62L,initial);
+        assertThatThrownBy(()->transaction.executeWithoutResult(tx->templates.setDefault(7,62,101))).hasMessageContaining("该产品");
+        assertThat(templates.configuration(7).templates()).isEmpty();
+        assertThatThrownBy(()->transaction.executeWithoutResult(tx->templates.setDefault(8,62,100))).hasMessageContaining("该产品");
+        jdbc.update("delete from plm_product_bom_template_default where product_id=7 and process_id=100");
+        jdbc.update("update plm_product_bom set source_product_bom_id=? where product_bom_id=62",initial);
+        jdbc.update("""
+            insert into plm_product_bom_route_formal_selection(product_id,product_bom_id,product_bom_route_id,process_id,
+                selection_batch_no,status,confirmed_at,confirmed_by) values(7,62,92,100,'batch','active',now(),'engineer')
+            """);
+        assertThat(templates.directory().get(0).defaultBomId()).isEqualTo(62L);
+        jdbc.update("update plm_product_bom set status='archived' where product_bom_id=62");
+        assertThat(templates.directory().get(0).defaultBomId()).isEqualTo(initial);
+        jdbc.execute("""
+            insert into plm_product_bom_route(product_bom_route_id,product_bom_id,product_id,process_id,route_code,route_name,shared_bom_group_code,route_variant_no)
+              values(94,60,7,101,'R-UV','UV路线','UV','SECOND');
+            insert into plm_product_bom_route_color(product_bom_id,product_bom_route_id,code_item_id,color_code,color_name)
+              values(60,94,11,'01','原黑色名称');
+            insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id)
+              values(83,60,94,101,202);
+            """);
+        assertThat(templates.options(7,true)).noneMatch(o->o.processId()==101);
+        jdbc.update("update plm_product_bom_route_color set code_item_id=12,color_code='02',color_name='透明' where product_bom_route_id=94");
+        assertThat(templates.options(7,true).stream().filter(o->o.processId()==101)).hasSize(1);
+        assertThat(templates.preview(7,initial,101).items()).extracting(ProductBomTemplateService.Material::routeId).containsExactly(93L,94L);
+        var legacy=templates.options(7,false).stream().filter(o->o.bomId()==initial).findFirst().orElseThrow();
+        assertThat(legacy.routeName()).isNull();
+        assertThat(legacy.processId()).isNull();
+        assertThat(legacy.colors().split(" / ")).containsExactlyInAnyOrder("标准黑","透明");
+        jdbc.update("update plm_inventory set lifecycle_status='inactive' where inventory_id=20");
+        assertThat(templates.options(7,true)).isEmpty();
     }
 
     @Test void usesAProductTemplateForANewModelAndSavesExactQuantityAgainstTheNewRoute() throws Exception {
@@ -154,31 +245,30 @@ class ProductBomTemplatePostgresTest {
         confirmedColor.setColorCode("01");
         confirmedColor.setColorName("旧颜色名称");
 
-        assertThat(templates.options(7)).isEmpty();
-        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7,original)))
+        assertThat(templates.options(7,true)).isEmpty();
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7,original,null)))
             .hasMessageContaining("机型专用料");
         jdbc.update("update plm_bom_item_target set article_codes=null where product_bom_id=?",original);
         jdbc.update("update plm_product_bom_item set line_no=10 where product_bom_id=?",original);
-        var fingerprint = structure.fingerprint(original);
-        assertThat(templates.options(7)).containsExactly(new ProductBomTemplateService.Option(
-            original, "产品模板", "MES-V2", "标准黑", "包装路线", null));
-        assertThat(templates.options(8)).isEmpty();
+        assertThat(templates.options(7,true)).containsExactly(new ProductBomTemplateService.Option(
+            original, "产品模板", "MES-V2", "标准黑", "包装路线", null, 100L, "ROUTE-A", true, true));
+        assertThat(templates.options(8,true)).isEmpty();
         jdbc.update("insert into plm_product(product_id,product_type) values (9,'model_variant'),(10,'product_line')");
         String name = "亮甲 2.0 通用用料";
         var setting = new ProductBomTemplateService.SaveTemplate(original, name, true, null);
         long template = transaction.execute(tx -> templates.save(7, null, setting));
-        assertThat(templates.options(7)).extracting(ProductBomTemplateService.Option::templateName).containsExactly(name);
+        assertThat(templates.options(7,true)).extracting(ProductBomTemplateService.Option::templateName).containsExactly(name);
         assertThat(templates.configuration(7).templates()).containsExactly(
             new ProductBomTemplateService.ConfiguredTemplate(template, original, name, "产品模板", "MES-V2", true, 1));
-        assertThat(templates.options(10)).isEmpty();
+        assertThat(templates.options(10,true)).isEmpty();
         assertThatThrownBy(() -> transaction.execute(tx -> templates.save(10, null, setting)))
             .hasMessageContaining("该产品可套用");
         assertThatThrownBy(() -> transaction.execute(tx -> templates.save(7, null, setting)))
             .hasMessageContaining("已经配置");
         transaction.execute(tx -> templates.save(7, template,
             new ProductBomTemplateService.SaveTemplate(original, name, false, 1)));
-        assertThat(templates.options(7)).isEmpty();
-        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7, original)))
+        assertThat(templates.options(7,true)).isEmpty();
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7, original,null)))
             .hasMessageContaining("已失效");
         assertThatThrownBy(() -> transaction.execute(tx -> templates.save(7, template,
             new ProductBomTemplateService.SaveTemplate(original, name, true, 1))))
@@ -186,11 +276,27 @@ class ProductBomTemplatePostgresTest {
         transaction.execute(tx -> templates.save(7, template,
             new ProductBomTemplateService.SaveTemplate(original, name, true, 2)));
 
+        // Both process templates can use the same color. Their input rows must stay in their own drafts.
+        jdbc.execute("""
+            insert into plm_process(process_id,product_id,process_code,process_name,process_type,parent_process_id,
+                node_code,sequence_no,process_param_json)
+              values(101,7,'UV-ROUTE','UV打印路线','routing',null,null,null,'{"sourceRouteCode":"UV-ROUTE"}'),
+                    (209,7,'UV-NODE','UV打印','operation',101,'UV-NODE',10,'{"operationCode":"UV-PRINT"}');
+            insert into plm_product_bom_route(product_bom_route_id,product_bom_id,product_id,process_id,route_code,route_name,shared_bom_group_code,route_variant_no)
+              values(93,60,7,101,'UV-ROUTE','UV打印路线','UV','BASE');
+            insert into plm_product_bom_route_color(product_bom_id,product_bom_route_id,code_item_id,color_code,color_name)
+              values(60,93,11,'01','标准黑');
+            insert into plm_product_bom_item(product_bom_item_id,product_bom_id,product_bom_route_id,product_id,inventory_id,line_no,item_code,item_name,quantity,unit,uom_code)
+              values(83,60,93,7,20,11,'MAT-A','UV原料',0.02000001,'g','g');
+            insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id)
+              values(83,60,93,101,209);
+            """);
+        var fingerprint = structure.fingerprint(original);
         var otherColor = new ProductProductionColorDecision();
         otherColor.setCodeItemId(12L);
         otherColor.setColorCode("02");
         long draft = transaction.execute(tx -> templates.apply(
-            model, templates.lockTemplate(7,original), List.of(confirmedColor,otherColor)));
+            model, templates.lockTemplate(7,original,100L), List.of(confirmedColor,otherColor),100L));
         var header = bom(draft);
         assertThat(header.getProductId()).isEqualTo(8L);
         assertThat(header.getStatus()).isEqualTo("draft");
@@ -258,10 +364,10 @@ class ProductBomTemplatePostgresTest {
         anotherModel.setFinishedProductCode("NHA4030005401");
         when(productRepository.selectById(9L)).thenReturn(anotherModel);
         long secondDraft = transaction.execute(tx -> templates.apply(
-            anotherModel, templates.lockTemplate(7, original), List.of(confirmedColor)));
+            anotherModel, templates.lockTemplate(7,original,101L), List.of(confirmedColor),101L));
         assertThat(bom(secondDraft).getOutputInventoryCode()).isEqualTo("NHA4030005401");
         assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=? and deleted_flag=0",
-            BigDecimal.class,secondDraft)).isEqualByComparingTo("0.12345678");
+            BigDecimal.class,secondDraft)).isEqualByComparingTo("0.02000001");
         assertThat(structure.fingerprint(original)).isEqualTo(fingerprint);
     }
 

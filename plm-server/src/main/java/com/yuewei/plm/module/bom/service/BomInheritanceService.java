@@ -130,6 +130,10 @@ public class BomInheritanceService {
         }
         LocalDateTime now = LocalDateTime.now();
         ProductBom targetBom = copyBom(source, targetProductId, targetVersionNo, now);
+        if (templateColors != null) {
+            targetBom.setQuantity(source.getQuantity());
+            targetBom.setConversionRate(source.getConversionRate());
+        }
         bomRepository.insert(targetBom);
 
         List<ProductBomRoute> sourceRoutes = routeRepository.selectList(new LambdaQueryWrapper<ProductBomRoute>()
@@ -245,7 +249,7 @@ public class BomInheritanceService {
         target.setSpecification(source.getSpecification());
         target.setLineNo(source.getLineNo());
         target.setQuantity(source.getQuantity());
-        target.setUnit(source.getUnit());
+        target.setUnit(source.getUnit() == null || source.getUnit().isBlank() ? source.getLegacyUnit() : source.getUnit());
         target.setLossRate(source.getLossRate());
         target.setSubstituteFlag(source.getSubstituteFlag());
         target.setUnitCostSnapshot(source.getUnitCostSnapshot());

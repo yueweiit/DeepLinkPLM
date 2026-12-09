@@ -46,14 +46,16 @@ public class ProductBomTemplateService {
         "productSpecificCode", "phoneModelCode", "colorCode", "businessOperationCode",
         "businessOperationCodeManualFlag", "generatedFinishedProductCode", "codeGenerationContext"
     );
+    private static final String ITEM_ON_ROUTE = """
+        case when b.source_type in ('mes_baseline','mes_derivative','mes_candidate','engineering_graph')
+             then exists (select 1 from plm_bom_item_target t where t.product_bom_item_id=i.product_bom_item_id
+                           and t.product_bom_route_id=r.product_bom_route_id)
+             else i.product_bom_route_id=r.product_bom_route_id end
+        """;
     private static final String ROUTE_HAS_MATERIALS = """
         exists (select 1 from plm_product_bom_item i
-                 where i.product_bom_id=b.product_bom_id and i.deleted_flag=0
-                   and case when b.source_type in ('mes_baseline','mes_derivative','mes_candidate','engineering_graph')
-                     then exists (select 1 from plm_bom_item_target t where t.product_bom_item_id=i.product_bom_item_id
-                                    and t.product_bom_route_id=r.product_bom_route_id)
-                     else i.product_bom_route_id=r.product_bom_route_id end)
-        """;
+                 where i.product_bom_id=b.product_bom_id and i.deleted_flag=0 and
+        """ + ITEM_ON_ROUTE + ")";
     private final JdbcTemplate jdbc;
     private final ProductBomRepository boms;
     private final ProcessRouteService processes;
@@ -63,7 +65,11 @@ public class ProductBomTemplateService {
     private final PilotAccessService access;
     private final ObjectMapper json;
 
-    public record Option(long bomId, String name, String versionNo, String colors, String routeName, String templateName) {}
+    public record Option(long bomId, String name, String versionNo, String colors, String routeName, String templateName, Long processId, String routeCode, boolean defaultForRoute, boolean defaultForProduct) {}
+    public record ProductTemplate(long productId, String productName, String productCode, Long defaultBomId) {}
+    public record DefaultSelection(@Positive long sourceBomId, @Positive long processId) {}
+    public record Material(long itemId, long routeId, String routeName, String nodeName, String code, String name, String quantity, String unit) {}
+    public record Preview(String outputQuantity,List<Material> items) {}
     public record ConfiguredTemplate(long templateId, long sourceBomId, String templateName,
                                      String bomName, String versionNo, boolean enabled, int revision) {}
     public record Configuration(List<ConfiguredTemplate> templates, List<Option> sources) {}
@@ -74,16 +80,16 @@ public class ProductBomTemplateService {
     private record CopiedProcess(long id, String code, String name, Map<Long, Long> nodes) {}
 
     @Transactional(readOnly = true)
-    public List<Option> options(long productId) {
+    public List<Option> options(long productId, boolean byRoute) {
         authorize(productId);
-        return available(productId, true);
+        return available(productId, true, byRoute);
     }
 
     @Transactional(readOnly = true)
     public Configuration configuration(long productId) {
         authorize(productId);
         requireProductLine(productId);
-        return new Configuration(configured(productId), available(productId, false));
+        return new Configuration(configured(productId), available(productId, false, true));
     }
 
     @Transactional
@@ -98,7 +104,7 @@ public class ProductBomTemplateService {
             .filter(template -> template.templateId() == templateId).findFirst()
             .orElseThrow(() -> invalid("模板不存在或不属于所选产品"));
         if (existing == null || existing.sourceBomId() != input.sourceBomId() || input.enabled()) {
-            require(available(productId, false).stream().anyMatch(option -> option.bomId() == input.sourceBomId()),
+            require(available(productId, false, true).stream().anyMatch(option -> option.bomId() == input.sourceBomId()),
                 "请选择该产品可套用的通用 BOM 版本");
         }
         String name = input.templateName().strip();
@@ -123,21 +129,21 @@ public class ProductBomTemplateService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public ProductBom lockTemplate(long parentId, long templateId) {
+    public ProductBom lockTemplate(long parentId, long templateId, Long processId) {
         authorize(parentId);
         requireSourceProduct(parentId, templateId);
         BomConfirmationState.lock(jdbc, templateId);
-        require(available(parentId, true).stream().anyMatch(option -> option.bomId() == templateId),
+        require(available(parentId, true, processId!=null).stream().anyMatch(option -> option.bomId() == templateId && (processId==null || Objects.equals(option.processId(),processId))),
             "所选 BOM 模板已失效或有机型专用料，请重新选择产品通用 BOM");
         return boms.selectById(templateId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public long apply(Product model, ProductBom source, List<ProductProductionColorDecision> colors) {
+    public long apply(Product model, ProductBom source, List<ProductProductionColorDecision> colors, Long processId) {
         require(Objects.equals(source.getProductId(), model.getParentProductId()), "BOM 模板不属于所选产品");
         long templateId = source.getProductBomId();
         boolean graph = BomStructureService.structured(source);
-        var routes = matchingRoutes(templateId, colors);
+        var routes = matchingRoutes(templateId, colors, processId);
         requireMaterials(templateId, routes.keySet(), graph);
         var sourceProcessIds = routes.values().stream().map(SourceRoute::processId).distinct().toList();
         sourceProcessIds.forEach(access::requireProcess);
@@ -186,16 +192,7 @@ public class ProductBomTemplateService {
                 rs.getString(4), rs.getString(5), rs.getBoolean(6), rs.getInt(7)), productId);
     }
 
-    private List<Option> available(long productId, boolean forModel) {
-        // A product template cannot assign another phone's explicitly scoped materials.
-        return jdbc.query("""
-            select b.product_bom_id, b.bom_name, b.version_no, coverage.colors, coverage.route_name, template.template_name
-              from plm_product_bom b join plm_product p using (product_id)
-              left join plm_product_bom_template template
-                on template.product_id=b.product_id and template.source_bom_id=b.product_bom_id
-              join lateral (
-                select string_agg(distinct k.code_name, ' / ' order by k.code_name) as colors,
-                       case when count(distinct r.process_id)=1 then min(r.route_name) end as route_name
+    private static final String ELIGIBLE_ROUTES = """
                   from plm_product_bom_route r
                   join plm_process route on route.process_id=r.process_id and route.process_type='routing'
                   join plm_product_bom_route_color c using (product_bom_route_id)
@@ -209,28 +206,140 @@ public class ProductBomTemplateService {
                  where r.product_bom_id=b.product_bom_id and r.status='active' and r.deleted_flag=0
                    and c.status='active' and c.deleted_flag=0 and route.deleted_flag=0 and route.status<>'archived'
                    and
-            """ + ROUTE_HAS_MATERIALS + """
-              ) coverage on coverage.colors is not null
-             where b.product_id=? and p.product_type='product_line' and p.deleted_flag=0
-               and b.deleted_flag=0 and b.bom_type<>'test'
-               and (not ? or template.enabled or not exists (
-                    select 1 from plm_product_bom_template configured where configured.product_id=b.product_id))
-               and ((b.bom_scope='formal' and b.status='released')
-                    or (b.source_type='mes_baseline' and b.status='frozen' and
-                       (template.template_id is not null or b.product_bom_id in (
-            """ + BomConfirmationState.ACTIVE_MES_BASELINES + """
-                    ))))
-               and not exists (select 1 from plm_bom_item_target t
-                               join plm_product_bom_item i using (product_bom_item_id)
-                               join plm_product_bom_route r on r.product_bom_route_id=t.product_bom_route_id
-                                where t.product_bom_id=b.product_bom_id and t.article_codes is not null
-                                  and i.deleted_flag=0 and r.status='active' and r.deleted_flag=0)
-             order by b.updated_at desc, b.product_bom_id desc
-            """, (rs, row) -> new Option(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
-                rs.getString(6)), productId, forModel);
+            """ + ROUTE_HAS_MATERIALS + "\n";
+
+    // Same-product recipes share a template only when they refer to the same process. MES supplies the preferred route.
+    private static String sourceQuery(String scope, boolean byRoute) {
+        // The original API returns the combined colors of the whole BOM and omits a route when several apply.
+        String groups = byRoute
+            ? "group by r.process_id having count(distinct c.product_bom_route_color_id)=count(distinct k.code_item_id)"
+            : "having count(*)>0";
+        return """
+            with sources as (
+              select b.product_id,b.product_bom_id,b.bom_name,b.version_no,b.bom_code,b.source_type,b.updated_at,template.template_name,
+                     coverage.*,coalesce(pin.source_bom_id=b.product_bom_id,false) as pinned,
+                     exists(select 1 from plm_master_data_source m join plm_process original on original.process_id=m.object_id
+                          and original.product_id=b.product_id where m.source_system='mes' and m.source_kind='product_route_binding'
+                          and m.object_type='process' and (m.object_id=coverage.process_id or m.source_code=coverage.route_code)
+                          and m.source_status='enabled' and m.source_data->>'is_default'='true') as mes_default,
+                     coalesce(template.enabled,not exists(select 1 from plm_product_bom_template x where x.product_id=b.product_id)) as usable,
+                     exists(select 1 from plm_product_bom_route_formal_selection f where f.product_bom_id=b.product_bom_id
+                          and f.product_bom_route_id=any(coverage.route_ids) and f.status='active' and f.deleted_flag=0) as confirmed,
+                     exists(select 1 from plm_product_bom n join plm_product_bom_route_formal_selection f on f.product_bom_id=n.product_bom_id
+                          join plm_product_bom_route newer on newer.product_bom_route_id=f.product_bom_route_id
+                          where n.product_id=b.product_id and n.product_bom_id<>b.product_bom_id and n.deleted_flag=0
+                            and n.status='released' and coalesce(n.source_product_bom_id,n.product_bom_id)=coalesce(b.source_product_bom_id,b.product_bom_id)
+                            and (f.process_id=coverage.process_id or newer.route_code=coverage.route_code)
+                            and newer.deleted_flag=0 and newer.status='active' and f.status='active' and f.deleted_flag=0) as superseded
+                from plm_product_bom b join plm_product p using(product_id)
+                left join plm_product_bom_template template on template.product_id=b.product_id and template.source_bom_id=b.product_bom_id
+                join lateral (
+                  select case when count(distinct r.process_id)=1 then min(r.process_id) end as process_id,
+                         case when count(distinct r.process_id)=1 then min(r.route_code) end as route_code,
+                         case when count(distinct r.process_id)=1 then min(r.route_name) end as route_name,
+                         max(r.binding_priority) as binding_priority,array_agg(distinct r.product_bom_route_id) as route_ids,
+                         min(k.code_value) as first_color,string_agg(distinct k.code_name,' / ' order by k.code_name) as colors
+            """ + ELIGIBLE_ROUTES + groups + """
+
+                     and bool_and(not exists(select 1 from plm_product_bom_item i
+                         where i.product_bom_id=b.product_bom_id and i.deleted_flag=0 and
+            """ + ITEM_ON_ROUTE + """
+                           and (select case when count(*)=0 then i.inventory_id is not null
+                                  else count(*)<>1 or not bool_and(inv.deleted_flag=0 and inv.lifecycle_status='active') end
+                                  from plm_inventory inv where (i.inventory_id is not null and inv.inventory_id=i.inventory_id)
+                                     or (i.inventory_id is null and inv.inventory_code=nullif(trim(i.item_code),''))))
+                     )
+                ) coverage on true
+                left join plm_product_bom_template_default pin on pin.product_id=b.product_id and pin.process_id=coverage.process_id
+               where (%s) and p.product_type='product_line' and p.deleted_flag=0 and b.deleted_flag=0 and b.bom_type<>'test'
+                 and ((b.bom_scope='formal' and b.status='released') or (b.source_type='mes_baseline' and b.status='frozen'
+                      and (template.template_id is not null or pin.source_bom_id=b.product_bom_id or b.product_bom_id in (
+            """.formatted(scope) + BomConfirmationState.ACTIVE_MES_BASELINES + """
+                      ))))
+                 and not exists(select 1 from plm_bom_item_target t join plm_product_bom_item i using(product_bom_item_id)
+                       join plm_product_bom_route r on r.product_bom_route_id=t.product_bom_route_id
+                      where t.product_bom_id=b.product_bom_id and t.article_codes is not null and i.deleted_flag=0
+                        and r.status='active' and r.deleted_flag=0
+            """ + (byRoute ? " and r.process_id=coverage.process_id" : "") + """
+                    )
+            ), by_route as (
+              select sources.*,usable and (pinned or not superseded) and row_number() over(partition by product_id,process_id
+                order by usable desc,pinned desc,superseded,confirmed desc,(source_type='mes_baseline') desc,
+                         binding_priority desc nulls last,first_color,bom_code,product_bom_id)=1 as route_default
+                from sources
+            ), ranked as (
+              select by_route.*, route_default and row_number() over(partition by product_id
+                order by route_default desc,mes_default desc,confirmed desc,(source_type='mes_baseline') desc,
+                         binding_priority desc nulls last,route_code,process_id,product_bom_id)=1 as chosen from by_route)
+            """;
     }
 
-    private Map<Long,SourceRoute> matchingRoutes(long templateId, List<ProductProductionColorDecision> decisions) {
+    private List<Option> available(long productId, boolean forModel, boolean byRoute) {
+        String order = byRoute ? "chosen desc,mes_default desc,route_code,process_id,route_default desc,first_color,bom_code"
+            : "updated_at desc,product_bom_id desc";
+        return jdbc.query(sourceQuery("p.product_id=?",byRoute) + """
+            select product_bom_id,bom_name,version_no,colors,route_name,template_name,process_id,route_code,route_default,chosen
+              from ranked where not ? or usable order by
+            """ + order, (rs,row)->new Option(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),
+                rs.getString(6),rs.getObject(7,Long.class),rs.getString(8),rs.getBoolean(9),rs.getBoolean(10)),productId,forModel);
+    }
+
+    @Transactional(readOnly=true)
+    public List<ProductTemplate> directory() {
+        access.requireEngineeringMaintenance();
+        access.requirePermission("bom:write");
+        String scope=access.visibleSqlClause("product","p.product_id");
+        return jdbc.query(sourceQuery(scope,true) + """
+            select p.product_id,p.product_name,p.product_code,r.product_bom_id
+              from plm_product p left join ranked r on r.product_id=p.product_id and r.chosen
+             where p.product_type='product_line' and p.deleted_flag=0 and (%s)
+             order by r.product_bom_id is null,p.product_name,p.product_id
+            """.formatted(scope),(rs,row)->new ProductTemplate(rs.getLong(1),rs.getString(2),
+                rs.getString(3),rs.getObject(4,Long.class)));
+    }
+
+    @Transactional
+    public void setDefault(long productId,long sourceBomId,long processId) {
+        authorize(productId);
+        requireSourceProduct(productId,sourceBomId);
+        BomConfirmationState.lock(jdbc,sourceBomId);
+        require(available(productId,true,true).stream().anyMatch(option->option.bomId()==sourceBomId && Objects.equals(option.processId(),processId)),
+            "请选择该产品可套用的通用 BOM 版本");
+        jdbc.update("""
+            insert into plm_product_bom_template_default(product_id,process_id,source_bom_id,updated_by) values(?,?,?,?)
+            on conflict(product_id,process_id) do update set source_bom_id=excluded.source_bom_id,
+               updated_by=excluded.updated_by,updated_at=now()
+            """,productId,processId,sourceBomId,access.actor().username());
+    }
+
+    @Transactional(readOnly=true)
+    public Preview preview(long productId,long sourceBomId,long processId) {
+        authorize(productId);
+        require(available(productId,false,true).stream().anyMatch(option->option.bomId()==sourceBomId && Objects.equals(option.processId(),processId)),
+            "请选择该产品可套用的通用 BOM 版本");
+        String output=jdbc.queryForObject("select quantity::text from plm_product_bom where product_bom_id=?",
+            String.class,sourceBomId);
+        var items=jdbc.query("""
+            select i.product_bom_item_id,r.product_bom_route_id,r.route_name,n.process_name,i.item_code,i.item_name,
+                   i.quantity::text,coalesce(nullif(i.uom_code,''),i.unit)
+              from plm_product_bom b
+              join lateral (select distinct r.product_bom_route_id,r.route_name
+            """ + ELIGIBLE_ROUTES + """
+                and r.process_id=?
+              ) r on true
+              join plm_product_bom_item i on i.product_bom_id=b.product_bom_id and i.deleted_flag=0
+              left join plm_bom_item_target t on t.product_bom_item_id=i.product_bom_item_id
+                         and t.product_bom_route_id=r.product_bom_route_id and t.article_codes is null
+              left join plm_process n on n.process_id=t.process_id
+             where b.product_bom_id=? and
+            """ + ITEM_ON_ROUTE + """
+             order by r.product_bom_route_id,i.line_no,i.product_bom_item_id
+            """,(rs,row)->new Material(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5),
+                rs.getString(6),rs.getString(7),rs.getString(8)),processId,sourceBomId);
+        return new Preview(output,items);
+    }
+
+    private Map<Long,SourceRoute> matchingRoutes(long templateId, List<ProductProductionColorDecision> decisions, Long processId) {
         var byId = decisions.stream().filter(color -> color.getCodeItemId() != null)
             .collect(Collectors.toMap(ProductProductionColorDecision::getCodeItemId, color -> color));
         var byCode = decisions.stream().filter(color -> StringUtils.hasText(color.getColorCode()))
@@ -240,13 +349,13 @@ public class ProductBomTemplateService {
               from plm_product_bom_route r join plm_product_bom_route_color c using (product_bom_route_id)
               join plm_product_bom b on b.product_bom_id=r.product_bom_id
               join plm_process p on p.process_id=r.process_id and p.process_type='routing'
-             where r.product_bom_id=? and r.status='active' and r.deleted_flag=0
+             where r.product_bom_id=? and (?::bigint is null or r.process_id=?) and r.status='active' and r.deleted_flag=0
                and c.status='active' and c.deleted_flag=0 and p.deleted_flag=0 and p.status<>'archived'
                and
             """ + ROUTE_HAS_MATERIALS + """
              order by r.product_bom_route_id, c.product_bom_route_color_id
             """, (rs, row) -> new SourceColor(rs.getLong(1), rs.getLong(2), rs.getLong(3),
-                rs.getObject(4,Long.class), rs.getString(5)), templateId);
+                rs.getObject(4,Long.class), rs.getString(5)), templateId,processId,processId);
         var routes = new LinkedHashMap<Long,SourceRoute>();
         var assigned = new HashSet<Long>();
         for (var color : sourceColors) {

@@ -26,7 +26,7 @@ describe('project standard-phone selection',()=>{
       {productId:50,productName:'亮甲 2.0',productCode:'NBA4030',seriesName:'亮甲 2.0',status:'archived'}
     ]})
     products.getProductBomTemplateOptions.mockResolvedValue([
-      {bomId:74,name:'通用用料',templateName:'亮甲通用模板',versionNo:'V3',colors:'紫色',routeName:'染色-无UV打印'}
+      {bomId:74,name:'通用用料',templateName:'亮甲通用模板',versionNo:'V3',colors:'紫色',routeName:'染色-无UV打印',processId:14,routeCode:'NO-UV',defaultForRoute:true,defaultForProduct:true}
     ])
     products.createProduct.mockResolvedValue({productId:88,productCode:'PRD-88',bomDraftId:115})
     const router=await start()
@@ -38,17 +38,30 @@ describe('project standard-phone selection',()=>{
     expect(products.getProductBomTemplateOptions).toHaveBeenCalledWith(50)
     const field=wrapper!.findAllComponents(ElFormItem).find(item=>item.props('label')==='BOM 模板')!
     expect(field.get('option[value="74"]').text()).toBe('亮甲通用模板 · 紫色 · V3')
-    field.getComponent(ElSelect).vm.$emit('update:modelValue',74)
+    expect(field.findAllComponents(ElSelect).at(-1)!.props('modelValue')).toBe(74)
     wrapper!.findComponent({name:'SharedCompatiblePhoneSelector'}).vm.$emit('selected',[phone])
     await flushPromises()
     await wrapper!.findAll('button').find(b=>b.text()==='保存')!.trigger('click')
     await flushPromises()
     expect(products.createProduct).toHaveBeenCalledWith(expect.objectContaining({
-      parentProductId:50,bomTemplateId:74,phoneModelId:72,phoneModelCode:'1217'
+      parentProductId:50,bomTemplateId:74,bomTemplateProcessId:14,phoneModelId:72,phoneModelCode:'1217'
     }))
     expect(router.currentRoute.value).toMatchObject({path:'/projects',query:{
       tab:'in_progress',productId:'88',section:'bom',bomId:'115'
     }})
+  })
+  it('uses the explicitly linked UV process even when another route is the product default',async()=>{
+    products.getProductPage.mockResolvedValue({content:[]})
+    products.getProductDetail.mockResolvedValue({productId:50,basicInfo:{productName:'亮甲 2.0',productType:'product_line',productCode:'NBA4030',status:'archived'}})
+    products.getProductBomTemplateOptions.mockResolvedValue([
+      {bomId:74,processId:14,routeCode:'R-DYE',name:'亮甲',routeName:'染色无 UV',versionNo:'V2',defaultForRoute:true,defaultForProduct:true},
+      {bomId:74,processId:15,routeCode:'R-UV',name:'亮甲',routeName:'染色带 UV',versionNo:'V2',defaultForRoute:true}])
+    await start('/products/create?templateProduct=50&templateBom=74&templateProcess=15')
+    useUserStore().permissions=['*']
+    await flushPromises()
+    expect(products.getProductDetail).toHaveBeenCalledWith(50)
+    const fields=wrapper!.findAllComponents(ElFormItem).find(item=>item.props('label')==='BOM 模板')!.findAllComponents(ElSelect)
+    expect(fields.map(field=>field.props('modelValue'))).toEqual([15,74])
   })
   it.each([['stage=4','pilot'],['step=mold-design','mold-design'],['step=ship','ship']])('fills a missing research code and returns through %s without resaving legacy stages or costs',async(query,step)=>{
     products.getProductDetail.mockResolvedValue({basicInfo:{productCode:'PRD-42',productName:'透甲2.0',productType:'product_line',productFlowMode:'new_product_line',status:'released',productSpecificCode:null,currentStage:'小批量试产',currentStepNo:4,expectedArrivalAt:'2026-11-01T10:00:00'},costBreakdown:[],testItems:[]});

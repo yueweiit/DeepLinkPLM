@@ -150,13 +150,15 @@ public class ProductServiceImpl implements ProductService {
         }
         boolean modelVariant = "model_variant".equals(createDTO.getProductType());
         Long bomTemplateId = createDTO.getBomTemplateId();
+        Long templateProcess = createDTO.getBomTemplateProcessId();
+        if (templateProcess != null && bomTemplateId == null) throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "请选择工艺模板的配方");
         if (bomTemplateId != null && !modelVariant) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "BOM 模板适用于新型号项目");
         }
         Product parent = modelVariant ? requireVariantParent(createDTO.getParentProductId(), bomTemplateId != null) : null;
         // MES imports take the same advisory lock before writing product and BOM tables.
         ProductBom bomTemplate = bomTemplateId == null ? null
-            : productBomTemplates.lockTemplate(parent.getProductId(), bomTemplateId);
+            : productBomTemplates.lockTemplate(parent.getProductId(), bomTemplateId, templateProcess);
         Map<String,Object> selectedPhone=validateSelectedPhone(createDTO);
         if (modelVariant) {
             productSalesPolicy.requireOnSale(List.of(parent.getProductId()));
@@ -225,7 +227,7 @@ public class ProductServiceImpl implements ProductService {
             createVariantColorSnapshots(product, parent, inheritedColors, createDTO.getCreatedBy(), now);
             if (bomTemplate != null) {
                 if (pilotAccessService != null) pilotAccessService.grantCreatedProduct(product.getProductId());
-                bomDraftId = productBomTemplates.apply(product, bomTemplate, inheritedColors);
+                bomDraftId = productBomTemplates.apply(product, bomTemplate, inheritedColors, templateProcess);
             } else {
                 List<String> inheritedColorNames = inheritedColors.stream()
                     .map(ProductProductionColorDecision::getColorName)

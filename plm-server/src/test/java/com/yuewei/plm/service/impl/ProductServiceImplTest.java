@@ -440,19 +440,19 @@ class ProductServiceImplTest {
         var access = (com.yuewei.plm.module.pilot.PilotAccessService)
             org.springframework.test.util.ReflectionTestUtils.getField(fixture.service(), "pilotAccessService");
         when(fixture.phones().requireSelectedPhone(72L, null, "1217", "Apple iPhone 18 Pro")).thenReturn(Map.of("codeItemId", 317L));
-        when(templates.lockTemplate(5L, 50L)).thenReturn(template);
-        when(templates.apply(Mockito.any(Product.class), Mockito.eq(template), Mockito.anyList())).thenReturn(80L);
+        when(templates.lockTemplate(5L, 50L, null)).thenReturn(template);
+        when(templates.apply(Mockito.any(Product.class), Mockito.eq(template), Mockito.anyList(), Mockito.isNull())).thenReturn(80L);
         var dto = selectedPhoneDto();
         dto.setBomTemplateId(50L);
 
         assertThat(fixture.service().create(dto).getBomDraftId()).isEqualTo(80L);
 
         var order = Mockito.inOrder(templates, fixture.products(), access);
-        order.verify(templates).lockTemplate(5L, 50L);
+        order.verify(templates).lockTemplate(5L, 50L, null);
         var saved = ArgumentCaptor.forClass(Product.class);
         order.verify(fixture.products()).insert(saved.capture());
         order.verify(access).grantCreatedProduct(20L);
-        order.verify(templates).apply(Mockito.eq(saved.getValue()), Mockito.eq(template), Mockito.anyList());
+        order.verify(templates).apply(Mockito.eq(saved.getValue()), Mockito.eq(template), Mockito.anyList(), Mockito.isNull());
         assertThat(saved.getValue().getPhoneModelCode()).isEqualTo("1217");
     }
     @Test void selectedStandardPhonePersistsStableIdentityOriginalCodeAndRealActorAudit() {
