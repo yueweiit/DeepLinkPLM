@@ -24,7 +24,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -58,7 +63,12 @@ public class ProductBomTemplateService {
     private final PilotAccessService access;
     private final ObjectMapper json;
 
-    public record Option(long bomId, String name, String versionNo, String colors, String routeName) {}
+    public record Option(long bomId, String name, String versionNo, String colors, String routeName, String templateName) {}
+    public record ConfiguredTemplate(long templateId, long sourceBomId, String templateName,
+                                     String bomName, String versionNo, boolean enabled, int revision) {}
+    public record Configuration(List<ConfiguredTemplate> templates, List<Option> sources) {}
+    public record SaveTemplate(@Positive long sourceBomId, @NotBlank @Size(max = 120) String templateName,
+                               @NotNull Boolean enabled, @Positive Integer revision) {}
     private record SourceColor(long id, long routeId, long processId, Long codeId, String code) {}
     private record SourceRoute(long processId, List<ProductBomRouteColor> colors) {}
     private record CopiedProcess(long id, String code, String name, Map<Long, Long> nodes) {}
@@ -66,14 +76,58 @@ public class ProductBomTemplateService {
     @Transactional(readOnly = true)
     public List<Option> options(long productId) {
         authorize(productId);
-        return available(productId);
+        return available(productId, true);
+    }
+
+    @Transactional(readOnly = true)
+    public Configuration configuration(long productId) {
+        authorize(productId);
+        requireProductLine(productId);
+        return new Configuration(configured(productId), available(productId, false));
+    }
+
+    @Transactional
+    public long save(long productId, Long templateId, SaveTemplate input) {
+        authorize(productId);
+        requireProductLine(productId);
+        require(input != null && input.sourceBomId() > 0 && StringUtils.hasText(input.templateName())
+            && input.templateName().strip().length() <= 120 && input.enabled() != null, "请填写模板名称并选择来源 BOM");
+        requireSourceProduct(productId, input.sourceBomId());
+        BomConfirmationState.lock(jdbc, input.sourceBomId());
+        var existing = templateId == null ? null : configured(productId).stream()
+            .filter(template -> template.templateId() == templateId).findFirst()
+            .orElseThrow(() -> invalid("模板不存在或不属于所选产品"));
+        if (existing == null || existing.sourceBomId() != input.sourceBomId() || input.enabled()) {
+            require(available(productId, false).stream().anyMatch(option -> option.bomId() == input.sourceBomId()),
+                "请选择该产品可套用的通用 BOM 版本");
+        }
+        String name = input.templateName().strip();
+        String operator = access.actor().username();
+        try {
+            if (existing == null) {
+                return Objects.requireNonNull(jdbc.queryForObject("""
+                    insert into plm_product_bom_template(product_id,source_bom_id,template_name,enabled,updated_by)
+                    values (?,?,?,?,?) returning template_id
+                    """, Long.class, productId, input.sourceBomId(), name, input.enabled(), operator));
+            }
+            int changed = jdbc.update("""
+                update plm_product_bom_template
+                   set source_bom_id=?,template_name=?,enabled=?,revision=revision+1,updated_at=now(),updated_by=?
+                 where template_id=? and product_id=? and revision=?
+                """, input.sourceBomId(), name, input.enabled(), operator, templateId, productId, input.revision());
+            require(changed == 1, "模板配置已更新，请重新打开后保存");
+            return templateId;
+        } catch (DuplicateKeyException duplicate) {
+            throw invalid("这个 BOM 版本已经配置为模板");
+        }
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public ProductBom lockTemplate(long parentId, long templateId) {
         authorize(parentId);
+        requireSourceProduct(parentId, templateId);
         BomConfirmationState.lock(jdbc, templateId);
-        require(available(parentId).stream().anyMatch(option -> option.bomId() == templateId),
+        require(available(parentId, true).stream().anyMatch(option -> option.bomId() == templateId),
             "所选 BOM 模板已失效或有机型专用料，请重新选择产品通用 BOM");
         return boms.selectById(templateId);
     }
@@ -111,11 +165,34 @@ public class ProductBomTemplateService {
         access.requireProduct(productId);
     }
 
-    private List<Option> available(long productId) {
+    private void requireProductLine(long productId) {
+        require(Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_product where product_id=? and product_type='product_line' and deleted_flag=0)
+            """, Boolean.class, productId)), "请选择产品系列");
+    }
+
+    private void requireSourceProduct(long productId, long sourceBomId) {
+        require(Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_product_bom where product_bom_id=? and product_id=?)
+            """, Boolean.class, sourceBomId, productId)), "请选择该产品可套用的通用 BOM 版本");
+    }
+
+    private List<ConfiguredTemplate> configured(long productId) {
+        return jdbc.query("""
+            select t.template_id,t.source_bom_id,t.template_name,b.bom_name,b.version_no,t.enabled,t.revision
+              from plm_product_bom_template t join plm_product_bom b on b.product_bom_id=t.source_bom_id
+             where t.product_id=? order by t.enabled desc,t.template_name,t.template_id
+            """, (rs, row) -> new ConfiguredTemplate(rs.getLong(1), rs.getLong(2), rs.getString(3),
+                rs.getString(4), rs.getString(5), rs.getBoolean(6), rs.getInt(7)), productId);
+    }
+
+    private List<Option> available(long productId, boolean forModel) {
         // A product template cannot assign another phone's explicitly scoped materials.
         return jdbc.query("""
-            select b.product_bom_id, b.bom_name, b.version_no, coverage.colors, coverage.route_name
+            select b.product_bom_id, b.bom_name, b.version_no, coverage.colors, coverage.route_name, template.template_name
               from plm_product_bom b join plm_product p using (product_id)
+              left join plm_product_bom_template template
+                on template.product_id=b.product_id and template.source_bom_id=b.product_bom_id
               join lateral (
                 select string_agg(distinct k.code_name, ' / ' order by k.code_name) as colors,
                        case when count(distinct r.process_id)=1 then min(r.route_name) end as route_name
@@ -136,17 +213,21 @@ public class ProductBomTemplateService {
               ) coverage on coverage.colors is not null
              where b.product_id=? and p.product_type='product_line' and p.deleted_flag=0
                and b.deleted_flag=0 and b.bom_type<>'test'
+               and (not ? or template.enabled or not exists (
+                    select 1 from plm_product_bom_template configured where configured.product_id=b.product_id))
                and ((b.bom_scope='formal' and b.status='released')
-                    or (b.source_type='mes_baseline' and b.status='frozen' and b.product_bom_id in (
+                    or (b.source_type='mes_baseline' and b.status='frozen' and
+                       (template.template_id is not null or b.product_bom_id in (
             """ + BomConfirmationState.ACTIVE_MES_BASELINES + """
-                    )))
+                    ))))
                and not exists (select 1 from plm_bom_item_target t
                                join plm_product_bom_item i using (product_bom_item_id)
                                join plm_product_bom_route r on r.product_bom_route_id=t.product_bom_route_id
                                 where t.product_bom_id=b.product_bom_id and t.article_codes is not null
                                   and i.deleted_flag=0 and r.status='active' and r.deleted_flag=0)
              order by b.updated_at desc, b.product_bom_id desc
-            """, (rs, row) -> new Option(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)), productId);
+            """, (rs, row) -> new Option(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
+                rs.getString(6)), productId, forModel);
     }
 
     private Map<Long,SourceRoute> matchingRoutes(long templateId, List<ProductProductionColorDecision> decisions) {

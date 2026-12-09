@@ -42,6 +42,7 @@ const menuGroups: MenuGroup[] = [
   { title: '工程资料', items: [
     { path: '/files', title: '图纸与 3D 文件', icon: 'FolderOpened', permission: 'file:read' },
     { path: '/bom', title: 'BOM 管理', icon: 'List', permission: 'product:view' },
+    { path: '/bom-templates', title: 'BOM 模板', icon: 'DocumentCopy', permission: 'bom:write' },
     { path: '/processes', title: '工艺管理', icon: 'Connection', permission: 'process:view' }
   ] },
   { title: '费用管理', items: [
@@ -87,6 +88,7 @@ const visibleMenus = computed(() =>
       ...group,
       items: group.items.filter((item) => (userStore.hasPermission(item.permission) || item.path === '/samples' && canAccessLocalSamples(userStore))
         && (item.path !== '/partner-selections' || !external.value)
+        && (item.path !== '/bom-templates' || userStore.canConfigureBomTemplates)
         && (!RESEARCH_BUSINESS.some(entry=>entry.path===item.path) || userStore.hasPermission('project:view'))
         && (item.path !== '/market-watch' || appStore.phoneWatchEnabled || appStore.moldApplicationEnabled)
         && (item.path !== '/mold-applications' || appStore.moldApplicationEnabled)

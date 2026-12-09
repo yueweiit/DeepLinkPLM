@@ -26,7 +26,7 @@ describe('project standard-phone selection',()=>{
       {productId:50,productName:'亮甲 2.0',productCode:'NBA4030',seriesName:'亮甲 2.0',status:'archived'}
     ]})
     products.getProductBomTemplateOptions.mockResolvedValue([
-      {bomId:74,name:'通用用料',versionNo:'V3',colors:'紫色',routeName:'染色-无UV打印'}
+      {bomId:74,name:'通用用料',templateName:'亮甲通用模板',versionNo:'V3',colors:'紫色',routeName:'染色-无UV打印'}
     ])
     products.createProduct.mockResolvedValue({productId:88,productCode:'PRD-88',bomDraftId:115})
     const router=await start()
@@ -37,7 +37,7 @@ describe('project standard-phone selection',()=>{
     await flushPromises()
     expect(products.getProductBomTemplateOptions).toHaveBeenCalledWith(50)
     const field=wrapper!.findAllComponents(ElFormItem).find(item=>item.props('label')==='BOM 模板')!
-    expect(field.get('option[value="74"]').text()).toBe('紫色 · 染色-无UV打印 · 通用用料 · V3')
+    expect(field.get('option[value="74"]').text()).toBe('亮甲通用模板 · 紫色 · V3')
     field.getComponent(ElSelect).vm.$emit('update:modelValue',74)
     wrapper!.findComponent({name:'SharedCompatiblePhoneSelector'}).vm.$emit('selected',[phone])
     await flushPromises()
