@@ -126,8 +126,34 @@ def encode(v):
  if isinstance(v,Decimal):return str(v)
  if isinstance(v,(date,datetime)):return v.isoformat()
  raise TypeError(type(v).__name__)
-async def main():
+async def product_data(rows,codes):
  out={}
+ params={'codes':codes}
+ out['products']=await rows('select * from mes_product where product_code=any(:codes) order by product_code',params)
+ out['boms']=await rows("""select b.* from bom_main b where b.is_active and
+  (b.parent_code=any(:codes) or exists(select 1 from mes_product_bom_binding r
+    where r.bom_code=b.bom_code and r.product_code=any(:codes) and r.status='enabled'))
+  order by b.bom_code""",params)
+ bp={'boms':[b['bom_code'] for b in out['boms']]}
+ out['bom_items']=await rows('select * from bom_child where bom_code=any(:boms) order by bom_code,line_no,id',bp)
+ out['bom_bindings']=await rows("select * from mes_product_bom_binding where bom_code=any(:boms) and status='enabled' order by id",bp)
+ out['bom_process_mappings']=await rows('select * from mes_bom_process_mapping where bom_code=any(:boms) order by id',bp)
+ out['route_bindings']=await rows("select * from product_route_binding where product_code=any(:codes) and status='enabled' order by id",params)
+ rp={'routes':sorted({r['route_code'] for r in out['route_bindings']})}
+ out['routes']=await rows('select * from process_flows where route_code=any(:routes) order by route_code',rp)
+ out['nodes']=await rows('select * from process_flow_steps where route_code=any(:routes) order by route_code,step_no,id',rp)
+ out['edges']=await rows('select * from process_flow_step_edges where route_code=any(:routes) order by route_code,id',rp)
+ op={'operations':sorted({n['operation_code'] for n in out['nodes']})}
+ out['operations']=await rows('select * from operation_templates where operation_code=any(:operations) order by operation_code',op)
+ mp={'materials':sorted({r['child_code_normalized'] or r['child_code'] for r in out['bom_items']})}
+ out['materials']=await rows('select * from material_items where material_code=any(:materials) order by material_code',mp)
+ out['unit_projections']=await rows("select record_key,external_values->'quantity_unit_projection' as projection from mes_master_data_override where table_name='material_items' and record_key=any(:materials) and external_values ? 'quantity_unit_projection' order by record_key",mp)
+ out['effective_units']={m['material_code']:effective_material_unit(m['material_code'],m['unit']) for m in out['materials']}
+ out['item_codes']=await rows('select * from mes_product_item_code where product_code=any(:codes) or base_code=any(:materials) order by base_code',{**params,**mp})
+ ip={'bases':[r['base_code'] for r in out['item_codes']]}
+ out['item_colors']=await rows('select * from mes_product_item_color where base_code=any(:bases) order by base_code,color_code',ip)
+ return out
+async def main():
  async with engine.connect() as c:
   tx=await c.begin()
   try:
@@ -136,34 +162,16 @@ async def main():
    async def rows(sql,params=None):
     value=(await c.execute(sa.text(sql),params or {})).mappings().all()
     return [dict(x) for x in value]
-   params={'codes':codes}
-   out['products']=await rows('select * from mes_product where product_code=any(:codes) order by product_code',params)
-   out['boms']=await rows("""select b.* from bom_main b where b.is_active and
-    (b.parent_code=any(:codes) or exists(select 1 from mes_product_bom_binding r
-      where r.bom_code=b.bom_code and r.product_code=any(:codes) and r.status='enabled'))
-    order by b.bom_code""",params)
-   bp={'boms':[b['bom_code'] for b in out['boms']]}
-   out['bom_items']=await rows('select * from bom_child where bom_code=any(:boms) order by bom_code,line_no,id',bp)
-   out['bom_bindings']=await rows("select * from mes_product_bom_binding where bom_code=any(:boms) and status='enabled' order by id",bp)
-   out['bom_process_mappings']=await rows('select * from mes_bom_process_mapping where bom_code=any(:boms) order by id',bp)
-   out['route_bindings']=await rows("select * from product_route_binding where product_code=any(:codes) and status='enabled' order by id",params)
-   rp={'routes':sorted({r['route_code'] for r in out['route_bindings']})}
-   out['routes']=await rows('select * from process_flows where route_code=any(:routes) order by route_code',rp)
-   out['nodes']=await rows('select * from process_flow_steps where route_code=any(:routes) order by route_code,step_no,id',rp)
-   out['edges']=await rows('select * from process_flow_step_edges where route_code=any(:routes) order by route_code,id',rp)
-   op={'operations':sorted({n['operation_code'] for n in out['nodes']})}
-   out['operations']=await rows('select * from operation_templates where operation_code=any(:operations) order by operation_code',op)
-   mp={'materials':sorted({r['child_code_normalized'] or r['child_code'] for r in out['bom_items']})}
-   out['materials']=await rows('select * from material_items where material_code=any(:materials) order by material_code',mp)
-   out['unit_projections']=await rows("select record_key,external_values->'quantity_unit_projection' as projection from mes_master_data_override where table_name='material_items' and record_key=any(:materials) and external_values ? 'quantity_unit_projection' order by record_key",mp)
-   out['effective_units']={m['material_code']:effective_material_unit(m['material_code'],m['unit']) for m in out['materials']}
-   out['item_codes']=await rows('select * from mes_product_item_code where product_code=any(:codes) or base_code=any(:materials) order by base_code',{**params,**mp})
-   ip={'bases':[r['base_code'] for r in out['item_codes']]}
-   out['item_colors']=await rows('select * from mes_product_item_color where base_code=any(:bases) order by base_code,color_code',ip)
-   tables=['mes_product','mes_product_item_code','mes_product_item_color','material_items','bom_main','bom_child','mes_product_bom_binding','mes_bom_process_mapping','operation_templates','process_flows','process_flow_steps','process_flow_step_edges','product_route_binding']
-   out['schema']=await rows("select table_name,column_name,udt_name,is_nullable,numeric_precision,numeric_scale,column_default from information_schema.columns where table_schema='public' and table_name=any(:tables) order by table_name,ordinal_position",{'tables':tables})
-   out['constraints']=await rows("select t.relname as table_name,c.conname as name,pg_get_constraintdef(c.oid) as definition from pg_constraint c join pg_class t on t.oid=c.conrelid join pg_namespace n on n.oid=t.relnamespace where n.nspname='public' and t.relname=any(:tables) order by t.relname,c.conname",{'tables':tables})
-   out['snapshot']=await rows('select now() as transaction_time,txid_current_snapshot()::text as transaction_snapshot')
+   stamp=await rows('select now() as transaction_time,txid_current_snapshot()::text as transaction_snapshot')
+   if len(sys.argv)>2 and sys.argv[2]=='by-product':
+    # Each partition includes foreign bindings so the PLM ownership check still sees shared recipes.
+    out={'capturedAt':stamp[0]['transaction_time'],'products':{code:await product_data(rows,[code]) for code in codes}}
+   else:
+    out=await product_data(rows,codes)
+    tables=['mes_product','mes_product_item_code','mes_product_item_color','material_items','bom_main','bom_child','mes_product_bom_binding','mes_bom_process_mapping','operation_templates','process_flows','process_flow_steps','process_flow_step_edges','product_route_binding']
+    out['schema']=await rows("select table_name,column_name,udt_name,is_nullable,numeric_precision,numeric_scale,column_default from information_schema.columns where table_schema='public' and table_name=any(:tables) order by table_name,ordinal_position",{'tables':tables})
+    out['constraints']=await rows("select t.relname as table_name,c.conname as name,pg_get_constraintdef(c.oid) as definition from pg_constraint c join pg_class t on t.oid=c.conrelid join pg_namespace n on n.oid=t.relnamespace where n.nspname='public' and t.relname=any(:tables) order by t.relname,c.conname",{'tables':tables})
+    out['snapshot']=stamp
   finally:await tx.rollback()
  print(json.dumps(out,ensure_ascii=False,default=encode))
  await engine.dispose()
@@ -253,8 +261,9 @@ def mes_command(*args):
     return shlex.join(['python3', '-c', MES_API_REMOTE, *args])
 
 
-def read_mes(codes, host, control, env, password_file, timeout=180):
-    return ssh(control, host, mes_command(json.dumps(codes)), MES_REMOTE, env, password_file, timeout)
+def read_mes(codes, host, control, env, password_file, timeout=180, by_product=False):
+    args = [json.dumps(codes), 'by-product'] if by_product else [json.dumps(codes)]
+    return ssh(control, host, mes_command(*args), MES_REMOTE, env, password_file, timeout)
 
 
 def private_json(path, value):
@@ -306,17 +315,23 @@ def main():
     outputs.add_argument('--output', type=Path)
     outputs.add_argument('--output-root', type=Path)
     outputs.add_argument('--mes-product', help='Return one product’s MES data on stdout')
+    outputs.add_argument('--mes-batch', help='Return a MES BOM partition per product code in a JSON list')
     parser.add_argument('--interval-seconds', type=int, default=0)
     args = parser.parse_args()
     if args.interval_seconds < 0 or 0 < args.interval_seconds < 60:
         parser.error('Interval must be zero or at least 60 seconds')
     if args.interval_seconds and not args.output_root:
         parser.error('Scheduled export requires --output-root')
-    if args.mes_product:
+    if args.mes_product is not None or args.mes_batch is not None:
+        batch = args.mes_batch is not None
+        codes = json.loads(args.mes_batch) if batch else [args.mes_product]
+        if not isinstance(codes, list) or not codes or not all(isinstance(code, str) and code.strip() for code in codes):
+            parser.error('Expected nonempty MES product codes')
         with ssh_environment(args.password_file) as env:
-            mes = read_mes([args.mes_product], args.ssh_host, args.ssh_control, env, args.password_file, timeout=45)
-        captured_at = mes['snapshot'][0]['transaction_time']
-        print(json.dumps({'capturedAt': captured_at, 'mes': mes}, ensure_ascii=False, default=str))
+            mes = read_mes(list(dict.fromkeys(codes)), args.ssh_host, args.ssh_control, env,
+                           args.password_file, timeout=45, by_product=batch)
+        result = mes if batch else {'capturedAt': mes['snapshot'][0]['transaction_time'], 'mes': mes}
+        print(json.dumps(result, ensure_ascii=False, default=str))
         return
     while True:
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')

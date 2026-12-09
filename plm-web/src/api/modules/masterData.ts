@@ -33,8 +33,18 @@ export async function getBomConfirmationScope(sourceId:string,bomId:number,route
 }
 export interface CurrentSkuDetail {source:Record<string,unknown>;objectType:'product'|'partner';objectId:number;manufacturing:ScopedRecipe[]}
 export async function getMasterDataStatus(){return unwrapResponse<MasterDataStatus>(await request.get('/master-data/status'))}
+export interface MesBomRefreshResult {
+  sourceVersions: number; newVersions: number; retiredSources: number
+  newCandidateBoms?: number; newCandidateRoutes?: number; candidateBoms?: number; missingRoutes?: string[]
+}
+export interface MesBomProductResult {
+  productId: number; productName: string; seriesCode: string; result?: MesBomRefreshResult | null; error?: string | null
+}
+export async function refreshAllMesBoms() {
+  return unwrapResponse<MesBomProductResult[]>(await request.post('/products/boms/refresh-mes', null, { timeout: 130000 }))
+}
 export async function refreshMesBoms(productId: number) {
-  return unwrapResponse<{sourceVersions: number; newVersions: number; retiredSources: number}>(
+  return unwrapResponse<MesBomRefreshResult>(
     await request.post('/products/' + productId + '/boms/refresh-mes', null, { timeout: 65000 })
   )
 }

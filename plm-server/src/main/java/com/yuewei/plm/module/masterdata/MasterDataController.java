@@ -23,6 +23,10 @@ public class MasterDataController {
     public ResponseVO<?> refreshMesBoms(@PathVariable long productId,HttpServletRequest request){
         return response(mesBoms.refresh(productId,request),request);
     }
+    @PostMapping("/products/boms/refresh-mes")
+    public ResponseVO<?> refreshAllMesBoms(HttpServletRequest request) {
+        return response(mesBoms.refreshAll(request),request);
+    }
     @GetMapping("/master-data/snapshots") public ResponseVO<?> snapshots(HttpServletRequest request){access.requireAdministrator();return response(store.available(),request);}
     @PostMapping("/master-data/preview") public ResponseVO<?> preview(@RequestBody MasterDataImportService.PreviewRequest input,HttpServletRequest request){return response(imports.preview(input),request);}
     @PostMapping("/master-data/commit") public ResponseVO<?> commit(@RequestBody MasterDataImportService.CommitRequest input,HttpServletRequest request){return response(imports.commit(input,request),request);}

@@ -12,6 +12,7 @@ import {
 } from '@/api/modules/product'
 import { getProductMasters, type ProductMasterRecord } from '@/api/modules/productMasterData'
 import { t } from '@/locales'
+import MesBomBatchSync from './components/MesBomBatchSync.vue'
 
 const productId = ref<number>()
 const products = ref<ProductMasterRecord[]>([])
@@ -130,6 +131,7 @@ onMounted(() => void searchProducts())
         </el-select>
       </div>
       <div class="template-actions">
+        <MesBomBatchSync :disabled="saving" @changed="loadConfiguration" />
         <el-button :icon="Refresh" circle :aria-label="t('刷新')" :disabled="!productId || saving || loading" @click="loadConfiguration" />
         <el-button type="primary" :icon="Plus" :disabled="!catalog?.sources.length || saving" @click="open()">
           {{ t('新增模板') }}

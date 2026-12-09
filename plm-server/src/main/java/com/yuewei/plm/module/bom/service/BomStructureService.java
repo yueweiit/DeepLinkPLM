@@ -24,7 +24,7 @@ import static com.yuewei.plm.module.masterdata.MasterDataSnapshot.*;
 public class BomStructureService {
     private final JdbcTemplate jdbc;private final ObjectMapper json;private final PilotAccessService access;
     private final ProductBomRepository boms;private final OperationLogService audit;
-    public static boolean sourceScoped(ProductBom bom){return Set.of("mes_baseline","mes_derivative").contains(Objects.toString(bom.getSourceType(),""));}
+    public static boolean sourceScoped(ProductBom bom){return Set.of("mes_baseline","mes_derivative","mes_candidate").contains(Objects.toString(bom.getSourceType(),""));}
     public static boolean structured(ProductBom bom){return sourceScoped(bom)||"engineering_graph".equals(bom.getSourceType());}
     record TemplateRoute(long sourceRouteId,long processId,String routeCode,String routeName,
                          Map<Long,Long> nodes,List<ProductBomRouteColor> colors) {}
@@ -52,7 +52,7 @@ public class BomStructureService {
         var overrides=draftFields(source,source.getProductId(),version);
         overrides.put("source_product_bom_id",family);
         if(sourceScoped(source))overrides.put("source_baseline_bom_id",jdbc.queryForObject("""
-            select case when source_type='mes_baseline' then product_bom_id
+            select case when source_type in ('mes_baseline','mes_candidate') then product_bom_id
                         else coalesce(source_baseline_bom_id,source_product_bom_id) end
             from plm_product_bom where product_bom_id=?
             """,Long.class,source.getProductBomId()));

@@ -20,6 +20,15 @@ import org.mockito.Mockito;
 
 class ProcessOperationMasterServiceImplTest {
 
+    @Test void mesCandidateOperationSnapshotsCannotBeArchivedFromTheMasterLibrary() {
+        ProcessRepository repo=mock(ProcessRepository.class);
+        var entity=new ProcessEntity();entity.setProcessId(17L);entity.setProductId(8L);entity.setDeletedFlag(0);
+        entity.setProcessType("operation_master");entity.setProcessParamJson("{\"_mesCandidateOperation\":true}");
+        when(repo.selectById(17L)).thenReturn(entity);
+        var service=new ProcessOperationMasterServiceImpl(repo,mock(OperationLogService.class),new ObjectMapper());
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->service.archive(17L)).hasMessageContaining("只读");
+    }
+
     @Test
     void createOperationMasterStoresProcessMetadataAndReturnsDraftMaster() {
         ProcessRepository processRepository = mock(ProcessRepository.class);

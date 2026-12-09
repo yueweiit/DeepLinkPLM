@@ -514,7 +514,7 @@ watch(() => [props.projectId,props.initialBomId] as const, async () => {
       :money-readable="canReadMoney"
       :money-editable="canWriteMoney"
       :structured="isEngineeringFormat"
-      :source-scoped="selectedBom?.sourceType === 'mes_derivative'"
+      :source-scoped="['mes_derivative', 'mes_candidate'].includes(selectedBom?.sourceType || '')"
       :process-template-available="canApplyProcessTemplate"
       :process-template-loading="routeTemplateLoading"
       @save="saveRoutes"

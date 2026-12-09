@@ -486,7 +486,7 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         if (master == null || Integer.valueOf(1).equals(master.getDeletedFlag())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "operation master not found");
         }
-        if (!TYPE_OPERATION_MASTER.equals(master.getProcessType())) {
+        if (!TYPE_OPERATION_MASTER.equals(master.getProcessType()) || ProcessOperationMasterServiceImpl.isMesCandidateOperation(master,objectMapper)) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "selected process is not operation master");
         }
         if (!List.of("confirmed", "locked").contains(master.getStatus())) {

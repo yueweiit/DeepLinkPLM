@@ -41,6 +41,7 @@ public class ProcessOperationMasterServiceImpl implements ProcessOperationMaster
     public List<ProcessOperationMasterVO> list(String keyword, String processCategory, String operationType, String status) {
         LambdaQueryWrapper<ProcessEntity> wrapper = new LambdaQueryWrapper<ProcessEntity>()
             .eq(ProcessEntity::getProcessType, TYPE_OPERATION_MASTER)
+            .apply("not jsonb_exists(coalesce(process_param_json::jsonb,'{}'::jsonb),'_mesCandidateOperation')")
             .eq(ProcessEntity::getDeletedFlag, 0);
         if (StringUtils.hasText(keyword)) {
             wrapper.and(inner -> inner
@@ -128,7 +129,15 @@ public class ProcessOperationMasterServiceImpl implements ProcessOperationMaster
         if (entity == null || Integer.valueOf(1).equals(entity.getDeletedFlag()) || !TYPE_OPERATION_MASTER.equals(entity.getProcessType())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "operation master not found");
         }
+        if (isMesCandidateOperation(entity,objectMapper))
+            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"MES 候选工艺的工序快照只读");
         return entity;
+    }
+
+    static boolean isMesCandidateOperation(ProcessEntity entity,ObjectMapper json) {
+        if (entity.getProductId()==null || !StringUtils.hasText(entity.getProcessParamJson())) return false;
+        try { return json.readTree(entity.getProcessParamJson()).path("_mesCandidateOperation").asBoolean(false); }
+        catch (java.io.IOException e) { throw new IllegalStateException("工序资料无法读取",e); }
     }
 
     private void ensureProcessCodeAvailable(String processCode, Long excludedProcessId) {

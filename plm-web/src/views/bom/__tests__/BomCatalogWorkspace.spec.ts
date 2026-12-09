@@ -39,6 +39,15 @@ describe('BOM color catalog',()=>{
     api.detail.mockResolvedValue(payload([candidate,older]));api.scope.mockResolvedValue({revision:'preview-1',removedCount:1,removedArticles:[{code:'OLDSKU'}],count:2,articles:[{code:'SKU01',model:'POCO X8 Pro'},{code:'SKU02',model:'A'}],previousVersions:['V1']});api.publish.mockResolvedValue({})
   })
   afterEach(()=>{wrapper?.unmount();document.body.innerHTML='';setLanguage('zh-CN')})
+  it('shows the all-product sync only to engineering writers on the product list',async()=>{
+    await start()
+    expect(wrapper.text()).not.toContain('同步全部 MES BOM')
+    useUserStore().permissions=['*']
+    await flushPromises()
+    expect(wrapper.text()).toContain('同步全部 MES BOM')
+    await enterProduct()
+    expect(wrapper.text()).not.toContain('同步全部 MES BOM')
+  })
   it('groups colors by source family and opens the specific source even when item codes coincide',async()=>{
     await start();expect(wrapper.findAll('.product-list tbody tr')).toHaveLength(1);expect(wrapper.text()).not.toContain(plum.modelName)
     expect(api.groups).not.toHaveBeenCalled();expect(api.detail).not.toHaveBeenCalled()

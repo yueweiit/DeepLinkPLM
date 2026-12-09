@@ -8,6 +8,7 @@ import { useCachedRequest } from '@/composables/useCachedRequest'
 import { productColorSwatches } from '@/utils/productColorSwatches'
 import { colorLabel, productLabel, stateLabel, preferredRecipe } from '../catalogPresentation'
 import BomCatalogDrawer from './BomCatalogDrawer.vue'
+import MesBomBatchSync from './MesBomBatchSync.vue'
 
 defineProps<{administrator?:boolean;mesBomRefreshEnabled?:boolean}>()
 const emit=defineEmits<{history:[];align:[]}>()
@@ -95,6 +96,7 @@ function chipName(group:BomCatalogGroup,row:BomCatalogColor){
       <h2 v-else>{{t('BOM 管理')}}</h2>
       <div class="search-tools"><el-input v-model="search" :prefix-icon="Search" clearable maxlength="128" :placeholder="t('搜索款式、型号或品目编码')" :aria-label="t('搜索款式、型号或品目编码')" @input="typing" @keyup.enter="runSearch" @clear="runSearch"/>
         <el-button :icon="Filter" :type="moreFilters||filterCount?'primary':'default'" plain :aria-expanded="moreFilters" :title="t('筛选')" :aria-label="t('筛选')" @click="toggleFilters"/>
+        <MesBomBatchSync v-if="!productKey" :enabled="mesBomRefreshEnabled === true" @changed="refresh"/>
         <el-dropdown trigger="click"><el-button :icon="MoreFilled" :title="t('更多操作')" :aria-label="t('更多操作')"/><template #dropdown><el-dropdown-menu>
           <el-dropdown-item @click="refresh">{{t('刷新')}}</el-dropdown-item><el-dropdown-item @click="emit('history')">{{t('历史资料')}}</el-dropdown-item>
           <el-dropdown-item v-if="administrator" @click="emit('align')">{{t('本地来源对齐')}}</el-dropdown-item>
