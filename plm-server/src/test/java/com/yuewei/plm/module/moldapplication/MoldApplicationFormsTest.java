@@ -1,6 +1,9 @@
 package com.yuewei.plm.module.moldapplication;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 import static com.yuewei.plm.module.moldapplication.MoldApplicationForms.*;
@@ -65,6 +68,27 @@ class MoldApplicationFormsTest {
         assertThat(missingSubmission(form,java.util.List.of(),schema,json,true)).containsExactly("关键图片foto");
         assertThat(missingSubmission(form,java.util.List.of(java.util.Map.of("file_category","key_photo","download_status","pending_upload")),schema,json,true)).containsExactly("关键图片foto");
         assertThat(missingSubmission(form,java.util.List.of(java.util.Map.of("file_category","key_photo","download_status","downloaded")),schema,json,true)).isEmpty();
+    }
+    @Test void generatedResearchHeadingUsesTheProjectNumberWhenTheTemplateCarriesTheSameName() {
+        var source = Map.<String, Object>of("productName", "韧甲", "productCode", "PRD-42");
+        var template = List.of(Map.<String, Object>of("key", "productName"));
+        String original = "新品项目：韧甲（PRD-42）\r\n项目负责人：工程人员\r\n请保留补充说明";
+        var form = new LinkedHashMap<String, Object>(Map.of("productName", "韧甲", "remark", original));
+
+        MoldApplicationService.mapResearchRemarkHeading(form, source, template);
+        assertThat(form.get("remark")).isEqualTo("新品项目编号：PRD-42\r\n项目负责人：工程人员\r\n请保留补充说明");
+
+        MoldApplicationService.mapResearchRemarkHeading(form, source, List.of());
+        assertThat(form.get("remark")).isEqualTo(original);
+
+        form.put("productName", "另填的产品名");
+        MoldApplicationService.mapResearchRemarkHeading(form, source, template);
+        assertThat(form.get("remark")).isEqualTo(original);
+
+        form.put("productName", "韧甲");
+        form.put("remark", "新品项目：韧甲（PRD-42）请优先制作样板");
+        MoldApplicationService.mapResearchRemarkHeading(form, source, template);
+        assertThat(form.get("remark")).isEqualTo("新品项目：韧甲（PRD-42）请优先制作样板");
     }
     @Test void configuredFlowsStayDistinctAndForeignTemplatesAreNotAccepted(){
         var props=new MoldApplicationProperties();assertThat(props.processCodes()).containsExactly("PROC-89949932-19DE-48EB-A20B-2595CB0F804D","PROC-82114D4B-5F22-4FE9-913A-9A73852DA323");

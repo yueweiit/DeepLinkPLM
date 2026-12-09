@@ -55,8 +55,17 @@ class MoldEngineeringPlanTest {
         var form=MoldEngineeringPlan.withScope(Map.of(),plan("pending","large",List.of()));
         var controls=List.of(Map.<String,Object>of("key","holeType","id","real-control","options",List.of("大孔Gran agujero","精孔Agujero fino")));
         MoldEngineeringPlan.mapTemplateHole(form,controls);assertThat(form.get("holeType")).isEqualTo("大孔Gran agujero");
+        assertThat(form).doesNotContainKey("remark");
         assertThat(controls.get(0).get("id")).isEqualTo("real-control");
         assertThatThrownBy(()->MoldEngineeringPlan.mapTemplateHole(form,List.of(Map.of("key","holeType","options",List.of("新选项"))))).hasMessageContaining("真实选项");
+    }
+    @Test void remarksRetainStructureAndConfirmedHandlingAlongsideTheDedicatedHoleField() {
+        var raw = plan("new_set", "large", List.of());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) raw.path("specifications").get(0))
+            .put("structureDescription", "加强镜头盖卡扣");
+        var form = MoldEngineeringPlan.withScope(Map.of("remark", "沿用样板编号"), raw);
+        assertThat(form).containsEntry("holeType", "大孔")
+            .containsEntry("remark", "沿用样板编号\n本次工程规格：加强镜头盖卡扣\n办理方式：加开一套");
     }
     @Test void specificationsMustRetainDistinctKeysAndAValidRelationVersion() {
         var raw=json.createObjectNode().put("handling","reuse");var specs=raw.putArray("specifications");specs.add(plan("reuse","large",List.of(1218L)).path("specifications").get(0));specs.add(specs.get(0).deepCopy());
