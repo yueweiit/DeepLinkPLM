@@ -210,6 +210,7 @@ public class MasterDataImportService {
     }
     private final class Writer {
         final MasterDataSnapshotStore.Loaded loaded;final MasterDataSnapshot s;final CurrentUser actor;final HttpServletRequest request;final List<String> scope;
+        final Map<String,List<JsonNode>> verifiedRouteNodes = new HashMap<>();
         final Map<String,Long> brandIds=new HashMap<>(),phoneIds=new HashMap<>(),lineIds=new HashMap<>(),operationIds=new HashMap<>(),routeIds=new HashMap<>(),nodeIds=new HashMap<>(),materialIds=new HashMap<>();
         final Map<String,Integer> counts=new TreeMap<>();
         Writer(MasterDataSnapshotStore.Loaded loaded,CurrentUser actor,HttpServletRequest request,List<String> scope){this.loaded=loaded;s=loaded.snapshot();this.actor=actor;this.request=request;this.scope=scope;}
@@ -313,6 +314,7 @@ public class MasterDataImportService {
                 require(id!=null && Objects.equals(product,jdbc.queryForObject(
                     "select product_id from plm_process where process_id=?",Long.class,id)),routeError);
                 routeIds.put(code,id);
+                verifiedRouteNodes.put(code,routeRows(baseline,"nodes",code));
             }
             for (var node : s.rows("mes","nodes")) {
                 Long route = routeIds.get(text(node,"route_code"));
@@ -474,7 +476,9 @@ public class MasterDataImportService {
             return snapshot.rows("mes",kind).stream().filter(row->code.equals(text(row,"route_code"))).toList();
         }
         Object routeState(MasterDataSnapshot snapshot,String code) {
-            return List.of(snapshot.route(code),routeRows(snapshot,"nodes",code),routeRows(snapshot,"edges",code));
+            // Preserve the installed fingerprint when the only node differences are diagram coordinates or timestamps.
+            var nodes = verifiedRouteNodes.get(code);
+            return List.of(snapshot.route(code),nodes == null ? routeRows(snapshot,"nodes",code) : nodes,routeRows(snapshot,"edges",code));
         }
         String internalCode(String code,JsonNode row){return code+"-"+rowHash(row).substring(0,8)+(row.has("node_code")?"-R"+routeIds.get(text(row,"route_code")):"");}
         void ensureColors(long bomId){

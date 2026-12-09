@@ -311,6 +311,18 @@ class MesBomRefreshPostgresTest {
         assertThat(baselineId()).isEqualTo(original);
     }
 
+    @Test void movingOnlyTheDiagramKeepsTheSameBomAndOriginalNode() throws Exception {
+        pull("2026-12-09T01:00:00Z",source);
+        long initial=baselineId();
+        var moved=source.deepCopy();
+        ((ObjectNode)moved.path("mes").path("nodes").get(0)).put("position_x",250).put("updated_at","2026-12-09T01:01:00Z");
+        assertThat(pull("2026-12-09T01:02:00Z",moved).newVersions()).isZero();
+        assertThat(baselineId()).isEqualTo(initial);
+        assertThat(jdbc.queryForObject("select process_id from plm_bom_item_target where product_bom_id=?",Long.class,initial)).isEqualTo(200);
+        ((ObjectNode)moved.path("mes").path("nodes").get(0)).putObject("config_json").putObject("reportingRule").put("mode","none");
+        assertThatThrownBy(()->pull("2026-12-09T01:03:00Z",moved)).hasMessageContaining("对齐 MES 工艺");
+    }
+
     private void migrate(String... files) {
         for(String file:files)new ResourceDatabasePopulator(new ClassPathResource("db/migration/"+file)).execute(jdbc.getDataSource());
     }
