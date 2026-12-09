@@ -301,11 +301,14 @@ public class MasterDataImportService {
             require(!routes.isEmpty(), "MES BOM 缺少适用工艺路线");
             // The scenario label is descriptive. The graph, operations and binding conditions are execution data.
             for (String code : routes) {
+                JsonNode current = s.route(code);
                 JsonNode previous = baseline.route(code);
-                require(previous != null && routingFields(previous).equals(routingFields(s.route(code)))
-                    && routeRows(baseline,"nodes",code).equals(routeRows(s,"nodes",code))
+                String routeName = required(current,"route_name");
+                require(previous != null, "MES 新增工艺路线「"+routeName+"」，请先对齐 MES 工艺");
+                require(routingFields(previous).equals(routingFields(current))
+                    && executionNodes(baseline,code).equals(executionNodes(s,code))
                     && routeRows(baseline,"edges",code).equals(routeRows(s,"edges",code))
-                    && routeOperations(baseline,code).equals(routeOperations(s,code)),routeError);
+                    && routeOperations(baseline,code).equals(routeOperations(s,code)), "MES 工艺路线「"+routeName+"」已变更，请先对齐 MES 工艺");
                 Long id = mapped("mes","process_flows",previous,rowHash(baseline,previous));
                 require(id!=null && Objects.equals(product,jdbc.queryForObject(
                     "select product_id from plm_process where process_id=?",Long.class,id)),routeError);
@@ -314,7 +317,8 @@ public class MasterDataImportService {
             for (var node : s.rows("mes","nodes")) {
                 Long route = routeIds.get(text(node,"route_code"));
                 if (route==null) continue;
-                Long id = unchanged("mes","process_flow_steps",node);
+                JsonNode previous = baseline.node(required(node,"node_code"));
+                Long id = mapped("mes","process_flow_steps",previous,rowHash(baseline,previous));
                 require(id!=null && Objects.equals(route,jdbc.queryForObject(
                     "select parent_process_id from plm_process where process_id=?",Long.class,id)),routeError);
                 nodeIds.put(required(node,"node_code"),id);
@@ -345,6 +349,13 @@ public class MasterDataImportService {
             ObjectNode fields = row.deepCopy();
             fields.remove(List.of("scenario","updated_at"));
             return fields;
+        }
+        private List<ObjectNode> executionNodes(MasterDataSnapshot snapshot, String route) {
+            return routeRows(snapshot,"nodes",route).stream().map(node -> {
+                ObjectNode fields = node.deepCopy();
+                fields.remove(List.of("position_x","position_y","updated_at"));
+                return fields;
+            }).toList();
         }
         private List<JsonNode> routeOperations(MasterDataSnapshot snapshot, String code) {
             var operations = new HashSet<>(routeRows(snapshot,"nodes",code).stream()

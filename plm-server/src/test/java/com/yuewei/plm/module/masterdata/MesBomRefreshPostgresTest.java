@@ -178,6 +178,7 @@ class MesBomRefreshPostgresTest {
         var newer=source.deepCopy();
         ((ObjectNode)newer.path("mes").path("boms").get(0)).put("version","V2");
         ((ObjectNode)newer.path("mes").path("bom_items").get(0)).put("quantity","1.12345678");
+        ((ObjectNode)newer.path("mes").path("nodes").get(0)).put("position_x",120).put("position_y",230);
         ((ObjectNode)newer.path("mes").path("routes").get(0)).put("scenario","PACKING");
         ((ObjectNode)newer.path("mes").path("route_bindings").get(0)).put("scenario","PACKING");
         assertThat(pull("2026-12-09T01:01:00Z",newer)).isEqualTo(new MasterDataImportService.MesBomRefreshResult(1,1,0));
