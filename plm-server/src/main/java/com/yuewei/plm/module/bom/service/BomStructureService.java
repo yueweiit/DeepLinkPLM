@@ -8,6 +8,7 @@ import com.yuewei.plm.module.bom.vo.*;
 import com.yuewei.plm.module.masterdata.MasterDataSnapshotStore;
 import com.yuewei.plm.module.operationlog.service.*;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.repository.entity.Product;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -25,6 +26,8 @@ public class BomStructureService {
     private final ProductBomRepository boms;private final OperationLogService audit;
     public static boolean sourceScoped(ProductBom bom){return Set.of("mes_baseline","mes_derivative").contains(Objects.toString(bom.getSourceType(),""));}
     public static boolean structured(ProductBom bom){return sourceScoped(bom)||"engineering_graph".equals(bom.getSourceType());}
+    record TemplateRoute(long sourceRouteId,long processId,String routeCode,String routeName,
+                         Map<Long,Long> nodes,List<ProductBomRouteColor> colors) {}
     public ProductBomWorkbenchVO enrich(ProductBomWorkbenchVO value){
         if(value.getRoutes()==null)return value;String original=fingerprint(value.getProductBomId());
         for(var route:value.getRoutes()){
@@ -38,11 +41,16 @@ public class BomStructureService {
     }
     @Transactional public ProductBom copyVersion(ProductBom source,String version){
         access.requireEngineeringMaintenance();access.requirePermission("bom:write");access.requireProduct(source.getProductId());
-        jdbc.queryForList("select product_bom_id from plm_product_bom where product_bom_id=? for update",source.getProductBomId());
+        BomConfirmationState.lock(jdbc,source.getProductBomId());
         require(version!=null&&version.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,31}"),"请提供最多32位的明确新版本号");
         require(Set.of("frozen","released").contains(source.getStatus()),"只可复制冻结来源基线或已确认版本");
-        String operator=access.actor().username();var overrides=new LinkedHashMap<String,Object>();overrides.put("bom_code","BOM-"+source.getProductId()+"-"+UUID.randomUUID().toString().substring(0,18));overrides.put("version_no",version);overrides.put("status","draft");overrides.put("bom_scope","candidate");overrides.put("source_type","mes_derivative");overrides.put("source_product_id",source.getProductId());overrides.put("source_product_bom_id",source.getProductBomId());overrides.put("frozen_flag",0);for(String f:List.of("frozen_at","frozen_by","confirmed_at","confirmed_by","released_at","released_by"))overrides.put(f,null);
-        overrides.put("source_product_bom_id",source.getSourceProductBomId()==null?source.getProductBomId():source.getSourceProductBomId());
+        long family=Objects.requireNonNullElse(source.getSourceProductBomId(),source.getProductBomId());
+        require(Boolean.FALSE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_product_bom where deleted_flag=0 and product_id=? and version_no=?
+                         and coalesce(source_product_bom_id,product_bom_id)=?)
+            """,Boolean.class,source.getProductId(),version,family)),"此配方已有同名版本，请换一个版本号");
+        var overrides=draftFields(source,source.getProductId(),version);
+        overrides.put("source_product_bom_id",family);
         if("engineering_graph".equals(source.getSourceType()))overrides.put("source_type","engineering_graph");
         long target=cloneRow("plm_product_bom","product_bom_id",source.getProductBomId(),overrides);
         var routeIds=new HashMap<Long,Long>();
@@ -53,6 +61,73 @@ public class BomStructureService {
             for(var t:jdbc.queryForList("select * from plm_bom_item_target where product_bom_item_id=?",old))jdbc.update("insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id,article_codes) values(?,?,?,?,?,?::text[])",item,target,routeIds.get(((Number)t.get("product_bom_route_id")).longValue()),t.get("route_process_id"),t.get("process_id"),array(stringsArray(t.get("article_codes"))));
         }
         audit("BOM_COPY_SCOPED_VERSION",target,Map.of("sourceBomId",source.getProductBomId(),"versionNo",version,"reason","保留基准产量、精度、投料节点、款号范围与指定工艺版本"));return boms.selectById(target);
+    }
+
+    long copyProductTemplate(ProductBom source,Product model,List<TemplateRoute> routes) {
+        long modelId=model.getProductId();
+        var header=draftFields(source,modelId,"V1");
+        header.put("source_type","engineering_graph");
+        header.put("output_inventory_code",model.getFinishedProductCode());
+        header.put("output_inventory_name",model.getProductName());
+        header.put("calculated_at",null);
+        header.put("test_total_cost",null);
+        long bomId=cloneRow("plm_product_bom","product_bom_id",source.getProductBomId(),header);
+        for(var route:routes) {
+            var changes=new LinkedHashMap<String,Object>();
+            String group="BOM-"+bomId+"-"+route.processId();
+            changes.put("product_bom_id",bomId);
+            changes.put("product_id",modelId);
+            changes.put("process_id",route.processId());
+            changes.put("route_code",route.routeCode());
+            changes.put("route_name",route.routeName());
+            changes.put("shared_bom_group_code",group);
+            changes.put("article_codes",null);
+            changes.put("binding_condition",null);
+            changes.put("source_binding_id",null);
+            changes.put("source_product_bom_route_id",route.sourceRouteId());
+            changes.put("variant_source_type","copied");
+            long routeId=cloneRow("plm_product_bom_route","product_bom_route_id",route.sourceRouteId(),changes);
+            for(var color:route.colors()) {
+                cloneRow("plm_product_bom_route_color","product_bom_route_color_id",color.getProductBomRouteColorId(),
+                    Map.of("product_bom_id",bomId,"product_bom_route_id",routeId,"code_item_id",color.getCodeItemId(),
+                        "color_code",color.getColorCode(),"color_name",color.getColorName()));
+            }
+            var items=jdbc.queryForList("""
+                select t.product_bom_item_id,t.process_id
+                  from plm_bom_item_target t join plm_product_bom_item i using(product_bom_item_id)
+                 where t.product_bom_route_id=? and i.deleted_flag=0 and t.article_codes is null
+                 order by i.line_no,i.product_bom_item_id
+                """,route.sourceRouteId());
+            require(!items.isEmpty(),"模板工艺路线缺少通用用料");
+            for(var item:items) {
+                long oldId=((Number)item.get("product_bom_item_id")).longValue();
+                Long nodeId=route.nodes().get(((Number)item.get("process_id")).longValue());
+                require(nodeId!=null,"模板的投料节点与工艺路线不一致");
+                long itemId=cloneRow("plm_product_bom_item","product_bom_item_id",oldId,Map.of("product_bom_id",bomId,
+                    "product_id",modelId,"product_bom_route_id",routeId,"shared_bom_group_code",group,"version_no","V1","status","draft"));
+                jdbc.update("""
+                    insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id)
+                    values (?,?,?,?,?)
+                    """,itemId,bomId,routeId,route.processId(),nodeId);
+            }
+        }
+        audit("BOM_APPLY_PRODUCT_TEMPLATE",bomId,Map.of("sourceBomId",source.getProductBomId(),"productId",modelId));
+        return bomId;
+    }
+
+    private Map<String,Object> draftFields(ProductBom source,long productId,String version) {
+        var fields=new LinkedHashMap<String,Object>();
+        fields.put("bom_code","BOM-"+productId+"-"+UUID.randomUUID().toString().substring(0,18));
+        fields.put("product_id",productId);
+        fields.put("version_no",version);
+        fields.put("status","draft");
+        fields.put("bom_scope","candidate");
+        fields.put("source_type","mes_derivative");
+        fields.put("source_product_id",source.getProductId());
+        fields.put("source_product_bom_id",source.getProductBomId());
+        fields.put("frozen_flag",0);
+        for(String field:List.of("frozen_at","frozen_by","confirmed_at","confirmed_by","released_at","released_by"))fields.put(field,null);
+        return fields;
     }
     public void validateSave(ProductBom bom,List<BomRouteSaveDTO> routes){
         if(!structured(bom)&&routes.stream().noneMatch(r->r.getItems().stream().anyMatch(i->i.getNodeId()!=null)))return;
@@ -76,6 +151,12 @@ public class BomStructureService {
     public void saveTarget(ProductBom bom,ProductBomRoute route,ProductBomItem item,ProductBomItemDTO dto){
         if(dto.getNodeId()==null)return;
         jdbc.update("insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id,article_codes) values(?,?,?,?,?,?::text[])",item.getProductBomItemId(),bom.getProductBomId(),route.getProductBomRouteId(),route.getProcessId(),dto.getNodeId(),array(dto.getArticleCodes()));
+    }
+    Map<Long,List<Long>> itemRoutes(long bomId) {
+        var routes=new HashMap<Long,List<Long>>();
+        jdbc.query("select product_bom_item_id,product_bom_route_id from plm_bom_item_target where product_bom_id=?",
+            rs->{routes.computeIfAbsent(rs.getLong(1),key->new ArrayList<>()).add(rs.getLong(2));},bomId);
+        return routes;
     }
     public void saved(ProductBom bom){audit("BOM_ROUTES_SAVE",bom.getProductBomId(),Map.of("fingerprint",fingerprint(bom.getProductBomId()),"reason","工程维护原 BOM 用料、路线及投料范围"));}
     public String fingerprint(long bom){

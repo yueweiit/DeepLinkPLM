@@ -1,0 +1,282 @@
+package com.yuewei.plm.module.masterdata;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yuewei.plm.common.security.CurrentUser;
+import com.yuewei.plm.common.security.CurrentUserContext;
+import com.yuewei.plm.module.bom.dto.BomRouteColorDTO;
+import com.yuewei.plm.module.bom.dto.BomRouteSaveDTO;
+import com.yuewei.plm.module.bom.dto.ProductBomItemDTO;
+import com.yuewei.plm.module.bom.entity.ProductBom;
+import com.yuewei.plm.module.bom.entity.ProductProductionColorDecision;
+import com.yuewei.plm.module.bom.repository.ProductBomCostSnapshotRepository;
+import com.yuewei.plm.module.bom.repository.ProductBomItemRepository;
+import com.yuewei.plm.module.bom.repository.ProductBomRepository;
+import com.yuewei.plm.module.bom.repository.ProductBomRouteColorRepository;
+import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
+import com.yuewei.plm.module.bom.service.BomStructureService;
+import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
+import com.yuewei.plm.module.bom.service.ProductBomWorkflowService;
+import com.yuewei.plm.module.code.entity.CodeItem;
+import com.yuewei.plm.module.code.service.CodeItemService;
+import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
+import com.yuewei.plm.module.operationlog.service.OperationLogService;
+import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.process.repository.ProcessRepository;
+import com.yuewei.plm.module.process.service.ProcessGraphSupport;
+import com.yuewei.plm.module.process.service.impl.ProcessRouteServiceImpl;
+import com.yuewei.plm.repository.ProductRepository;
+import com.yuewei.plm.repository.entity.Product;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.BeanPropertyRowMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@EnabledIfEnvironmentVariable(named="PLM_BOM_CATALOG_TEST_URL",matches="jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/plm_bom_catalog_it")
+class ProductBomTemplatePostgresTest {
+    private static final CurrentUser ENGINEER = new CurrentUser(1L,"engineer","Engineer",true);
+    private final ObjectMapper json=new ObjectMapper();
+    JdbcTemplate admin,jdbc;
+    String schema;
+    TransactionTemplate transaction;
+    PilotAccessService access;
+    OperationLogService audit;
+
+    @BeforeEach void setup() {
+        String url=System.getenv("PLM_BOM_CATALOG_TEST_URL"),password=System.getenv("PLM_BOM_CATALOG_TEST_PASSWORD");
+        admin=new JdbcTemplate(new DriverManagerDataSource(url,"postgres",password));
+        schema="template_bom_"+UUID.randomUUID().toString().replace("-","");
+        admin.execute("create schema "+schema);
+        var ds=new DriverManagerDataSource(url+"?currentSchema="+schema,"postgres",password);
+        jdbc=new JdbcTemplate(ds);
+        transaction=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        migrate("V20260710_1000__m4_bom_process_attachment.sql");
+        jdbc.execute("""
+            alter table plm_product_bom add column quantity numeric(18,6) not null default 1,
+                add column output_inventory_code text,add column output_inventory_name text,
+                add column conversion_rate numeric,add column is_active integer;
+            alter table plm_process add column operation_master_process_id bigint;
+            create table sys_user(user_id bigint primary key);
+            create table plm_product(product_id bigint primary key,deleted_flag int default 0);
+            create table plm_phone_model_member(id bigint primary key);
+            create table plm_phone_brand(id bigint primary key);
+            create table plm_partner_record(record_id bigint primary key);
+            create table plm_partner_spec(spec_id bigint primary key);
+            create table plm_code_item(code_item_id bigint primary key,code_type text,code_value text,status text,deleted_flag int default 0);
+            create table plm_inventory(inventory_id bigserial primary key,inventory_code text unique,inventory_name text,inventory_type text,
+                stock_uom text,status text,created_by text,updated_by text,deleted_flag int default 0,lifecycle_status text default 'active');
+            create table plm_operation_log(action text,business_type text,business_id text,result text,detail_json text,deleted_flag int default 0);
+            """);
+        migrate("V20260713_1140__m4_bom_legacy_compatibility.sql","V20260718_1100__bom_workbench_route_cost_import.sql",
+            "V20260720_1001__bom_route_formal_selection.sql","V20260721_1000__bom_item_supplier_price_snapshot.sql",
+            "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
+            "V20261016_1720__engineering_bom_incomplete_drafts.sql",
+            "V20260719_1000__bom_production_confirmation.sql");
+        jdbc.execute("""
+            alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);
+            insert into sys_user values(1);
+            insert into plm_product(product_id) values(7),(8);
+            insert into plm_code_item values(11,'color','01','enabled',0);
+            insert into plm_inventory(inventory_id,inventory_code,inventory_name,stock_uom) values(20,'MAT-A','本地物料名','g');
+            insert into plm_process(process_id,product_id,process_code,process_name,process_type,parent_process_id)
+               values(100,7,'ROUTE-A-LOCAL','包装路线','routing',null),(200,7,'NODE-A-LOCAL','包装','operation',100);
+            """);
+        access=mock(PilotAccessService.class);
+        when(access.requireEngineeringMaintenance()).thenReturn(ENGINEER);
+        when(access.actor()).thenReturn(ENGINEER);
+        when(access.actorId()).thenReturn(1L);
+        audit=mock(OperationLogService.class);
+        when(audit.logRequired(any(),eq(ENGINEER))).thenAnswer(call->{
+            OperationLogCreateCommand command=call.getArgument(0);
+            jdbc.update("insert into plm_operation_log values (?,?,?,'success',?,0)",command.getAction(),
+                command.getBusinessType(),command.getBusinessId(),command.getDetailJson());
+            return 1L;
+        });
+    }
+
+    @AfterEach void cleanup() {
+        if (schema!=null) admin.execute("drop schema "+schema+" cascade");
+    }
+
+    @Test void usesAProductTemplateForANewModelAndSavesExactQuantityAgainstTheNewRoute() throws Exception {
+        long original = createSingleColorTemplate();
+        jdbc.execute("""
+            alter table plm_product add column product_type text;
+            update plm_product set product_type=case when product_id=7 then 'product_line' else 'model_variant' end;
+            alter table plm_process alter column process_param_json type jsonb using process_param_json::jsonb;
+            update plm_process set process_param_json='{"sourceRouteCode":"ROUTE-A"}' where process_id=100;
+            update plm_process set node_code='NODE-A',sequence_no=10,
+                process_param_json='{"operationCode":"PACK","speed":3,"phoneModelCode":"0052"}' where process_id=200;
+            insert into plm_process(process_id,product_id,process_code,process_name,process_type,parent_process_id,
+                node_code,sequence_no,process_param_json)
+              values(201,7,'REVIEW','复核','operation',100,'NODE-B',20,'{"operationCode":"REVIEW"}');
+            insert into plm_process_edge(route_id,from_process_id,to_process_id,edge_no,relation_type,condition_json)
+              values(100,200,201,1,'finish_to_start','{"ok":true}');
+            """);
+        migrate("V20260718_1001__process_operation_business_code.sql","V20260727_1310__process_operation_code_context.sql");
+        var session = templateMappers();
+        var boms = session.getMapper(ProductBomRepository.class);
+        var routes = session.getMapper(ProductBomRouteRepository.class);
+        var processes = session.getMapper(ProcessRepository.class);
+        var productRepository = mock(ProductRepository.class);
+        var model = new Product();
+        model.setProductId(8L);
+        model.setParentProductId(7L);
+        model.setProductType("model_variant");
+        model.setProductName("新型号");
+        model.setModel("测试机型");
+        model.setPhoneModelCode("0053");
+        model.setFinishedProductCode("NHA4030005301");
+        when(productRepository.selectById(8L)).thenReturn(model);
+        var routeWriter = new ProcessRouteServiceImpl(productRepository,processes,boms,routes,audit,null,json);
+        ReflectionTestUtils.setField(routeWriter,"sourceGraph",new MasterDataCatalogService(jdbc,json,access,null));
+        ReflectionTestUtils.setField(routeWriter,"graphSupport",new ProcessGraphSupport(jdbc,json,access,audit));
+        var structure = new BomStructureService(jdbc,json,access,boms,audit);
+        var templates = new ProductBomTemplateService(jdbc,boms,routeWriter,null,null,structure,access,json);
+        var confirmedColor = new ProductProductionColorDecision();
+        confirmedColor.setCodeItemId(11L);
+        confirmedColor.setColorCode("01");
+        confirmedColor.setColorName("旧颜色名称");
+
+        assertThat(templates.options(7)).isEmpty();
+        assertThatThrownBy(() -> transaction.execute(tx -> templates.lockTemplate(7,original)))
+            .hasMessageContaining("机型专用料");
+        jdbc.update("update plm_bom_item_target set article_codes=null where product_bom_id=?",original);
+        jdbc.update("update plm_product_bom_item set line_no=10 where product_bom_id=?",original);
+        var fingerprint = structure.fingerprint(original);
+        assertThat(templates.options(7)).containsExactly(new ProductBomTemplateService.Option(
+            original, "产品模板", "MES-V2", "标准黑", "包装路线"));
+        assertThat(templates.options(8)).isEmpty();
+
+        var otherColor = new ProductProductionColorDecision();
+        otherColor.setCodeItemId(12L);
+        otherColor.setColorCode("02");
+        long draft = transaction.execute(tx -> templates.apply(
+            model, templates.lockTemplate(7,original), List.of(confirmedColor,otherColor)));
+        var header = bom(draft);
+        assertThat(header.getProductId()).isEqualTo(8L);
+        assertThat(header.getStatus()).isEqualTo("draft");
+        assertThat(header.getOutputInventoryCode()).isEqualTo("NHA4030005301");
+        var route = jdbc.queryForMap("select * from plm_product_bom_route where product_bom_id=?",draft);
+        long routeId = ((Number)route.get("product_bom_route_id")).longValue();
+        long processId = ((Number)route.get("process_id")).longValue();
+        assertThat(processId).isNotEqualTo(100L);
+        assertThat(route.get("article_codes")).isNull();
+        var target = jdbc.queryForMap("select * from plm_bom_item_target where product_bom_id=?",draft);
+        long nodeId = ((Number)target.get("process_id")).longValue();
+        assertThat(nodeId).isNotEqualTo(200L);
+        assertThat(jdbc.queryForObject("select condition_json->>'ok' from plm_process_edge where from_process_id=? and route_id=?",String.class,nodeId,processId)).isEqualTo("true");
+        assertThat(jdbc.queryForObject("select process_param_json->>'phoneModelCode' from plm_process where process_id=?",String.class,nodeId)).isNull();
+        assertThat(jdbc.queryForObject("select process_param_json->>'speed' from plm_process where process_id=?",String.class,nodeId)).isEqualTo("3");
+        assertThat(jdbc.queryForObject("select color_name from plm_product_bom_route_color where product_bom_id=?",String.class,draft)).isEqualTo("标准黑");
+
+        var items = session.getMapper(ProductBomItemRepository.class);
+        var originalItem = items.selectById(((Number)target.get("product_bom_item_id")).longValue());
+        assertThat(originalItem.getQuantity()).isEqualByComparingTo("0.12345678");
+        var item = new ProductBomItemDTO();
+        item.setProductBomItemId(originalItem.getProductBomItemId());
+        item.setInventoryId(originalItem.getInventoryId());
+        item.setItemCode(originalItem.getItemCode());
+        item.setItemName(originalItem.getItemName());
+        item.setQuantity(new BigDecimal("1.23456789"));
+        item.setUnit(originalItem.getUnit());
+        item.setLineNo(1);
+        item.setNodeId(nodeId);
+        var color = new CodeItem();
+        color.setCodeItemId(11L);
+        color.setCodeValue("01");
+        color.setCodeName("标准黑");
+        var codes = mock(CodeItemService.class);
+        when(codes.requireEnabledColor(11L,"01")).thenReturn(color);
+        var edit = new BomRouteSaveDTO();
+        edit.setOriginalHash(structure.fingerprint(draft));
+        edit.setProductBomRouteId(routeId);
+        edit.setProcessId(processId);
+        var colorSelection = new BomRouteColorDTO();
+        colorSelection.setCodeItemId(11L);
+        colorSelection.setCodeValue("01");
+        edit.setColorItems(List.of(colorSelection));
+        edit.setItems(List.of(item));
+        var workflow = new ProductBomWorkflowService(boms,routes,session.getMapper(ProductBomRouteColorRepository.class),items,
+            session.getMapper(ProductBomCostSnapshotRepository.class),null,null,codes,processes,null,access,
+            mock(com.yuewei.plm.module.partner.SupplierProfileService.class),jdbc);
+        ReflectionTestUtils.setField(workflow,"structure",structure);
+        CurrentUserContext.set(new CurrentUser(1L,"engineer","Engineer",false));
+        try {
+            transaction.executeWithoutResult(tx -> workflow.saveRoutes(draft,List.of(edit)));
+        } finally {
+            CurrentUserContext.clear();
+        }
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=? and deleted_flag=0",BigDecimal.class,draft)).isEqualByComparingTo("1.23456789");
+        assertThat(jdbc.queryForObject("select unit_cost_snapshot from plm_product_bom_item where product_bom_id=? and deleted_flag=0",BigDecimal.class,draft)).isEqualByComparingTo("2.25");
+        assertThat(jdbc.queryForObject("select unit=uom_code from plm_product_bom_item where product_bom_id=? and deleted_flag=0",Boolean.class,draft)).isTrue();
+        assertThat(structure.fingerprint(original)).isEqualTo(fingerprint);
+    }
+
+    private SqlSessionTemplate templateMappers() throws Exception {
+        var configuration = new MybatisConfiguration();
+        configuration.setMapUnderscoreToCamelCase(true);
+        configuration.addMapper(ProcessRepository.class);
+        configuration.addMapper(ProductBomRepository.class);
+        configuration.addMapper(ProductBomItemRepository.class);
+        configuration.addMapper(ProductBomRouteRepository.class);
+        configuration.addMapper(ProductBomRouteColorRepository.class);
+        configuration.addMapper(ProductBomCostSnapshotRepository.class);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(jdbc.getDataSource());
+        factory.setConfiguration(configuration);
+        return new SqlSessionTemplate(factory.getObject());
+    }
+
+    private void migrate(String... files) {
+        for(String file:files)new ResourceDatabasePopulator(new ClassPathResource("db/migration/"+file)).execute(jdbc.getDataSource());
+    }
+    private long createSingleColorTemplate() {
+        jdbc.execute("""
+            alter table plm_code_item add column code_name text;
+            update plm_code_item set code_name='标准黑' where code_item_id=11;
+            insert into plm_code_item(code_item_id,code_type,code_value,status,code_name)
+                values(12,'color','02','enabled','透明');
+            alter table plm_product_production_color_decision add column code_item_id bigint, add column color_code text;
+            insert into plm_product_bom(product_bom_id,product_id,bom_code,bom_name,bom_type,version_no,
+                status,bom_scope,source_type,quantity,frozen_flag)
+                values(60,7,'BOM-A','产品模板','mbom','MES-V2','frozen','formal','mes_baseline',1,1);
+            insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,
+                source_hash,source_data,observed_at,batch_hash)
+                values('mes','org','bom_main','61','bom',60,repeat('a',64),'{}',now(),repeat('b',64));
+            insert into plm_product_bom_route(product_bom_route_id,product_bom_id,product_id,process_id,route_code,route_name,
+                shared_bom_group_code,route_variant_no,article_codes)
+                values(90,60,7,100,'ROUTE-A','包装路线','BOM-A','MES-61','{NHA4030005201}');
+            insert into plm_product_bom_route_color(product_bom_id,product_bom_route_id,code_item_id,color_code,color_name)
+                values(60,90,11,'01','黑色');
+            insert into plm_product_production_color_decision(product_id,code_item_id,color_code,color_name,product_bom_id,
+                product_bom_route_id,decision_batch_no,confirmed_at,confirmed_by)
+                values(7,11,'01','黑色',60,90,'colors',now(),'engineer'),(7,12,'02','透明',60,90,'colors',now(),'engineer');
+            insert into plm_product_bom_item(product_bom_item_id,product_bom_id,product_bom_route_id,product_id,
+                inventory_id,line_no,item_code,item_name,quantity,unit,uom_code,unit_cost_snapshot,component_row_id)
+                values(80,60,90,7,20,10,'MAT-A','原料',0.12345678,'g','g',2.25,'original-row');
+            insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,
+                process_id,article_codes) values(80,60,90,100,200,'{NHA4030005201}');
+            """);
+        return 60L;
+    }
+
+    private ProductBom bom(long id) {
+        return jdbc.queryForObject("select * from plm_product_bom where product_bom_id=?",new BeanPropertyRowMapper<>(ProductBom.class),id);
+    }
+}

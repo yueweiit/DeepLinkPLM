@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.yuewei.plm.repository.entity.BaseEntity;
 import java.math.BigDecimal;
 import lombok.Data;
@@ -33,6 +34,9 @@ public class ProductBomItem extends BaseEntity {
     private BigDecimal quantity;
     @TableField("uom_code")
     private String unit;
+    @JsonIgnore
+    @TableField("unit")
+    private String legacyUnit;
     private BigDecimal lossRate;
     private BigDecimal unitCostSnapshot;
     private String supplierCodeSnapshot;
@@ -45,4 +49,10 @@ public class ProductBomItem extends BaseEntity {
     private String remark;
     private String versionNo;
     private String status;
+
+    public void setUnit(String unit) {
+        this.unit = unit;
+        // Older schemas still require the unit column on every inserted BOM row.
+        this.legacyUnit = unit;
+    }
 }

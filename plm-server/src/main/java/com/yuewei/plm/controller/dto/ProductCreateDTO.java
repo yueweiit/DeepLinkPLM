@@ -13,6 +13,7 @@ public class ProductCreateDTO {
     private Long customerId;
 
     private Long parentProductId;
+    @Positive private Long bomTemplateId;
 
     @NotBlank(message = "产品名称不能为空")
     @Size(max = 255, message = "产品名称长度不能超过255")

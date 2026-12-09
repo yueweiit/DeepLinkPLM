@@ -3,7 +3,7 @@ import { createPinia,setActivePinia } from 'pinia'
 import { createRouter,createMemoryHistory } from 'vue-router'
 import ElementPlus,{ElFormItem,ElSelect} from 'element-plus'
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest'
-const products=vi.hoisted(()=>({createProduct:vi.fn(),getProductDetail:vi.fn(),getProductPage:vi.fn(),updateProduct:vi.fn(),updateProductBasicInfo:vi.fn()}))
+const products=vi.hoisted(()=>({createProduct:vi.fn(),getProductBomTemplateOptions:vi.fn(),getProductDetail:vi.fn(),getProductPage:vi.fn(),updateProduct:vi.fn(),updateProductBasicInfo:vi.fn()}))
 const archives=vi.hoisted(()=>({getCollaborationItem:vi.fn(),linkCollaborationProjects:vi.fn()}))
 const metadata=vi.hoisted(()=>({getSalesCatalog:vi.fn()}))
 vi.mock('@/api/modules/productionMetadata',()=>metadata)
@@ -21,6 +21,35 @@ beforeEach(()=>{vi.clearAllMocks();metadata.getSalesCatalog.mockResolvedValue([{
 afterEach(()=>{wrapper?.unmount();wrapper=undefined})
 async function start(path='/products/create') {const pinia=createPinia();setActivePinia(pinia);useUserStore().token='project-test';const router=createRouter({history:createMemoryHistory(),routes:['/products/create','/products/:id/edit','/market-watch','/projects/:id','/product-research'].map(path=>({path,component:{template:'<div />'}}))});await router.push(path);await router.isReady();wrapper=mount(ProductEdit,{global:{plugins:[ElementPlus,pinia,router],stubs:{SharedCompatiblePhoneSelector:{name:'SharedCompatiblePhoneSelector',props:['modelValue','disabled'],emits:['update:modelValue','selected'],template:'<div data-test="phone-member-picker" />'},ElForm:{props:['model','rules'],methods:{validate:()=>Promise.resolve(true)},template:'<form><slot /></form>'},ElSegmented:{props:['modelValue','options'],emits:['update:modelValue'],template:'<div><button v-for="option in options" type="button" @click="$emit(\'update:modelValue\',option.value)">{{option.label}}</button></div>'},ElSelect:{props:['modelValue'],emits:['update:modelValue'],template:'<select :value="modelValue" @change="$emit(\'update:modelValue\',$event.target.value)"><slot /></select>'},ElOption:{props:['value','label'],template:'<option :value="value">{{label}}</option>'}}}});await flushPromises();return router}
 describe('project standard-phone selection',()=>{
+  it('uses the selected product BOM and opens the new model draft directly',async()=>{
+    products.getProductPage.mockResolvedValue({content:[
+      {productId:50,productName:'亮甲 2.0',productCode:'NBA4030',seriesName:'亮甲 2.0',status:'archived'}
+    ]})
+    products.getProductBomTemplateOptions.mockResolvedValue([
+      {bomId:74,name:'通用用料',versionNo:'V3',colors:'紫色',routeName:'染色-无UV打印'}
+    ])
+    products.createProduct.mockResolvedValue({productId:88,productCode:'PRD-88',bomDraftId:115})
+    const router=await start()
+    router.addRoute({path:'/projects',component:{template:'<div />'}})
+    useUserStore().permissions=['*']
+    await wrapper!.findAll('button').find(b=>b.text()==='新型号线')!.trigger('click')
+    wrapper!.findAllComponents(ElSelect).find(s=>s.find('option[value="50"]').exists())!.vm.$emit('update:modelValue',50)
+    await flushPromises()
+    expect(products.getProductBomTemplateOptions).toHaveBeenCalledWith(50)
+    const field=wrapper!.findAllComponents(ElFormItem).find(item=>item.props('label')==='BOM 模板')!
+    expect(field.get('option[value="74"]').text()).toBe('紫色 · 染色-无UV打印 · 通用用料 · V3')
+    field.getComponent(ElSelect).vm.$emit('update:modelValue',74)
+    wrapper!.findComponent({name:'SharedCompatiblePhoneSelector'}).vm.$emit('selected',[phone])
+    await flushPromises()
+    await wrapper!.findAll('button').find(b=>b.text()==='保存')!.trigger('click')
+    await flushPromises()
+    expect(products.createProduct).toHaveBeenCalledWith(expect.objectContaining({
+      parentProductId:50,bomTemplateId:74,phoneModelId:72,phoneModelCode:'1217'
+    }))
+    expect(router.currentRoute.value).toMatchObject({path:'/projects',query:{
+      tab:'in_progress',productId:'88',section:'bom',bomId:'115'
+    }})
+  })
   it.each([['stage=4','pilot'],['step=mold-design','mold-design'],['step=ship','ship']])('fills a missing research code and returns through %s without resaving legacy stages or costs',async(query,step)=>{
     products.getProductDetail.mockResolvedValue({basicInfo:{productCode:'PRD-42',productName:'透甲2.0',productType:'product_line',productFlowMode:'new_product_line',status:'released',productSpecificCode:null,currentStage:'小批量试产',currentStepNo:4,expectedArrivalAt:'2026-11-01T10:00:00'},costBreakdown:[],testItems:[]});
     products.updateProduct.mockResolvedValue({});

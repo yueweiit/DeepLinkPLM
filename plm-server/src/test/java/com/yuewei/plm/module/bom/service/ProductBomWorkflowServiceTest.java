@@ -56,6 +56,57 @@ class ProductBomWorkflowServiceTest {
     }
 
     @Test
+    void scopedDraftEditsUseStableItemIdsForSharedMaterialAcrossRoutes() {
+        var boms=mock(ProductBomRepository.class);
+        var routes=mock(ProductBomRouteRepository.class);
+        var items=mock(ProductBomItemRepository.class);
+        var colors=mock(CodeItemService.class);
+        var processes=processRepository(100L,20L,"R1","Route one");
+        var second=processRepository(200L,20L,"R2","Route two").selectById(200L);
+        when(processes.selectById(200L)).thenReturn(second);
+        var draft=bom(10L,"draft",0);draft.setSourceType("mes_derivative");
+        when(boms.selectById(10L)).thenReturn(draft);
+        when(routes.selectList(Mockito.<Wrapper<ProductBomRoute>>any())).thenReturn(
+            List.of(routeEntity(300L,10L,20L,100L),routeEntity(301L,10L,20L,200L)));
+        when(colors.requireEnabledColor(null,"02")).thenReturn(color(2L,"02","Negro"));
+        when(colors.requireEnabledColor(null,"08")).thenReturn(color(8L,"08","Azul"));
+        when(amountAccess.hasPermission("finance:write")).thenReturn(false);
+        var shared=new ProductBomItem();
+        shared.setProductBomItemId(111L);shared.setProductBomId(10L);shared.setLineNo(2);
+        shared.setItemCode("MAT-SHARED");shared.setUnit("PCS");shared.setQuantity(BigDecimal.ONE);
+        shared.setUnitCostSnapshot(new BigDecimal("2.75"));shared.setCurrencyCode("CNY");
+        var oldFirst=new ProductBomItem();
+        oldFirst.setProductBomItemId(110L);oldFirst.setProductBomId(10L);oldFirst.setProductBomRouteId(300L);
+        oldFirst.setLineNo(1);oldFirst.setUnitCostSnapshot(BigDecimal.TEN);
+        when(items.selectList(Mockito.<Wrapper<ProductBomItem>>any())).thenReturn(List.of(oldFirst,shared));
+        var service=workflow(boms,routes,mock(ProductBomRouteColorRepository.class),items,mock(ProductBomCostSnapshotRepository.class),
+            new BomCostCalculator(),mock(BomTimelineGate.class),colors,processes,mock(ProductBomService.class));
+        var structure=mock(BomStructureService.class);
+        when(structure.itemRoutes(10L)).thenReturn(java.util.Map.of(111L,List.of(300L,301L)));
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"structure",structure);
+
+        var firstRoute=route(100L,"R1",List.of("02"));firstRoute.setProductBomRouteId(300L);
+        var secondRoute=route(200L,"R2",List.of("08"));secondRoute.setProductBomRouteId(301L);
+        for (var route : List.of(firstRoute,secondRoute)) {
+            var line=route.getItems().get(0);
+            line.setProductBomItemId(111L);
+            line.setItemCode("MAT-SHARED");
+            line.setUnit("PCS");
+            line.setQuantity(new BigDecimal("1.00000001"));
+            line.setUnitCost(null);
+        }
+        service.saveRoutes(10L,List.of(firstRoute,secondRoute));
+
+        var saved=ArgumentCaptor.forClass(ProductBomItem.class);
+        verify(items,Mockito.times(2)).insert(saved.capture());
+        assertThat(saved.getAllValues()).allSatisfy(item->{
+            assertThat(item.getUnitCostSnapshot()).isEqualByComparingTo("2.75");
+            assertThat(item.getQuantity()).isEqualByComparingTo("1.00000001");
+            assertThat(item.getCurrencyCode()).isEqualTo("CNY");
+        });
+    }
+
+    @Test
     void saveRoutesPersistsRouteSnapshotFromExistingProductProcess() {
         ProductBomRepository bomRepository = mock(ProductBomRepository.class);
         ProductBomRouteRepository routeRepository = mock(ProductBomRouteRepository.class);

@@ -10,6 +10,7 @@ export interface ProductCreatePayload {
   expectedDeliveryDate?: string | null
   customerId?: number | null
   parentProductId?: number | null
+  bomTemplateId?: number
   productName: string
   productType: 'product_line' | 'model_variant'
   seriesName?: string
@@ -44,9 +45,22 @@ export interface ProductQuery {
 
 export interface ProductCreateResult {
   productId: number
+  bomDraftId?: number | null
   productCode: string
   versionNo: string
   status: ProductSummary['status']
+}
+
+export interface ProductBomTemplateOption {
+  bomId: number
+  name: string
+  versionNo: string
+  colors?: string
+  routeName?: string | null
+}
+
+export async function getProductBomTemplateOptions(productId: number): Promise<ProductBomTemplateOption[]> {
+  return unwrapResponse<ProductBomTemplateOption[]>(await request.get(`/products/${productId}/boms/template-options`))
 }
 
 export async function createProductResearch(payload: ProductCreatePayload): Promise<ProductCreateResult> {
@@ -99,6 +113,7 @@ function toCreatePayload(payload: ProductCreatePayload | Partial<ProductFormPayl
   return {
     customerId: explicitPayload.customerId ?? null,
     parentProductId: productType === 'model_variant' ? payload.parentProductId ?? null : null,
+    bomTemplateId: productType === 'model_variant' ? payload.bomTemplateId : undefined,
     productName: payload.productName?.trim() || '',
     productType,
     developmentRequirements: explicitPayload.developmentRequirements,

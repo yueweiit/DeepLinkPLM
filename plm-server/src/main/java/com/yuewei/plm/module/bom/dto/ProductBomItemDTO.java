@@ -9,6 +9,7 @@ import lombok.Data;
 @Data
 public class ProductBomItemDTO {
 
+    private Long productBomItemId;
     private Long inventoryId;
     private String itemCode;
 

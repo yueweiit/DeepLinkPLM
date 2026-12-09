@@ -29,7 +29,7 @@ import { researchBusinessRoute } from '@/utils/researchNavigation'
 import BomImportDialog from './BomImportDialog.vue'
 import BomRouteEditor from './BomRouteEditor.vue'
 
-const props = defineProps<{ projectId: number;initialBomId?:number }>()
+const props = defineProps<{ projectId: number; initialBomId?: number; editDraftOnOpen?: boolean }>()
 const emit = defineEmits<{
   (event: 'changed'): void
 }>()
@@ -174,6 +174,8 @@ async function saveRoutes(routes: BomRoute[]) {
     await changeVersion()
     emit('changed')
     ElMessage.success(uiText('工艺路线与 BOM 已保存'))
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
   } finally {
     actionLoading.value = false
   }
@@ -264,7 +266,13 @@ async function cancelCurrentBomVersion() {
   }
 }
 
-watch(() => props.projectId, () => load(), { immediate: true })
+watch(() => [props.projectId, props.initialBomId] as const, async () => {
+  await load()
+  if (props.editDraftOnOpen && props.initialBomId === selectedBomId.value
+    && !loadError.value && canWriteBom.value && !isReadOnly.value && workbench.value) {
+    routeEditorVisible.value = true
+  }
+}, { immediate: true })
 </script>
 
 <template>
