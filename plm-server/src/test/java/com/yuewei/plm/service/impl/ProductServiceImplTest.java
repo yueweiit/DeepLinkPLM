@@ -459,6 +459,9 @@ class ProductServiceImplTest {
         var f=phoneCreationFixture();when(f.phones().requireSelectedPhone(72L,null,"1217","Apple iPhone 18 Pro")).thenReturn(Map.of("codeItemId",317L));
         f.service().create(selectedPhoneDto());var inserted=ArgumentCaptor.forClass(Product.class);verify(f.products()).insert(inserted.capture());assertThat(inserted.getValue().getPhoneModelMemberId()).isEqualTo(72L);assertThat(inserted.getValue().getPhoneModelCode()).isEqualTo("1217");assertThat(inserted.getValue().getCreatedBy()).isEqualTo("real-engineer");
         var log=ArgumentCaptor.forClass(OperationLogCreateCommand.class);verify(f.audit()).logRequired(log.capture(),Mockito.eq(new CurrentUser(7L,"real-engineer","真实工程账号",false)));assertThat(log.getValue().getDetailJson()).contains("317","1217","72");
+        var access=(com.yuewei.plm.module.pilot.PilotAccessService)org.springframework.test.util.ReflectionTestUtils.getField(f.service(),"pilotAccessService");
+        verify(access).grantCreatedProduct(20L);
+        verify(f.phones()).verifyProjectCode(Mockito.anyMap());
         Product saved=inserted.getValue();when(f.products().selectById(20L)).thenReturn(saved);
         var changed=new ProductUpdateDTO();changed.setUpdatedBy("editor");changed.setModel("Samsung Galaxy A37 5G");
         assertThatThrownBy(()->f.service().update(20L,changed)).isInstanceOf(BusinessException.class).hasMessageContaining("身份");

@@ -83,7 +83,8 @@ class MesBomRefreshPostgresTest {
             "V20260720_1001__bom_route_formal_selection.sql","V20260721_1000__bom_item_supplier_price_snapshot.sql",
             "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
             "V20261016_1720__engineering_bom_incomplete_drafts.sql",
-            "V20261209_1000__bom_exact_source_revision.sql","V20261209_1030__product_bom_template_configuration.sql");
+            "V20261209_1000__bom_exact_source_revision.sql","V20261209_1030__product_bom_template_configuration.sql",
+            "V20261209_1730__sku_bom_revision.sql");
         jdbc.execute("""
             alter table plm_master_data_source add column partner_spec_id bigint;
             alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);

@@ -146,9 +146,18 @@ const templateHoleIssue=computed(()=>{
 const templateHoleReady=computed(()=>!templateHoleIssue.value)
 
 const unsaved=computed(()=>!editing.value||engineeringDirty.value||controls.value.some(c=>String(form[c.key]||'')!==String(editing.value?.form[c.key]||''))||phoneCodeItemId.value!==editing.value.phoneCodeItemId||productLineId.value!==editing.value.productLineId||standardPhoneIds.value[0]!== (editing.value.phoneModelId||undefined)||executionIntent.value!==(editing.value.executionIntent||'new')||targetItemId.value!==(editing.value.targetItemId||null)||targetProjectId.value!==(editing.value.targetProjectId||null)||executionReason.value!==(editing.value.executionReason||'')||newApplication.value!==!!editing.value.newApplication)
-const dirty=computed(()=>(unsaved.value||engineeringDirty.value||flowMigration.value)&&(!!editing.value||Object.values(form).some(Boolean)||!!standardPhoneIds.value.length||!!productLineId.value||!!executionReason.value.trim()))
+const catalogPreset=ref('')
+function formSignature() {
+  const fields=Object.entries(form).filter(([,value])=>value!=null && value!=='').sort(([a],[b])=>a.localeCompare(b))
+  const departments=options.value?.submitter?.departments || []
+  const department=departments.find(d=>d.id===departmentId.value)?.id ?? (departments.length===1?departments[0]!.id:null)
+  return JSON.stringify([fields,department,engineeringPlan.value,productLineId.value,phoneCodeItemId.value,standardPhoneIds.value,
+    executionIntent.value,targetProjectId.value,targetItemId.value,targetMoldSetId.value,executionReason.value,newApplication.value])
+}
+const dirty=computed(()=>catalogPreset.value && !editing.value ? formSignature()!==catalogPreset.value :
+  (unsaved.value||engineeringDirty.value||flowMigration.value)&&(!!editing.value||Object.values(form).some(Boolean)||!!standardPhoneIds.value.length||!!productLineId.value||!!executionReason.value.trim()))
 function invalidatePhoneRestore(){++phoneRestoreEpoch;++targetsEpoch}
-function edit(row?:EditorDraft){invalidatePhoneRestore();editing.value=row;engineeringPlan.value=initialEditorPlan(row);draftRequestId.value=crypto.randomUUID();executionReason.value=row?.executionReason||'';newApplication.value=!!row?.newApplication;failedUploads.value=[];standardPhoneIds.value=[];standardPhone.value=undefined;Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,row?.form||{});if(productFlow.value&&form.productName===undefined)form.productName=row?.sourceSnapshot?.research?.productName||null;const legacyResearch=researchSubmission.value&&engineeringPlan.value.codeRuleVersion!==2;phoneCodeItemId.value=legacyResearch?null:row?.phoneCodeItemId||null;productLineId.value=row?.productLineId||null;targetItemId.value=legacyResearch?null:row?.targetItemId||null;targetMoldSetId.value=legacyResearch?null:row?.targetMoldSetId||null;targetProjectId.value=legacyResearch?null:row?.targetProjectId||null;targets.value={projects:[],items:[]};editor.value=true}
+function edit(row?:EditorDraft){catalogPreset.value='';invalidatePhoneRestore();editing.value=row;engineeringPlan.value=initialEditorPlan(row);draftRequestId.value=crypto.randomUUID();executionReason.value=row?.executionReason||'';newApplication.value=!!row?.newApplication;failedUploads.value=[];standardPhoneIds.value=[];standardPhone.value=undefined;Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,row?.form||{});if(productFlow.value&&form.productName===undefined)form.productName=row?.sourceSnapshot?.research?.productName||null;const legacyResearch=researchSubmission.value&&engineeringPlan.value.codeRuleVersion!==2;phoneCodeItemId.value=legacyResearch?null:row?.phoneCodeItemId||null;productLineId.value=row?.productLineId||null;targetItemId.value=legacyResearch?null:row?.targetItemId||null;targetMoldSetId.value=legacyResearch?null:row?.targetMoldSetId||null;targetProjectId.value=legacyResearch?null:row?.targetProjectId||null;targets.value={projects:[],items:[]};editor.value=true}
 async function openExisting(id:number){if(busy.value||uploading.value)return;const token=user.token,row=await api.getMoldApplication(id);if(token!==user.token)return;await open(row);if(editor.value&&editing.value===row)emit('saved',row.applicationId)}
 function checkSession(auth:string,epoch?:number){if(auth!==user.token)throw new Error('登录身份已变化，请重新打开申请');if(epoch!==undefined&&epoch!==opening)throw new Error('申请详情已变化，请重新打开后操作')}
 function updateEngineeringPlan(value:api.EngineeringPlan){engineeringPlan.value=value;const holes=value.specifications.map(row=>row.holeType).filter((type):type is api.HoleType=>!!type),holeOptions=controls.value.find(control=>control.key==='holeType')?.options||[];form.holeType=[...new Set(holes)].map(type=>mappedHoleTypeValue(type,holeOptions)).join(' / ')||null}
@@ -188,7 +197,35 @@ const protectUnload=(e:BeforeUnloadEvent)=>{if(failedUploads.value.some(p=>!p.re
 onMounted(()=>{window.addEventListener('beforeunload',protectUnload);window.addEventListener('focus',refreshOnFocus)});onBeforeUnmount(()=>{invalidatePhoneRestore();++sourceFilesEpoch;window.removeEventListener('beforeunload',protectUnload);window.removeEventListener('focus',refreshOnFocus)})
 async function submit(){if(!editing.value?.applicationId||busy.value||uploading.value||!options.value?.canSubmit)return;if(templateHoleIssue.value)throw new Error(templateHoleIssue.value);if(executionIssue.value)throw new Error(executionIssue.value);if(requiresStandardPhone.value&&!standardPhone.value){ElMessage.warning(uiText('请选择标准手机型号，保证申请与模具资料连贯'));return}if(submissionMissing.value.length){ElMessage.warning(uiText('送审还缺：{value0}',{value0:(submissionMissing.value.join('、'))}));return}if((executionIntent.value==='new_set'||executionIntent.value==='shared_existing'||newApplication.value)&&!executionReason.value.trim()){ElMessage.warning(uiText('新增套、共模或重新开模必须填写原因'));return}if(executionIntent.value==='new_set'&&!targetItemId.value){ElMessage.warning(uiText('请选择加开一套所属的已有模具主档'));return}if(!sharedExisting.value&&!researchSubmission.value&&engineeringPlan.value.handling!=='new_set'&&targets.value.projects.length&&!targetProjectId.value){ElMessage.warning(uiText('已有型号项目，请明确选择建档关联目标'));return}if(unsaved.value||!filesComplete.value){ElMessage.warning(requiresCodes.value?uiText('请保存修改、重新生成编码，并处理全部失败文件'):uiText('请保存修改并处理全部失败文件'));return}if(options.value?.submitter?.departments.length&&!departmentId.value){ElMessage.warning(uiText('请明确选择真实钉钉部门'));return}const auth=user.token;busy.value=true;try{await ElMessageBox.confirm(uiText('将以 {value0} 发起正式开模审批，并产生审批待办。提交后表单冻结。',{value0:(options.value?.submitter?.name||'已绑定的真实钉钉身份')}),uiText('提交正式钉钉审批'),{confirmButtonText:uiText('确认提交'),cancelButtonText:uiText('继续填写')});checkSession(auth);const row=await api.submitMoldApplication(editing.value.applicationId,editing.value.version,departmentId.value);checkSession(auth);editing.value=row;workspace.changed();editor.value=false;emit('submitted',row.applicationId)}catch(e){if(auth===user.token&&e!=='cancel'&&e!=='close'){const row=await api.getMoldApplication(editing.value!.applicationId!).catch(()=>undefined);if(auth===user.token&&row&&row.status!=='draft'){editing.value=row;editor.value=false;workspace.changed();emit('progress',row.applicationId)}}throw e}finally{busy.value=false}}
 
-async function open(row?:EditorDraft,context?:{projectInputUnsaved?:boolean}){if(busy.value||uploading.value)throw new Error('请等待当前操作完成');++optionsEpoch;const epoch=++opening,auth=user.token;error.value='';const value=await api.getMoldOptions(optionContext(row));if(epoch!==opening||auth!==user.token)return;if(busy.value||uploading.value)throw new Error('请等待当前操作完成');if(editor.value&&unsaved.value){await ElMessageBox.confirm(uiText('当前填写内容尚未保存，是否放弃并打开其他申请？'),uiText('切换申请'));if(epoch!==opening||auth!==user.token)return}if(!value.canCreate)throw new Error('当前账号无填写开模申请权限');options.value=value;if(row&&(row.status!=='draft'||row.canEditDraft===false)){if(row.applicationId)emit('progress',row.applicationId);return}projectInputUnsaved.value=!!context?.projectInputUnsaved;edit(row)}
+async function open(row?:EditorDraft,context?:{projectInputUnsaved?:boolean;productLineId?:number}) {
+  if(busy.value||uploading.value)throw new Error('请等待当前操作完成')
+  ++optionsEpoch
+  const epoch=++opening, auth=user.token
+  error.value=''
+  const value=await api.getMoldOptions(optionContext(row))
+  if(epoch!==opening||auth!==user.token)return
+  if(busy.value||uploading.value)throw new Error('请等待当前操作完成')
+  if(!value.canCreate)throw new Error('当前账号无填写开模申请权限')
+  const presetId=row?undefined:context?.productLineId
+  if(presetId!==undefined && !value.productLines.some(p=>p.productId===presetId && p.moldApplicationEligibility?.eligible))
+    throw new Error(uiText('当前产品不可发起开模申请'))
+  if(editor.value && (catalogPreset.value && !editing.value ? dirty.value : unsaved.value)) {
+    await ElMessageBox.confirm(uiText('当前填写内容尚未保存，是否放弃并打开其他申请？'),uiText('切换申请'))
+    if(epoch!==opening||auth!==user.token)return
+  }
+  options.value=value
+  if(row && (row.status!=='draft'||row.canEditDraft===false)) {
+    if(row.applicationId)emit('progress',row.applicationId)
+    return
+  }
+  projectInputUnsaved.value=!!context?.projectInputUnsaved
+  edit(row)
+  if(presetId!==undefined) {
+    productLineId.value=presetId
+    chooseProduct()
+    catalogPreset.value=formSignature()
+  }
+}
 function invalidate(){invalidatePhoneRestore();++sourceFilesEpoch;sourceAttachments.value={};sourceAttachmentErrors.value={};++optionsEpoch;++opening;++targetsEpoch;standardPhoneIds.value=[];standardPhone.value=undefined;busy.value=false;editing.value=undefined;engineeringPlan.value=initialEngineeringPlan();failedUploads.value=[];Object.keys(form).forEach(k=>delete form[k]);editor.value=false;options.value=undefined;error.value=''}
 watch(()=>user.token,invalidate)
 async function openResearch(row:api.MoldResearchContext,context?:{projectInputUnsaved?:boolean}){await open(row,context)}

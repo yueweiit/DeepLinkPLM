@@ -71,6 +71,12 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    if(!r.getMethod().equals("POST"))throw denied();
    access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
   }
+  if(path.matches("/api/v1/products/current-catalog/[^/]+/bom-edit") && ("PUT".equals(r.getMethod())||read)){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");access.requirePermission("project:view");return true;
+  }
+  if(path.matches("/api/v1/products/current-catalog/[^/]+/bom-confirm") && "POST".equals(r.getMethod())){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:publish");return true;
+  }
   if(samplePath(path))return sampleBoundary(path,r.getMethod(),a.role());
   if(!a.pilot())return true; // Historical non-financial workflows retain their behavior.
   if(SAFE.contains(path))return true;
@@ -101,6 +107,9 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   }
   if(path.startsWith("/api/v1/development")){access.requirePermission(financeAction(path,read));return true;}
   if(path.startsWith("/api/v1/collaboration-plans/schedules")){access.requirePermission(path.endsWith("/remind")?"schedule:remind":read?"schedule:read":"schedule:write");return true;}
+  if(read&&path.matches("/api/v1/molds/reference-data/phone-models/[0-9]+/project-code")){
+   access.requirePhoneSelectionRead();return true;
+  }
   if(read&&Set.of("/api/v1/molds/reference-data/phone-models","/api/v1/molds/reference-data/phone-models/options").contains(path)){access.requirePhoneSelectionRead();return true;}
   // Master detail and reference services enforce their own field and object boundaries.
   if(path.startsWith("/api/v1/molds/reference-data/")||path.startsWith("/api/v1/molds/masters")){

@@ -25,8 +25,9 @@ export function versionLabel(r:ScopedRecipe) { return r.displayVersion || r.vers
 export function stateLabel(state:EngineeringState) {
   return t(({pending:'待工程确认',released:'工程已确认',history:'历史版本',conflict:'配方冲突'} as const)[state])
 }
-export function preferredRecipe<T extends {state:EngineeringState}>(recipes:T[]) {
-  return recipes.find(r=>r.state==='conflict') || recipes.find(r=>r.state==='pending') || recipes.find(r=>r.state==='released') || recipes[0]
+export function preferredRecipe<T extends {state:EngineeringState;skuState?:string}>(recipes:T[]) {
+  return recipes.find(r=>r.state==='conflict') || recipes.find(r=>r.skuState==='draft')
+    || recipes.find(r=>r.skuState==='confirmed') || recipes.find(r=>r.state==='pending') || recipes.find(r=>r.state==='released') || recipes[0]
 }
 
 export function groupProductTemplates(sources: ProductBomTemplateOption[]) {

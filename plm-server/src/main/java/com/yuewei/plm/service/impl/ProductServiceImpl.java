@@ -226,8 +226,8 @@ public class ProductServiceImpl implements ProductService {
         Long bomDraftId = null;
         if (modelVariant) {
             createVariantColorSnapshots(product, parent, inheritedColors, createDTO.getCreatedBy(), now);
+            if (pilotAccessService != null) pilotAccessService.grantCreatedProduct(product.getProductId());
             if (bomTemplate != null) {
-                if (pilotAccessService != null) pilotAccessService.grantCreatedProduct(product.getProductId());
                 bomDraftId = productBomTemplates.apply(product, bomTemplate, inheritedColors, templateProcess);
             } else {
                 List<String> inheritedColorNames = inheritedColors.stream()
@@ -892,6 +892,7 @@ public class ProductServiceImpl implements ProductService {
         if(phoneModelReferences==null||pilotAccessService==null)throw new BusinessException(40001,"标准手机资料暂不可用，不能绕过关联校验");
         if(dto.getPhoneModelCode()==null)throw new BusinessException(40001,"所选手机原编码待核对，不能从型号文字猜码立项");
         var member=phoneModelReferences.requireSelectedPhone(dto.getPhoneModelId(),null,dto.getPhoneModelCode(),dto.getModel());
+        phoneModelReferences.verifyProjectCode(member);
         dto.setCreatedBy(pilotAccessService.actor().username());return member;
     }
 

@@ -25,7 +25,9 @@ import com.yuewei.plm.module.bom.repository.ProductBomRouteColorRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteFormalSelectionRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
 import com.yuewei.plm.module.bom.service.BomConfirmationState;
+import com.yuewei.plm.module.bom.service.BomStructureService;
 import com.yuewei.plm.module.bom.service.EngineeringRecipeService;
+import com.yuewei.plm.module.bom.service.SkuBomService;
 import com.yuewei.plm.module.bom.service.ProductBomService;
 import com.yuewei.plm.module.bom.vo.ProductBomItemVO;
 import com.yuewei.plm.module.bom.vo.ProductBomVO;
@@ -81,7 +83,7 @@ public class ProductBomServiceImpl implements ProductBomService {
         Set<Long> currentFormalBomIds = currentFormalBomIds(projectId);
         var rows=productBomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
                 .eq(ProductBom::getProductId, projectId)
-                .ne(ProductBom::getBomType,EngineeringRecipeService.TYPE)
+                .notIn(ProductBom::getBomType,EngineeringRecipeService.TYPE,SkuBomService.TYPE)
                 .eq(ProductBom::getDeletedFlag, 0)
                 .orderByDesc(ProductBom::getProductBomId))
             .stream()
@@ -324,8 +326,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     public ProductBomVO confirmCurrentVersion(Long bomId, HttpServletRequest request) {
         BomConfirmationState.lock(jdbc,bomId);
         ProductBom bom = getBomOrThrow(bomId);
-        if (com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE.equals(bom.getBomType()))
-            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请在 BOM 模板中执行工程确认");
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         access.requirePermission("bom:publish");access.requireProduct(bom.getProductId());
         access.requireEngineeringMaintenance();
         String expected = request == null ? null : request.getHeader("If-Match");
@@ -499,7 +500,7 @@ public class ProductBomServiceImpl implements ProductBomService {
         }
         for (ProductBomRoute route : routes) {
             if(com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)){
-                if(bom.getQuantity()==null||bom.getQuantity().signum()<=0||!StringUtils.hasText(bom.getOutputInventoryCode())||!StringUtils.hasText(bom.getOutputInventoryName()))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请先完善基准产量、主件编码及名称，不能猜测默认值");
+                BomStructureService.requireOutput(bom);
                 Long invalid=jdbc.queryForObject("select count(*) from plm_product_bom_item i left join plm_bom_item_target t on t.product_bom_item_id=i.product_bom_item_id and t.product_bom_route_id=i.product_bom_route_id where i.product_bom_route_id=? and i.deleted_flag=0 and (i.quantity is null or i.quantity<=0 or nullif(btrim(i.uom_code),'') is null or t.process_id is null)",Long.class,route.getProductBomRouteId());
                 Long applicable=jdbc.queryForObject("select count(*) from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id where t.product_bom_route_id=? and i.deleted_flag=0",Long.class,route.getProductBomRouteId());
                 if(invalid==null||invalid!=0||applicable==null||applicable==0)throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"MES 来源路线投料资料不完整，不能确认");

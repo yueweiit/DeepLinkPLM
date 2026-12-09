@@ -10,8 +10,8 @@ import BomCatalogDrawer from '../components/BomCatalogDrawer.vue'
 import {decimalLabel,materialLabel} from '../catalogPresentation'
 import {setLanguage} from '@/locales'
 
-const api=vi.hoisted(()=>({products:vi.fn(),groups:vi.fn(),detail:vi.fn(),scope:vi.fn(),publish:vi.fn(),options:vi.fn(),refreshMes:vi.fn()}))
-vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentSku:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options,refreshMesBoms:api.refreshMes}))
+const api=vi.hoisted(()=>({products:vi.fn(),groups:vi.fn(),detail:vi.fn(),scope:vi.fn(),publish:vi.fn(),options:vi.fn(),refreshMes:vi.fn(),actions:vi.fn(),edit:vi.fn(),save:vi.fn(),confirmSku:vi.fn()}))
+vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentSku:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options,refreshMesBoms:api.refreshMes,getCatalogModelActions:api.actions,getSkuBomEdit:api.edit,saveSkuBom:api.save,confirmSkuBom:api.confirmSku}))
 vi.mock('@/api/modules/bom',async original=>({...await original<object>(),confirmCurrentBomVersion:api.publish}))
 vi.mock('@/stores/productionMetadata',()=>({useProductionMetadataStore:()=>({ensure:async()=>{},canMaintain:true})}))
 const plum:BomCatalogColor={sourceId:'purple',objectId:9,objectType:'product',itemCode:'SKU01',seriesCode:'SER',seriesName:'亮甲 2.0',modelName:'POCO X8 Pro',modelCode:'1297',colorNameZh:'紫色',colorShortCode:'01',recipes:[{bomId:201,bomRouteId:301,version:'V2',state:'pending',routeCode:'PACK'}]}
@@ -23,10 +23,11 @@ const older:ScopedRecipe={...candidate,bomId:202,bomRouteId:302,displayVersion:'
 const payload=(recipes:ScopedRecipe[])=>({source:{},objectType:'product',objectId:9,manufacturing:recipes})
 let wrapper:VueWrapper
 async function start(){
-  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}}]})
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<div/>'}},{path:'/products/:parentProductId/models/create',component:{template:'<div/>'}}]})
   await router.push('/')
   wrapper=mount(BomCatalogWorkspace,{attachTo:document.body,props:{mesBomRefreshEnabled:true},global:{plugins:[ElementPlus,router],stubs:{ProductProductionControl:true,ProjectBomPanel:true}}})
   await flushPromises()
+  return router
 }
 const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>('button')]
 const press=async(label:string)=>{const b=buttons().find(b=>b.textContent?.trim()===label);expect(b).toBeTruthy();b!.click();await flushPromises()}
@@ -34,6 +35,7 @@ const enterProduct=async()=>{await wrapper.get('.product-list tbody tr').trigger
 const openFirst=async()=>{await enterProduct();await wrapper.get('.model-list tbody tr').trigger('click');await flushPromises()}
 describe('BOM color catalog',()=>{
   beforeEach(()=>{vi.resetAllMocks();setActivePinia(createPinia());useUserStore().permissions=['bom:publish']
+    api.actions.mockResolvedValue({productId:50,name:'亮甲 2.0',canCreate:false,canApply:false})
     api.products.mockResolvedValue({content:[{key:'series-1',seriesName:'亮甲 2.0',seriesCode:'SER',modelCount:2}],totalPages:1,totalElements:1})
     api.groups.mockResolvedValue({content:[{key:'poco',colors:[plum,black]},{key:'redmi',colors:[twin]}],totalPages:1,totalElements:2})
     api.detail.mockResolvedValue(payload([candidate,older]));api.scope.mockResolvedValue({revision:'preview-1',removedCount:1,removedArticles:[{code:'OLDSKU'}],count:2,articles:[{code:'SKU01',model:'POCO X8 Pro'},{code:'SKU02',model:'A'}],previousVersions:['V1']});api.publish.mockResolvedValue({})
@@ -114,6 +116,59 @@ describe('BOM color catalog',()=>{
     expect(api.detail).toHaveBeenLastCalledWith('purple',true)
     expect(document.querySelector('.version-line')?.textContent).toContain('V3')
     expect(api.publish).not.toHaveBeenCalled()
+  })
+  it('edits one color directly, cancels without a draft, and saves the selected row exactly',async()=>{
+    useUserStore().permissions=['bom:write','project:view']
+    const first={...label(18,6,'18.50000000'),childName:'副牌PC透明',unit:'g'}
+    const base={...candidate,items:[first],graph:{nodes:[{id:6,nodeCode:'PC',name:'注塑 PC',stepNo:1,operationCode:'PC'}],edges:[]}}
+    const draft={...base,bomId:500,bomRouteId:501,skuScoped:true,skuState:'draft' as const,displayVersion:'V1'}
+    api.edit.mockResolvedValue({recipe:base,revision:'base-hash'})
+    api.detail.mockResolvedValue(payload([base]))
+    await start();await openFirst();await press('编辑 BOM')
+    expect(document.querySelector('.bom-catalog-drawer')).toBeNull()
+    const field=()=>document.querySelector<HTMLInputElement>('.sku-materials input[aria-label="用量"]')!
+    expect(field().value).toBe('18.5')
+    expect(document.querySelector('.sku-materials')?.textContent).not.toMatch(/来源 BOM|PLM-B-1|复制为新版本/)
+    await press('取消')
+    expect(api.save).not.toHaveBeenCalled()
+    await press('编辑 BOM');field().value='19.00000001';field().dispatchEvent(new Event('input',{bubbles:true}));await flushPromises()
+    api.save.mockResolvedValue({bomId:500,routeId:501});api.detail.mockResolvedValue(payload([base,draft]))
+    await press('保存草稿')
+    expect(api.save).toHaveBeenCalledExactlyOnceWith('purple',expect.objectContaining({bomId:201,routeId:301,revision:'base-hash',
+      requestId:expect.any(String),items:[{itemId:18,inventoryId:undefined,nodeId:6,quantity:'19.00000001'}]}))
+    expect(document.querySelector('.version-line')?.textContent).toContain('V1')
+  })
+  it('closes the color detail before opening the new model page',async()=>{
+    api.actions.mockResolvedValue({productId:50,name:'骑士',canCreate:true,canApply:false})
+    const router=await start()
+    await openFirst()
+    const drawer=wrapper.getComponent(BomCatalogDrawer)
+    document.querySelector<HTMLButtonElement>('.bom-catalog-drawer .el-drawer__close-btn')!.click()
+    expect(drawer.emitted('close')).toHaveLength(1)
+    await flushPromises()
+    await press('新建型号')
+    expect(router.currentRoute.value.path).toBe('/products/50/models/create')
+    expect(api.save).not.toHaveBeenCalled()
+  })
+  it('targets only the SKU when confirming its draft and reopens that confirmed recipe',async()=>{
+    useUserStore().permissions=['bom:publish']
+    const local={...older,bomId:500,bomRouteId:501,engineeringState:'pending' as const,skuScoped:true,skuState:'draft' as const}
+    api.detail.mockResolvedValue(payload([candidate,local]))
+    api.scope.mockResolvedValue({revision:'1',count:1,articles:[{code:'SKU01'}],previousVersions:[],removedCount:0,removedArticles:[]})
+    await start();await openFirst();await press('工程确认 V1')
+    expect(api.scope).toHaveBeenCalledWith('purple',500,501)
+    api.detail.mockResolvedValue(payload([candidate,{...local,engineeringState:'released',skuState:'confirmed'}]))
+    await press('确认 V1')
+    expect(api.confirmSku).toHaveBeenCalledExactlyOnceWith('purple',500,501,'1')
+    expect(api.publish).not.toHaveBeenCalled()
+    expect(document.querySelector('.version-line')?.textContent).toContain('V1')
+  })
+  it.each([[true,true],[true,false],[false,true],[false,false]])('exposes the available product actions for create=%s and apply=%s',async(canCreate,canApply)=>{
+    api.actions.mockResolvedValue({productId:50,name:'亮甲 2.0',canCreate,canApply})
+    await start();await enterProduct()
+    expect(api.actions).toHaveBeenCalledWith('series-1')
+    expect(buttons().some(b=>b.textContent?.trim()==='新建型号')).toBe(canCreate)
+    expect(buttons().some(b=>b.textContent?.trim()==='发起开模申请')).toBe(canApply&&!canCreate)
   })
   it('retains integer zeros, significant decimals and current-language material names',()=>{
     expect(decimalLabel('100.00000000')).toBe('100');expect(decimalLabel('0.00000120')).toBe('0.0000012')

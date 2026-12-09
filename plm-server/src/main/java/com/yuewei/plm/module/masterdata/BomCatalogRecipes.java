@@ -97,6 +97,26 @@ final class BomCatalogRecipes {
                 }
             }
         }
+        // A child recipe belongs to one catalog identity, including when an article code occurs twice.
+        for (var row : jdbc.queryForList("""
+            select v.source_id as "sourceId", true as "skuScoped",v.revision,v.state as "skuState",
+                   v.bom_id as family,v.bom_id as "bomId",v.route_id as "bomRouteId",v.product_id as "projectId",
+                   b.version_no as "displayVersion",b.version_no as "versionNo",b.bom_code as "internalBomCode",
+                   b.bom_code as "bomCode",b.quantity::text as "outputQty",b.output_inventory_name as "parentName",
+                   b.output_inventory_code as "parentCode",b.confirmed_at as "confirmedAt",b.confirmed_by as "confirmedBy",
+                   b.status,r.process_id as "processId",r.route_name as "routeName",v.route_code as "routeCode",
+                   v.state='confirmed' as effective,
+                   case v.state when 'draft' then 'pending' when 'confirmed' then 'released' else 'history' end as "engineeringState"
+            from jsonb_to_recordset(?::jsonb) s("sourceId" text,"organizationId" text,"objectId" bigint,"itemCode" text)
+            join plm_sku_bom_revision v on (v.organization_id,v.source_id,v.product_id,v.article)=
+                   (s."organizationId",s."sourceId",s."objectId",s."itemCode")
+            join plm_product_bom b on b.product_bom_id=v.bom_id and b.deleted_flag=0
+            join plm_product_bom_route r on r.product_bom_route_id=v.route_id and r.deleted_flag=0
+            where (%s) order by v.bom_id desc
+            """.formatted(productScope),requested.toString())) {
+            var id=(String)row.remove("sourceId");
+            results.computeIfAbsent(id,key->new ArrayList<>()).add(row);
+        }
         return results;
     }
 
@@ -105,7 +125,12 @@ final class BomCatalogRecipes {
         var result = new ArrayList<Map<String,Object>>();
         var byRoute = new LinkedHashMap<Object,List<Map<String,Object>>>();
         for (var row : candidates) byRoute.computeIfAbsent(row.get("routeCode"), key -> new ArrayList<>()).add(row);
-        for (var rows : byRoute.values()) {
+        for (var all : byRoute.values()) {
+            var local=all.stream().filter(r->Boolean.TRUE.equals(r.get("skuScoped"))).toList();
+            var installed=local.stream().filter(r->Boolean.TRUE.equals(r.get("effective"))).findFirst();
+            if(withVersions) result.addAll(local);
+            else if(installed.isPresent()) { result.add(installed.get()); continue; }
+            var rows=all.stream().filter(r->!Boolean.TRUE.equals(r.get("skuScoped"))).toList();
             var current = rows.stream().filter(r -> Boolean.TRUE.equals(r.get("effective"))).toList();
             var eligible = current;
             if (current.isEmpty() && withVersions) {
@@ -121,6 +146,7 @@ final class BomCatalogRecipes {
             }
             if (leaders.stream().map(r -> r.get("family")).distinct().count()>1 || current.size()>1
                     && leaders.stream().filter(r -> Boolean.TRUE.equals(r.get("effective"))).count()>1) {
+                if (installed.isPresent() || withVersions && local.stream().anyMatch(r -> "draft".equals(r.get("skuState")))) continue;
                 var conflict = new LinkedHashMap<>(first);
                 conflict.put("engineeringState","conflict");
                 result.add(conflict);
