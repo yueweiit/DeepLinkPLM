@@ -14,6 +14,7 @@ import com.yuewei.plm.module.bom.service.impl.HistoricalBomMergeService;
 import com.yuewei.plm.module.bom.service.impl.HistoricalBomImportService;
 import com.yuewei.plm.module.bom.service.BomImportService;
 import com.yuewei.plm.module.bom.service.BomInheritanceService;
+import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
 import com.yuewei.plm.module.bom.service.ProductBomWorkflowService;
 import com.yuewei.plm.module.bom.entity.ProductBom;
 import com.yuewei.plm.module.bom.entity.ProductBomCostSnapshot;
@@ -53,6 +54,13 @@ public class ProductBomController {
     private final BomImportService importService;
     private final HistoricalBomImportService historicalImportService;
     private final HistoricalBomMergeService historicalBomMergeService;
+    private final ProductBomTemplateService productBomTemplates;
+
+    @GetMapping("/products/{productId}/boms/template-options")
+    public ResponseVO<List<ProductBomTemplateService.Option>> templateOptions(@PathVariable Long productId,
+                                                                               HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.options(productId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
 
     @GetMapping("/projects/{projectId}/boms")
     public ResponseVO<List<ProductBomVO>> listByProject(@PathVariable Long projectId, HttpServletRequest request) {

@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance } from 'element-plus'
 
-import { createProduct, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo } from '@/api/modules/product'
+import { createProduct, getProductBomTemplateOptions, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo, type ProductBomTemplateOption } from '@/api/modules/product'
 import { getCollaborationItem, linkCollaborationProjects } from '@/api/modules/collaboration'
 import { useUserStore } from '@/stores/user'
 import { useCollaborationWorkspace } from '@/stores/collaborationWorkspace'
@@ -14,7 +14,7 @@ import PageContainer from '@/components/PageContainer/index.vue'
 import type { MoldAction } from '@/types/common'
 import type { ProcessTemplateOption } from '@/types/process'
 import type { ProductFormPayload, ProductSummary, ProductTestItem } from '@/types/product'
-import { toArchivedProductRoute } from '@/utils/projectRoute'
+import { toArchivedProductRoute, toInProgressProjectRoute } from '@/utils/projectRoute'
 import { rules } from '@/utils/validate'
 import { archiveModelName, archivePlatformName } from '@/utils/collaboration'
 import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompatiblePhoneSelector.vue'
@@ -30,6 +30,7 @@ const workspace = useCollaborationWorkspace()
 const collaborationItemId = computed(() => Number(route.query.collaborationItemId || 0))
 const createdCollaborationProjectId = ref<number | null>(null)
 const createdCollaborationItemId = ref<number | null>(null)
+const createdCollaborationBomDraftId = ref<number | null>(null)
 const selectedPhoneIds = ref<number[]>([])
 const selectedPhone = ref<CompatiblePhone>()
 const compatibleMolds = ref<PhoneCompatibleMold[]>([])
@@ -69,6 +70,12 @@ const identityOnly = computed(() => isEdit.value && route.query.source === 'rese
 const isModelVariant = computed(() => form.productType === 'model_variant')
 const isProductLine = computed(() => form.productType === 'product_line')
 const isReleasedBasicInfoEdit = computed(() => isEdit.value && ['released', 'archived'].includes(detailStatus.value || ''))
+const canSelectBomTemplate = computed(() => !isEdit.value && isModelVariant.value && user.hasPermission('bom:write')
+  && (user.hasPermission('*') || user.profile?.canMaintainEngineeringData === true))
+const bomTemplates = ref<ProductBomTemplateOption[]>([])
+const bomTemplatesLoading = ref(false)
+const bomTemplatesFailed = ref(false)
+let bomTemplateRequest = 0
 
 const lineStageOptions = [
   '产品立项（含立项说明书）',
@@ -403,6 +410,42 @@ function removeTestItem(index: number) {
   form.testItems.splice(index, 1)
 }
 
+async function loadBomTemplates() {
+  const requestId = ++bomTemplateRequest
+  const parentId = form.parentProductId
+  form.bomTemplateId = undefined
+  bomTemplates.value = []
+  bomTemplatesFailed.value = false
+  bomTemplatesLoading.value = false
+  if (!canSelectBomTemplate.value || !parentId) return
+  bomTemplatesLoading.value = true
+  try {
+    const options = await getProductBomTemplateOptions(parentId)
+    if (requestId === bomTemplateRequest) bomTemplates.value = options
+  } catch {
+    if (requestId === bomTemplateRequest) bomTemplatesFailed.value = true
+  } finally {
+    if (requestId === bomTemplateRequest) bomTemplatesLoading.value = false
+  }
+}
+
+function openCreatedProject(projectId: number, bomId?: number | null) {
+  if (bomId) {
+    return router.replace(toInProgressProjectRoute({ productId: String(projectId), section: 'bom', bomId: String(bomId) }))
+  }
+  if (effectiveItemId.value) {
+    return router.replace({ path: '/market-watch', query: { itemId: effectiveItemId.value, panel: 'market-data' } })
+  }
+  return router.replace(toArchivedProductRoute(projectId))
+}
+
+function bomTemplateLabel(bom: ProductBomTemplateOption) {
+  const name = bom.routeName?.includes(bom.name) ? undefined : bom.name
+  return [bom.colors, bom.routeName, name, bom.versionNo].filter(Boolean).join(' · ')
+}
+
+watch([canSelectBomTemplate, () => form.parentProductId, () => user.token], loadBomTemplates)
+
 async function handleSubmit() {
   if(identityOnly.value){await saveProductIdentity();return}
   syncStageStep()
@@ -415,6 +458,11 @@ async function handleSubmit() {
     return
   }
   if(!isEdit.value&&!createdCollaborationProjectId.value&&isModelVariant.value&&!onSaleProductIds.value.has(form.parentProductId!)){ElMessage.warning(uiText('所选产品已停售或在售状态待确认，请改选在售产品；填写内容已保留'));return}
+  if (!isEdit.value && !createdCollaborationProjectId.value && isModelVariant.value
+    && parentProduct.value?.status === 'archived' && !form.bomTemplateId) {
+    ElMessage.warning(uiText('请为已归档产品选择 BOM 模板'))
+    return
+  }
   if(!isEdit.value&&selectedPhone.value&&!selectedPhone.value.phoneModelCode){ElMessage.warning(uiText('所选手机编码尚待分配，不能猜码立项；请先核对原编码'));return}
   if(!isEdit.value&&selectedMold.value)form.moldAction='none'
 
@@ -428,7 +476,7 @@ async function handleSubmit() {
       const item = await getCollaborationItem(effectiveItemId.value)
       await linkCollaborationProjects(item.itemId, [createdCollaborationProjectId.value], true, undefined, true)
       workspace.changed()
-      router.replace({path:'/market-watch',query:{itemId:effectiveItemId.value,panel:'market-data'}})
+      openCreatedProject(createdCollaborationProjectId.value, createdCollaborationBomDraftId.value)
       return
     }
     if (isEdit.value) {
@@ -449,19 +497,20 @@ async function handleSubmit() {
     if (effectiveItemId.value) {
       createdCollaborationProjectId.value = created.productId
       createdCollaborationItemId.value = effectiveItemId.value
+      createdCollaborationBomDraftId.value = created.bomDraftId ?? null
       try {
         const item = await getCollaborationItem(effectiveItemId.value)
         await linkCollaborationProjects(item.itemId, [created.productId], true, undefined, true)
         workspace.changed()
         ElMessage.success(uiText('项目已按原有校验创建，并关联协作档案'))
-        router.replace({path:'/market-watch',query:{itemId:effectiveItemId.value,panel:'market-data'}})
+        openCreatedProject(created.productId, created.bomDraftId)
       } catch {
         ElMessage.warning(uiText('项目已创建，关联尚未完成。再次提交只重试关联，不会重复创建项目。'))
       }
       return
     }
     ElMessage.success(uiText('产品已创建'))
-    router.replace(toArchivedProductRoute(created.productId))
+    openCreatedProject(created.productId, created.bomDraftId)
   } finally {
     submitting.value = false
   }
@@ -569,7 +618,7 @@ onMounted(async () => {
                 v-for="item in productOptions"
                 :key="item.productId"
                 :label="`${item.productName} / ${item.productCode}${salesLabels[item.productId]?' · '+salesLabels[item.productId]:''}`"
-                :disabled="!isEdit&&!onSaleProductIds.has(item.productId)"
+                :disabled="!isEdit && (!onSaleProductIds.has(item.productId) || (item.status === 'archived' && !canSelectBomTemplate))"
                 :value="item.productId"
               >
                 <div class="product-line-option" :title="`${item.productName} / ${item.productCode}`">
@@ -581,6 +630,23 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
 
+          <el-form-item v-if="canSelectBomTemplate && form.parentProductId" :label='uiText("BOM 模板")' :required="parentProduct?.status === 'archived'">
+            <el-select
+              v-model="form.bomTemplateId"
+              clearable
+              filterable
+              :aria-label='uiText("BOM 模板")'
+              :placeholder='uiText("套用模板")'
+              :loading="bomTemplatesLoading"
+              :disabled="submitting || !!createdCollaborationProjectId || bomTemplatesFailed"
+              :no-data-text='uiText("暂无可套用的 BOM")'
+              style="width: 100%"
+            >
+              <el-option v-for="bom in bomTemplates" :key="bom.bomId" :label="bomTemplateLabel(bom)" :value="bom.bomId" />
+            </el-select>
+            <el-button v-if="bomTemplatesFailed" link type="primary" @click="loadBomTemplates">{{ uiText("重试") }}</el-button>
+          </el-form-item>
+
           <el-form-item v-if="isModelVariant" :label='uiText("模具策略")'>
             <el-radio-group v-model="form.moldAction">
               <el-radio-button v-for="item in moldActionOptions" :key="item.value" :value="item.value">
@@ -589,10 +655,6 @@ onMounted(async () => {
             </el-radio-group>
           </el-form-item>
 
-          <div v-if="isModelVariant && parentProduct" class="inherit-card">
-            <strong>{{ uiText("继承基线") }}</strong>
-            <p class="page-panel-desc">{{ uiText(" 父产品：") }}{{ parentProduct.productName }} / {{ parentProduct.productCode }}{{ uiText("。默认沿用父产品的基础工艺、BOM 结构、测试框架与文件模板，仅记录差异部分。 ") }}</p>
-          </div>
         </section>
 
         <div class="detail-grid">
@@ -887,7 +949,6 @@ onMounted(async () => {
 }
 
 .guide-card,
-.inherit-card,
 .template-card,
 .cost-card,
 .test-card {
@@ -902,10 +963,6 @@ onMounted(async () => {
   padding-left: 18px;
   color: var(--plm-color-text-secondary);
   line-height: 1.7;
-}
-
-.inherit-card {
-  background: rgba(37, 99, 235, 0.04);
 }
 
 .form-block {

@@ -71,9 +71,8 @@ public class ProductDevelopmentService {
         }
     }
     public void registerCreated(Product product) {
-        long actor = access.actorId();
         var initial=workflow.load(product.getProductId());initial.put("phaseModel","eight_step");workflow.save(product.getProductId(),initial);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) select user_id,'product',? from plm_pilot_account where user_id=? on conflict do nothing", product.getProductId(), actor);
+        access.grantCreatedProduct(product.getProductId());
         audit(product.getProductId(), "PRODUCT_RESEARCH_CREATE", Map.of("productName", product.getProductName(), "developmentMode", product.getDevelopmentMode()));
     }
 

@@ -23,6 +23,7 @@ import static com.yuewei.plm.module.masterdata.MasterDataSnapshot.*;
 /** Local, explicit migration adapter into the existing objects, never a remote synchronizer. */
 @Service @RequiredArgsConstructor
 public class MasterDataImportService {
+    public static final long SOURCE_IMPORT_LOCK = 66817416;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final MasterDataSnapshotStore store;
@@ -50,7 +51,7 @@ public class MasterDataImportService {
 
     @Transactional public Map<String,Object> commit(CommitRequest input,HttpServletRequest request) {
         access.requireAdministrator();store.requireEnabled();require(input!=null&&input.importId()!=null&&input.reason()!=null&&!input.reason().isBlank()&&input.reason().length()<=1000,"请填写本地导入原因");
-        jdbc.execute("select pg_advisory_xact_lock(66817416)");
+        jdbc.execute("select pg_advisory_xact_lock(" + SOURCE_IMPORT_LOCK + ")");
         jdbc.execute("select pg_advisory_xact_lock(66817399)");
         var rows=jdbc.queryForList("select * from plm_master_data_import where import_id=? and actor_id=? for update",input.importId(),access.actorId());require(rows.size()==1,"导入预览不存在或不属于当前用户");var batch=rows.get(0);
         require(Objects.equals(batch.get("source_hash"),input.sourceHash())&&Objects.equals(batch.get("original_hash"),input.originalHash()),"预览校验值不一致，请重新预览");

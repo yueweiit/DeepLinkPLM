@@ -64,18 +64,23 @@ public class ProcessRouteInheritanceService {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "父产品已发布正式 BOM 没有关联工艺路线，不能创建新型号线");
         }
 
+        var sourceProcessIds = sourceRoutes.stream()
+            .filter(route -> route.getProcessId() != null && hasSelectedColor(route.getProductBomRouteId(), selected))
+            .map(ProductBomRoute::getProcessId).distinct().toList();
+        if (sourceProcessIds.isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "父产品已发布正式 BOM 没有命中敲定颜色的工艺路线，不能创建新型号线");
+        }
+        return inheritProcesses(sourceProcessIds, targetProduct, operator);
+    }
+
+    @Transactional
+    public Map<Long, Long> inheritProcesses(List<Long> sourceProcessIds, Product targetProduct, String operator) {
         Map<Long, Long> processIdMapping = new LinkedHashMap<>();
         LocalDateTime now = LocalDateTime.now();
         String inheritedBy = StringUtils.hasText(operator) ? operator : "system";
-        for (ProductBomRoute sourceRoute : sourceRoutes) {
-            if (sourceRoute.getProcessId() == null || !hasSelectedColor(sourceRoute.getProductBomRouteId(), selected)) {
-                continue;
-            }
-            processIdMapping.computeIfAbsent(sourceRoute.getProcessId(),
-                sourceProcessId -> copyProcessRouteTree(sourceProcessId, targetProduct, now, inheritedBy));
-        }
-        if (processIdMapping.isEmpty()) {
-            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "父产品已发布正式 BOM 没有命中敲定颜色的工艺路线，不能创建新型号线");
+        for (Long sourceProcessId : sourceProcessIds) {
+            processIdMapping.computeIfAbsent(sourceProcessId,
+                id -> copyProcessRouteTree(id, targetProduct, now, inheritedBy));
         }
         return processIdMapping;
     }

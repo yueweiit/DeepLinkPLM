@@ -72,6 +72,9 @@ public class PilotAccessService {
  public void requireItem(long id){requireObject("item",id);}
  public void requireMold(long id){requireObject("mold",id);}
  public void requireProduct(long id){requireObject("product",id);}
+ public void grantCreatedProduct(long productId){
+  jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) select user_id,'product',? from plm_pilot_account where user_id=? on conflict do nothing",productId,actorId());
+ }
  public void requireProcess(long id){requireDomesticView();var rows=jdbc.queryForList("select product_id from plm_process where process_id=? and process_type='routing' and deleted_flag=0",id);if(rows.size()!=1||rows.get(0).get("product_id")==null)throw forbidden("路线不存在或未获授权");requireProduct(((Number)rows.get(0).get("product_id")).longValue());}
  public void requirePartner(long id){requireObject("partner",id);}
  public void requireCustomer(long id){requireObject("customer",id);}

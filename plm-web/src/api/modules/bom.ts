@@ -112,6 +112,7 @@ export interface ProductBomCreatePayload extends ProductBomSavePayload {
 }
 
 export interface ProductBomItemSavePayload {
+  productBomItemId?: number
   inventoryId?: number | null
   itemCode?: string
   itemName: string
@@ -164,8 +165,9 @@ export interface BomRouteSavePayload {
 
 export interface BomSaveOptions { moneyEditable: boolean }
 
-function toBomItemSavePayload(item: BomRoute['items'][number], options: BomSaveOptions): ProductBomItemSavePayload {
+function toBomItemSavePayload(item: BomRoute['items'][number], options: BomSaveOptions, structured = false): ProductBomItemSavePayload {
   return {
+    ...(structured && item.productBomItemId ? { productBomItemId: item.productBomItemId } : {}),
     inventoryId: item.inventoryId ?? null,
     itemCode: item.itemCode || undefined,
     itemName: item.itemName,
@@ -205,7 +207,7 @@ export function toBomRouteSavePayload(route: BomRoute, options: BomSaveOptions =
       codeValue: color.codeValue,
       codeName: color.codeName
     })),
-    items: route.items.map(item => toBomItemSavePayload(item, options))
+    items: route.items.map(item => toBomItemSavePayload(item, options, Boolean(route.originalHash || route.articleCodes?.length)))
   }
   if (options.moneyEditable) {
     if (route.processCost !== undefined) payload.processCost = route.processCost

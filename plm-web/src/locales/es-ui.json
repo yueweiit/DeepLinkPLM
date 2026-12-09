@@ -4453,5 +4453,9 @@
   "三合一": "3 en 1",
   "商品标签": "Etiquetas del producto",
   "选填": "Opcional",
-  "CRM 暂无可选标签": "No hay etiquetas disponibles en el CRM"
+  "CRM 暂无可选标签": "No hay etiquetas disponibles en el CRM",
+  "BOM 模板": "Plantilla de BOM",
+  "套用模板": "Usar plantilla",
+  "暂无可套用的 BOM": "No hay una BOM disponible como plantilla",
+  "请为已归档产品选择 BOM 模板": "Seleccione una plantilla de BOM para el producto archivado"
 }

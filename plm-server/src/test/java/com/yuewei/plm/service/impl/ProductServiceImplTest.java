@@ -429,6 +429,32 @@ class ProductServiceImplTest {
         return new PhoneCreationFixture(service,products,audit,phones);
     }
     private ProductCreateDTO selectedPhoneDto() {var dto=new ProductCreateDTO();dto.setParentProductId(5L);dto.setProductType("model_variant");dto.setProductName("原模具新增兼容型号");dto.setModel("Apple iPhone 18 Pro");dto.setPhoneModelId(72L);dto.setPhoneModelCode("1217");dto.setVersionNo("A");dto.setCreatedBy("client-spoofed-author");return dto;}
+    @Test void establishesTemplateAndNewProjectAccessBeforeCopyingTheDraft() {
+        var fixture = phoneCreationFixture();
+        fixture.products().selectById(5L).setStatus("archived");
+        var templates = mock(com.yuewei.plm.module.bom.service.ProductBomTemplateService.class);
+        var template = new com.yuewei.plm.module.bom.entity.ProductBom();
+        template.setProductBomId(50L);
+        template.setProductId(5L);
+        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service(), "productBomTemplates", templates);
+        var access = (com.yuewei.plm.module.pilot.PilotAccessService)
+            org.springframework.test.util.ReflectionTestUtils.getField(fixture.service(), "pilotAccessService");
+        when(fixture.phones().requireSelectedPhone(72L, null, "1217", "Apple iPhone 18 Pro")).thenReturn(Map.of("codeItemId", 317L));
+        when(templates.lockTemplate(5L, 50L)).thenReturn(template);
+        when(templates.apply(Mockito.any(Product.class), Mockito.eq(template), Mockito.anyList())).thenReturn(80L);
+        var dto = selectedPhoneDto();
+        dto.setBomTemplateId(50L);
+
+        assertThat(fixture.service().create(dto).getBomDraftId()).isEqualTo(80L);
+
+        var order = Mockito.inOrder(templates, fixture.products(), access);
+        order.verify(templates).lockTemplate(5L, 50L);
+        var saved = ArgumentCaptor.forClass(Product.class);
+        order.verify(fixture.products()).insert(saved.capture());
+        order.verify(access).grantCreatedProduct(20L);
+        order.verify(templates).apply(Mockito.eq(saved.getValue()), Mockito.eq(template), Mockito.anyList());
+        assertThat(saved.getValue().getPhoneModelCode()).isEqualTo("1217");
+    }
     @Test void selectedStandardPhonePersistsStableIdentityOriginalCodeAndRealActorAudit() {
         var f=phoneCreationFixture();when(f.phones().requireSelectedPhone(72L,null,"1217","Apple iPhone 18 Pro")).thenReturn(Map.of("codeItemId",317L));
         f.service().create(selectedPhoneDto());var inserted=ArgumentCaptor.forClass(Product.class);verify(f.products()).insert(inserted.capture());assertThat(inserted.getValue().getPhoneModelMemberId()).isEqualTo(72L);assertThat(inserted.getValue().getPhoneModelCode()).isEqualTo("1217");assertThat(inserted.getValue().getCreatedBy()).isEqualTo("real-engineer");
