@@ -66,7 +66,6 @@ public class BomInheritanceService {
                                                     Map<Long, Long> processIdMapping) {
         ProductBom source = latestReleasedFormalBom(sourceProductId);
         // A new phone is not authorized for another phone's explicitly scoped factory recipe.
-        EngineeringRecipeService.requireRegular(source.getBomType());
         if(BomStructureService.structured(source))return null;
         return inherit(source.getProductBomId(), targetProductId, selectedColors, null, processIdMapping, null);
     }
@@ -102,6 +101,7 @@ public class BomInheritanceService {
         if (source == null) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "来源 BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(source.getBomType());
         if(BomStructureService.structured(source))return structure.copyVersion(source,versionNo);
         return inherit(sourceBomId, source.getProductId(), selectedColors, versionNo);
     }

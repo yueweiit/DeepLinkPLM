@@ -422,6 +422,10 @@ class ProductBomTemplatePostgresTest {
             assertThatThrownBy(()->transaction.execute(tx->recipes.save(7,null,duplicate,null))).hasMessageContaining("已有草稿");
             assertThat(catalog.options(7,true)).noneMatch(s->s.bomId()==draft.bomId());
             assertThatThrownBy(()->transaction.executeWithoutResult(tx->headers.deleteVersion(draft.bomId(),null))).isInstanceOf(Exception.class);
+            var ordinaryCopies=new com.yuewei.plm.module.bom.service.BomInheritanceService(products,boms,routes,colors,items,costs,processes);
+            assertThatThrownBy(()->transaction.execute(tx->ordinaryCopies.copyVersion(draft.bomId(),"V2",List.of()))).hasMessageContaining("BOM 模板");
+            assertThatThrownBy(()->transaction.execute(tx->workflow.freeze(draft.bomId()))).hasMessageContaining("BOM 模板");
+            assertThatThrownBy(()->transaction.execute(tx->workflow.publish(draft.bomId()))).hasMessageContaining("BOM 模板");
             transaction.executeWithoutResult(tx->recipes.confirm(7,draft.bomId(),new EngineeringRecipeService.Confirm(1)));
             assertThat(catalog.options(7,true)).anyMatch(s->s.bomId()==draft.bomId() && s.engineering() && !s.defaultForRoute());
             assertThat(catalog.preview(7,draft.bomId(),100).items().get(0).quantity()).isEqualTo("0.02345678");

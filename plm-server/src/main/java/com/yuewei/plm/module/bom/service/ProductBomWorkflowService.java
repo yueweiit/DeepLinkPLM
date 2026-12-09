@@ -510,7 +510,6 @@ public class ProductBomWorkflowService {
 
     private ProductBom requireEditable(Long bomId) {
         ProductBom bom = requireBom(bomId);
-        if (EngineeringRecipeService.TYPE.equals(bom.getBomType())) throw validation("请在 BOM 模板中维护工程配方");
         if (Set.of("released", "frozen", "archived").contains(bom.getStatus()) || Integer.valueOf(1).equals(bom.getFrozenFlag())) {
             throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN, "已发布、冻结或归档 BOM 不可修改，请复制为新版本");
         }
@@ -522,6 +521,7 @@ public class ProductBomWorkflowService {
         if (bom == null || Integer.valueOf(1).equals(bom.getDeletedFlag())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         return bom;
     }
 
