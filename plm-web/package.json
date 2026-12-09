@@ -12,6 +12,7 @@
     "test:run": "vitest run"
   },
   "dependencies": {
+    "@antv/x6": "3.1.8",
     "@element-plus/icons-vue": "^2.3.1",
     "@vueuse/core": "^10.11.1",
     "axios": "^1.8.2",
@@ -20,6 +21,7 @@
     "exceljs": "4.4.0",
     "pinia": "^2.3.1",
     "qrcode": "1.5.4",
+    "tslib": "2.8.1",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },

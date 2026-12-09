@@ -110,9 +110,18 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         Product product = getProductOrThrow(projectId);
         ProcessRouteTemplateVO template = resolveTemplate(dto);
         List<ProcessOperationDTO> operations = resolveOperations(dto, template);
-        if(graphSupport!=null) {
-            if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations)) graphSupport.authorizeEngineeringRoute(projectId);
-            graphSupport.before(dto,null);
+        String creationFingerprint = null;
+        String processCode = buildProcessCode(product, dto);
+        if (graphSupport != null) {
+            if (com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations)) {
+                graphSupport.authorizeEngineeringRoute(projectId);
+                if (dto.getCreationId() != null) {
+                    creationFingerprint = graphSupport.creationFingerprint(dto);
+                    Long previous = graphSupport.findPreviousCreation(projectId, processCode, creationFingerprint);
+                    if (previous != null) return getById(previous);
+                }
+            }
+            graphSupport.before(dto, null);
         }
         if(!com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations))validateOperations(operations);
         validateCodeGenerationContext(product, operations);
@@ -120,12 +129,12 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         String operator = currentUserName();
         ProcessEntity route = new ProcessEntity();
         route.setProductId(projectId);
-        route.setProcessCode(buildProcessCode(product, dto));
+        route.setProcessCode(processCode);
         route.setProcessName(ProcessRouteNamingRules.routeName(dto.getProcessName(), product));
         route.setProcessType(TYPE_ROUTING);
         route.setVersionNo(dto.getVersionNo());
         route.setStatus(Boolean.TRUE.equals(dto.getFinalSelected()) ? STATUS_CONFIRMED : STATUS_DRAFT);
-        route.setProcessParamJson(buildRouteMetadataJson(dto, template));
+        route.setProcessParamJson(buildRouteMetadataJson(dto, template, creationFingerprint));
         route.setRemark(dto.getRemark());
         ensureProcessCodeAvailable(route.getProcessCode(), null);
         fillCreateAudit(route, now, operator);
@@ -157,7 +166,7 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         if (Boolean.TRUE.equals(dto.getFinalSelected())) {
             route.setStatus(STATUS_CONFIRMED);
         }
-        route.setProcessParamJson(buildRouteMetadataJson(dto, template));
+        route.setProcessParamJson(buildRouteMetadataJson(dto, template, textFromJson(route.getProcessParamJson(), "creationFingerprint")));
         route.setRemark(dto.getRemark());
         fillUpdateAudit(route);
         processRepository.updateById(route);
@@ -321,7 +330,10 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
     }
 
     private String buildProcessCode(Product product, ProcessRouteSaveDTO dto) {
-        if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(dto.getOperations()))return "GR-"+product.getProductId()+"-"+java.util.UUID.randomUUID().toString().replace("-","");
+        if (com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(dto.getOperations())) {
+            var id = dto.getCreationId() != null ? dto.getCreationId() : java.util.UUID.randomUUID();
+            return "GR-" + product.getProductId() + "-" + id.toString().replace("-", "");
+        }
         if (!StringUtils.hasText(product.getProductCode())) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "productCode is required before creating process route");
         }
@@ -344,8 +356,9 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         }
     }
 
-    private String buildRouteMetadataJson(ProcessRouteSaveDTO dto, ProcessRouteTemplateVO template) {
+    private String buildRouteMetadataJson(ProcessRouteSaveDTO dto, ProcessRouteTemplateVO template, String creationFingerprint) {
         Map<String, Object> metadata = new LinkedHashMap<>();
+        if (creationFingerprint != null) metadata.put("creationFingerprint", creationFingerprint);
         if (template != null) {
             metadata.put("routeTemplateCode", template.getRouteTemplateCode());
             metadata.put("routeTemplateName", template.getRouteTemplateName());

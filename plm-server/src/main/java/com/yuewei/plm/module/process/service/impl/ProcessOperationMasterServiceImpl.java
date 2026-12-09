@@ -78,7 +78,7 @@ public class ProcessOperationMasterServiceImpl implements ProcessOperationMaster
         fillCreateAudit(entity);
         processRepository.insert(entity);
         writeLog(OperationActionConstants.PROCESS_OPERATION_MASTER_CREATE, entity, "{\"action\":\"create\"}");
-        return getById(entity.getProcessId());
+        return Boolean.TRUE.equals(dto.getConfirmOnCreate()) ? confirm(entity.getProcessId()) : getById(entity.getProcessId());
     }
 
     @Override

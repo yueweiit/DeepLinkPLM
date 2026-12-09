@@ -258,9 +258,10 @@ describe('project M4 panels', () => {
     const wrapper=mount(ProjectProcessRoutePanel,{...mountOptions,props:{projectId:7,mesGraph:true}})
     await flushPromises()
     await wrapper.get('[data-test="process-create"]').trigger('click');await flushPromises()
-    expect(document.body.querySelector('.graph-form')).not.toBeNull()
+    expect(document.body.querySelector('.step-list')).not.toBeNull()
     expect(document.body.querySelector('[data-test="operation-editor"]')).toBeNull()
-    expect(document.body.textContent).toContain('明确连接关系')
+    expect(document.body.textContent).toContain('画布')
+    expect(document.body.textContent).not.toContain('节点标识')
     expect(document.body.textContent).not.toContain('输入基础工序编码，如 1010')
   })
 

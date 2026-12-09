@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import static com.yuewei.plm.module.masterdata.MasterDataSnapshot.*;
+import static com.yuewei.plm.module.masterdata.MasterDataImportService.SOURCE_IMPORT_LOCK;
 
 /** Graph relations extend, rather than replace, the existing Process route writer. */
 @Component @RequiredArgsConstructor
@@ -27,6 +28,25 @@ public class ProcessGraphSupport {
         var pairs=new HashSet<String>();for(var edge:edges){require(names.contains(edge.fromNodeCode())&&names.contains(edge.toNodeCode())&&!edge.fromNodeCode().equals(edge.toNodeCode()),"连接端点须是本路线内的不同节点");require(pairs.add(edge.fromNodeCode()+"\n"+edge.toNodeCode()),"连接重复");require(edge.relationType()!=null&&!edge.relationType().isBlank()&&edge.relationType().length()<=64,"请保留明确的连接类型");degrees.compute(edge.toNodeCode(),(k,v)->v+1);next.computeIfAbsent(edge.fromNodeCode(),k->new ArrayList<>()).add(edge.toNodeCode());}
         var ready=new ArrayDeque<String>();degrees.forEach((key,value)->{if(value==0)ready.add(key);});int count=0;while(!ready.isEmpty()){String key=ready.remove();count++;for(String n:next.getOrDefault(key,List.of()))if(degrees.compute(n,(k,v)->v-1)==0)ready.add(n);}require(count==nodes.size(),"工艺路线存在循环，不能保存");
     }
+    public String creationFingerprint(ProcessRouteSaveDTO dto) {
+        return MasterDataSnapshotStore.sha256((access.actorId() + "\n" + json.valueToTree(dto))
+            .getBytes(StandardCharsets.UTF_8));
+    }
+
+    public Long findPreviousCreation(long productId, String processCode, String fingerprint) {
+        jdbc.execute("select pg_advisory_xact_lock_shared(" + SOURCE_IMPORT_LOCK + ")");
+        jdbc.queryForList("select product_id from plm_product where product_id=? for update", productId);
+        var rows = jdbc.queryForList("""
+            select process_id, deleted_flag, process_param_json::jsonb->>'creationFingerprint' as fingerprint
+            from plm_process where product_id=? and process_code=? and process_type='routing'
+            """, productId, processCode);
+        if (rows.isEmpty()) return null;
+        var row = rows.get(0);
+        require(Objects.equals(fingerprint, row.get("fingerprint")) && ((Number)row.get("deleted_flag")).intValue() == 0,
+            "这次提交已处理，请打开已保存的路线核对");
+        return ((Number)row.get("process_id")).longValue();
+    }
+
     public void authorizeEngineeringRoute(long productId) {
         access.requireEngineeringMaintenance();access.requirePermission("process:view");access.requireProduct(productId);
     }
