@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,6 +32,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -65,7 +68,7 @@ class MesBomRefreshPostgresTest {
                 add column conversion_rate numeric,add column is_active integer;
             alter table plm_process add column operation_master_process_id bigint;
             create table sys_user(user_id bigint primary key);
-            create table plm_product(product_id bigint primary key,deleted_flag int default 0);
+            create table plm_product(product_id bigint primary key,product_name text,deleted_flag int default 0);
             create table plm_phone_model_member(id bigint primary key);
             create table plm_phone_brand(id bigint primary key);
             create table plm_partner_record(record_id bigint primary key);
@@ -79,12 +82,12 @@ class MesBomRefreshPostgresTest {
             "V20260720_1001__bom_route_formal_selection.sql","V20260721_1000__bom_item_supplier_price_snapshot.sql",
             "V20260730_1100__bom_color_variant_group.sql","V20261016_1700__crm_mes_master_data_alignment.sql",
             "V20261016_1720__engineering_bom_incomplete_drafts.sql",
-            "V20261209_1000__bom_exact_source_revision.sql");
+            "V20261209_1000__bom_exact_source_revision.sql","V20261209_1030__product_bom_template_configuration.sql");
         jdbc.execute("""
             alter table plm_master_data_source add column partner_spec_id bigint;
             alter table plm_product_bom_route_color add column code_item_id bigint,add column color_code varchar(64);
             insert into sys_user values(1);
-            insert into plm_product(product_id) values(7),(8);
+            insert into plm_product(product_id,product_name) values(7,'产品甲'),(8,'产品乙');
             insert into plm_code_item values(11,'color','01','enabled',0);
             insert into plm_inventory(inventory_id,inventory_code,inventory_name,stock_uom) values(20,'MAT-A','本地物料名','g');
             insert into plm_process(process_id,product_id,process_code,process_name,process_type,parent_process_id)
@@ -142,7 +145,10 @@ class MesBomRefreshPostgresTest {
         });
         var store=new MasterDataSnapshotStore(new MockEnvironment().withProperty("APP_MASTER_DATA_ENABLED","true")
             .withProperty("APP_MASTER_DATA_SNAPSHOT_ROOT",temporary.toString()),json);
-        imports=new MasterDataImportService(jdbc,json,store,access,null,null,audit);
+        var proxy=new ProxyFactory(new MasterDataImportService(jdbc,json,store,access,null,null,audit));
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(transaction.getTransactionManager(), new AnnotationTransactionAttributeSource()));
+        imports=(MasterDataImportService)proxy.getProxy();
         refresh=new MesBomRefreshService(imports,json);
         exporter=temporary.resolve("mes_fixture.py");
         capture=temporary.resolve("mes_fixture.json");
@@ -211,6 +217,97 @@ class MesBomRefreshPostgresTest {
         assertThatThrownBy(()->transaction.execute(status->imports.commit(new MasterDataImportService.CommitRequest(
             (UUID)preview.get("importId"),preview.get("sourceHash").toString(),preview.get("originalHash").toString(),"alignment"),null)))
             .hasMessageContaining("已有更新");
+    }
+
+    @Test void batchReadsOnceCommitsByProductAndKeepsPinnedTemplatesAndEditedDrafts() throws Exception {
+        pull("2026-12-09T01:00:00Z",source);
+        long original=baselineId();
+        jdbc.update("""
+            insert into plm_product_bom_template(product_id,source_bom_id,template_name,enabled,revision,updated_by)
+            values(7,?,'原模板',false,3,'engineer')
+            """,original);
+        var boms=mock(ProductBomRepository.class);
+        when(boms.selectById(any())).thenAnswer(call->bom(call.getArgument(0)));
+        var structure=new BomStructureService(jdbc,json,access,boms,audit);
+        long draft=transaction.execute(status->structure.copyVersion(bom(original),"V1-D1")).getProductBomId();
+        jdbc.update("update plm_product_bom_item set quantity=22.13123456 where product_bom_id=?",draft);
+
+        String hash=jdbc.queryForObject("select batch_hash from plm_master_data_source where source_kind='mes_product'",String.class);
+        installSource("mes_product","product",8,"SECOND",json.createObjectNode().put("id","p2").put("product_code","SECOND"),hash);
+        var changed=(ObjectNode)source.path("mes").deepCopy();
+        ((ObjectNode)changed.path("bom_items").get(0)).put("quantity","2.00000001");
+        var failed=changed.deepCopy();
+        ((ObjectNode)failed.path("products").get(0)).put("product_code","SECOND");
+        var captureJson=json.createObjectNode().put("capturedAt","2026-12-09T01:04:00Z");
+        var products=captureJson.putObject("products");
+        products.set("NHA4030",changed);
+        products.set("SECOND",failed);
+        Files.writeString(capture,captureJson.toString());
+        Files.writeString(exporter,"""
+            import json, sys
+            from pathlib import Path
+            assert len(sys.argv)==2 and json.loads(sys.argv[1].split('=',1)[1])==['NHA4030','SECOND']
+            assert sys.argv[1].startswith('--mes-batch=')
+            with Path(__file__).with_suffix('.calls').open('a') as calls: print('batch',file=calls)
+            print(Path(__file__).with_suffix('.json').read_text())
+            """);
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("true");
+
+        var first=refresh.refreshAll(null);
+        assertThat(first).hasSize(2);
+        assertThat(first.get(0).result()).isEqualTo(new MasterDataImportService.MesBomRefreshResult(1,1,0));
+        assertThat(first.get(1).productId()).isEqualTo(8);
+        assertThat(first.get(1).error()).contains("涉及多个产品");
+        assertThat(Files.readAllLines(temporary.resolve("mes_fixture.calls"))).containsExactly("batch");
+        assertThat(refresh.refreshAll(null).get(0).result().newVersions()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from plm_product_bom where product_id=8",Long.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from plm_product_bom_template where source_bom_id=? and not enabled and revision=3 and template_name='原模板'",Long.class,original)).isOne();
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=?",BigDecimal.class,original)).isEqualByComparingTo("0.12345678");
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=?",BigDecimal.class,draft)).isEqualByComparingTo("22.13123456");
+        assertThat(jdbc.queryForObject("select quantity from plm_product_bom_item where product_bom_id=?",BigDecimal.class,baselineId())).isEqualByComparingTo("2.00000001");
+
+        // Fail after the first product has inserted a version and its first route. Its sibling must still commit.
+        var duplicate=(ObjectNode)changed.path("bom_bindings").get(0).deepCopy();
+        ((ArrayNode)changed.path("bom_bindings")).add(duplicate.put("id","duplicate-route-binding"));
+        var second=failed.deepCopy();
+        ((ObjectNode)second.path("products").get(0)).put("id","p2");
+        for(String collection:List.of("boms","bom_bindings","bom_items"))((ArrayNode)second.path(collection)).removeAll();
+        products.set("SECOND",second);
+        Files.writeString(capture,captureJson.put("capturedAt","2026-12-09T01:04:30Z").toString());
+        var partial=refresh.refreshAll(null);
+        assertThat(partial.get(0).error()).contains("多个绑定");
+        assertThat(partial.get(1).result()).isEqualTo(new MasterDataImportService.MesBomRefreshResult(0,0,0));
+        assertThat(jdbc.queryForObject("select count(*) from plm_product_bom where source_type='mes_baseline' and product_id=7",Long.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select count(*) from plm_operation_log where action='MES_BOM_REFRESH' and business_id='8'",Long.class)).isOne();
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("p.product_id=8");
+        Files.writeString(exporter,"""
+            import json, sys
+            assert json.loads(sys.argv[1].split('=',1)[1])==['SECOND']
+            print('{"capturedAt":"2026-12-09T01:05:00Z","products":{}}')
+            """);
+        var scoped=refresh.refreshAll(null);
+        assertThat(scoped).hasSize(1);
+        assertThat(scoped.get(0).productId()).isEqualTo(8);
+        assertThat(scoped.get(0).error()).contains("未返回");
+        when(access.visibleSqlClause("product","p.product_id")).thenReturn("false");
+        assertThat(refresh.refreshAll(null)).isEmpty();
+    }
+
+    @Test void refreshPreservesNewerSharedMaterialMetadataAndChecksMesOwnership() throws Exception {
+        jdbc.update("""
+            update plm_master_data_source set observed_at='2026-12-09T03:00:00Z',source_data='{"material_name":"较新资料"}'
+             where source_kind='material_items'
+            """);
+        pull("2026-12-09T02:00:00Z",source);
+        assertThat(jdbc.queryForObject("select source_data->>'material_name' from plm_master_data_source where source_kind='material_items'",String.class))
+            .isEqualTo("较新资料");
+        long original=baselineId();
+        var other=source.deepCopy();
+        ((ObjectNode)other.path("mes").path("products").get(0)).put("id","different");
+        assertThatThrownBy(()->pull("2026-12-09T02:01:00Z",other)).hasMessageContaining("产品归属");
+        jdbc.update("update plm_product_bom set product_id=8 where product_bom_id=?",original);
+        assertThatThrownBy(()->pull("2026-12-09T02:02:00Z",source)).hasMessageContaining("配方已关联其他产品");
+        assertThat(baselineId()).isEqualTo(original);
     }
 
     private void migrate(String... files) {

@@ -38,36 +38,54 @@ public class MasterDataImportService {
     record MesBomTarget(long productId, String seriesCode, CurrentUser actor, MasterDataSnapshotStore.Loaded baseline) {}
     record MesBomRefreshResult(int sourceVersions, int newVersions, int retiredSources) {}
 
-    MesBomTarget mesBomTarget(long productId) {
+    record MesBomSource(long productId, String name, String seriesCode, String snapshotName,
+                        String sourceHash, String organization, int matches) {
+        boolean aligned() {
+            return matches==1 && seriesCode!=null && !seriesCode.isBlank();
+        }
+    }
+
+    CurrentUser requireMesBomMaintenance() {
         store.requireEnabled();
-        CurrentUser actor = access.requireEngineeringMaintenance();
+        var actor = access.requireEngineeringMaintenance();
         access.requirePermission("bom:write");
-        access.requireProduct(productId);
-        var rows = jdbc.queryForList("""
-            select s.source_code,b.snapshot_name,b.source_hash,s.organization_id
+        return actor;
+    }
+
+    List<MesBomSource> mesBomSources(Long productId) {
+        if (productId != null) access.requireProduct(productId);
+        String scope = productId == null ? access.visibleSqlClause("product", "p.product_id") : "p.product_id=?";
+        return jdbc.query("""
+            select p.product_id,p.product_name,min(s.source_code),min(b.snapshot_name),min(b.source_hash),
+                   min(s.organization_id),count(*)
               from plm_master_data_source s join plm_product p on p.product_id=s.object_id and p.deleted_flag=0
               join lateral (select snapshot_name,source_hash from plm_master_data_import
                     where status='committed' and source_hash=s.batch_hash order by committed_at desc limit 1) b on true
-             where s.source_system='mes' and s.source_kind='mes_product' and s.object_type='product'
-               and p.product_id=?
-            """, productId);
-        require(rows.size()==1, "该产品尚未对齐 MES 主档");
-        var row = rows.get(0);
-        var baseline = store.load(row.get("snapshot_name").toString());
-        require(baseline.hash().equals(row.get("source_hash"))
-            && baseline.snapshot().organization().equals(row.get("organization_id")), "本期来源已变化，请重新拉取");
-        return new MesBomTarget(productId,row.get("source_code").toString(),actor,baseline);
+             where s.source_system='mes' and s.source_kind='mes_product' and s.object_type='product' and (%s)
+             group by p.product_id,p.product_name order by p.product_id
+            """.formatted(scope), (rs, row) -> new MesBomSource(rs.getLong(1),rs.getString(2),rs.getString(3),
+                rs.getString(4),rs.getString(5),rs.getString(6),rs.getInt(7)),
+            productId == null ? new Object[0] : new Object[]{productId});
+    }
+
+    MesBomTarget mesBomTarget(MesBomSource source, CurrentUser actor, Map<String, MasterDataSnapshotStore.Loaded> baselines) {
+        require(source.aligned(), "该产品的 MES 主档关联不完整或不唯一");
+        var baseline = baselines.computeIfAbsent(source.snapshotName(), store::load);
+        require(baseline.hash().equals(source.sourceHash()) && baseline.snapshot().organization().equals(source.organization()),
+            "本期来源已变化，请重新拉取");
+        return new MesBomTarget(source.productId(),source.seriesCode(),actor,baseline);
     }
 
     @Transactional
     public MesBomRefreshResult refreshMesBoms(MesBomTarget target, JsonNode capture, HttpServletRequest request) {
         JsonNode mes = capture.path("mes");
-        var data = (ObjectNode)target.baseline().snapshot().data().deepCopy();
+        ObjectNode data = json.createObjectNode().setAll((ObjectNode)target.baseline().snapshot().data());
         data.put("capturedAt", required(capture,"capturedAt"));
         data.set("mes",mes);
         var snapshot = new MasterDataSnapshot(data);
         String series = target.seriesCode();
-        require(snapshot.rows("mes","products").stream().anyMatch(p->series.equals(text(p,"product_code"))), "MES 中找不到此产品");
+        var products = snapshot.rows("mes","products");
+        require(products.size()==1 && series.equals(text(products.get(0),"product_code")), "MES 中找不到唯一匹配的产品");
         var boms = snapshot.rows("mes","boms");
         require(boms.stream().allMatch(b->series.equals(text(b,"parent_code")))
             && snapshot.rows("mes","bom_bindings").stream().allMatch(b->series.equals(text(b,"product_code"))),
@@ -76,10 +94,12 @@ public class MasterDataImportService {
         lockImport();
         jdbc.execute("lock table "+String.join(",",LOCKED_TABLES)+" in share row exclusive mode");
         require(Boolean.TRUE.equals(jdbc.queryForObject("""
-            select exists(select 1 from plm_master_data_source
-               where source_system='mes' and source_kind='mes_product' and object_type='product'
-                 and object_id=? and source_code=? and organization_id=? and batch_hash=?)
-            """, Boolean.class,target.productId(),series,snapshot.organization(),target.baseline().hash())), "本期来源已变化，请重新拉取");
+            select count(*)=1 and count(*) filter (where object_id=? and source_id=? and batch_hash=?)=1
+              from plm_master_data_source where source_system='mes' and source_kind='mes_product'
+                and object_type='product' and source_code=? and organization_id=?
+            """,Boolean.class,target.productId(),required(products.get(0),"id"),target.baseline().hash(),series,snapshot.organization())),
+            "MES 产品归属或来源已变化，请核对主档");
+        access.requireProduct(target.productId());
         MasterDataAdoption.requireSourceObject(jdbc,"plm_product","product_id",target.productId());
         var capturedAt=OffsetDateTime.parse(required(capture,"capturedAt"));
         require(Boolean.FALSE.equals(jdbc.queryForObject("""
@@ -88,6 +108,12 @@ public class MasterDataImportService {
             """,Boolean.class,snapshot.organization(),target.productId(),capturedAt)),
             "已有更新的 MES 版本，请刷新页面");
         requireNoNewerBomPull(snapshot.organization(),List.of(series),capturedAt);
+        var sourceBomIds = array(boms.stream().map(b -> required(b,"id")).toList());
+        require(Boolean.FALSE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_master_data_source s left join plm_product_bom b on b.product_bom_id=s.object_id
+                where s.source_system='mes' and s.source_kind='bom_main' and s.organization_id=?
+                  and s.source_id=any(?::text[]) and (s.object_type<>'bom' or b.product_id is distinct from ?))
+            """,Boolean.class,snapshot.organization(),sourceBomIds,target.productId())), "MES 配方已关联其他产品，请核对归属");
         String hash = MasterDataSnapshotStore.sha256(encode(capture).getBytes(StandardCharsets.UTF_8));
         var loaded = new MasterDataSnapshotStore.Loaded("mes-bom",hash,capture,snapshot);
         var writer = new Writer(loaded,target.actor(),request,List.of(series));
@@ -98,7 +124,7 @@ public class MasterDataImportService {
              from plm_product_bom b where b.product_bom_id=s.object_id and b.product_id=?
                and s.source_system='mes' and s.source_kind='bom_main' and s.organization_id=?
                and s.source_status is distinct from 'inactive' and not (s.source_id=any(?::text[]))
-            """,capturedAt,hash,target.productId(),snapshot.organization(),array(boms.stream().map(b->required(b,"id")).toList()));
+            """,capturedAt,hash,target.productId(),snapshot.organization(),sourceBomIds);
         var result = new MesBomRefreshResult(boms.size(),added,retired);
         audit.logRequired(OperationLogCreateCommand.builder().action("MES_BOM_REFRESH").businessType("PRODUCT_BOM")
             .businessId(Long.toString(target.productId())).detailJson(encode(Map.of("sourceHash",hash,
@@ -247,6 +273,12 @@ public class MasterDataImportService {
             for(var row:s.rows("mes","item_colors"))if(baseProducts.containsKey(text(row,"base_code")))save("mes","mes_product_item_color",row,"product",baseProducts.get(text(row,"base_code")),text(row,"color_code"),null);
         }
         void importMaterials(List<JsonNode> materials, boolean alignNames){
+            // Product transactions are independent, while a material can belong to several products.
+            var newerSources = alignNames ? Set.<String>of() : new HashSet<>(jdbc.queryForList("""
+                select source_id from plm_master_data_source where source_system='mes' and source_kind='material_items'
+                  and organization_id=? and observed_at>? and source_id=any(?::text[])
+                """,String.class,s.organization(),OffsetDateTime.parse(required(s.data(),"capturedAt")),
+                array(materials.stream().map(m -> required(m,"id")).toList())));
             for(var m:materials){
                 String code=required(m,"material_code");Long id=mapped("mes","material_items",m);if(id==null)id=uniqueId("select inventory_id from plm_inventory where inventory_code=?",code);
                 // 'material' is the PLM generic BOM-component category, not an inferred MES material_type.
@@ -254,7 +286,8 @@ public class MasterDataImportService {
                 if(id==null)id=insert("insert into plm_inventory(inventory_code,inventory_name,inventory_type,stock_uom,status,created_by,updated_by) values(?,?,'material',?,'draft',?,?) returning inventory_id",code,required(m,"material_name"),unit,actor.username(),actor.username());
                 else {MasterDataAdoption.requireSourceObject(jdbc,"plm_inventory","inventory_id",id);
                     if(alignNames)jdbc.update("update plm_inventory set inventory_name=?,version=version+1,updated_by=?,updated_at=now() where inventory_id=?",required(m,"material_name"),actor.username(),id);}
-                materialIds.put(code,id);save("mes","material_items",m,"inventory",id,code,null);
+                materialIds.put(code,id);
+                if(!newerSources.contains(required(m,"id")))save("mes","material_items",m,"inventory",id,code,null);
             }
         }
         int refreshBoms(String series, List<JsonNode> boms, long product, MasterDataSnapshot baseline) {

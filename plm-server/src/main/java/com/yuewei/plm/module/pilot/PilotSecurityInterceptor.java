@@ -59,6 +59,10 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    if(!path.equals("/api/v1/products"))access.requireProduct(Long.parseLong(path.split("/")[4]));
    return true;
   }
+  if(path.equals("/api/v1/products/boms/refresh-mes")){
+   if(!r.getMethod().equals("POST"))throw denied();
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
+  }
   if(samplePath(path))return sampleBoundary(path,r.getMethod(),a.role());
   if(!a.pilot())return true; // Historical non-financial workflows retain their behavior.
   if(SAFE.contains(path))return true;

@@ -22,6 +22,14 @@ class PilotSecurityTest {
   mvc.perform(post("/api/v1/products")).andExpect(status().isForbidden());
   mvc.perform(patch("/api/v1/products/1/basic-info")).andExpect(status().isForbidden());
  }
+ @Test void batchMesBomRefreshAdmitsScopedEngineeringWriters() throws Exception {
+  role="domestic";allObjects=false;permissions=List.of("collaboration:view","bom:write");
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isForbidden());
+  when(jdbc.queryForObject(contains("plm_collaboration_assignment"),eq(Long.class),eq(7L))).thenReturn(1L);
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isOk());
+  permissions=List.of("collaboration:view");
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isForbidden());
+ }
  @Test void engineeringAssignmentAllowsMasterWritesButDoesNotGrantOtherPermissions()throws Exception{
   role="domestic";allObjects=false;permissions=List.of("product:view","inventory:view","collaboration:view");
   when(jdbc.queryForObject(contains("plm_collaboration_assignment"),eq(Long.class),eq(7L))).thenReturn(1L);
@@ -41,6 +49,7 @@ class PilotSecurityTest {
   permissions=List.of("collaboration:view","finance:write");mvc.perform(post("/api/v1/collaboration-plans/items/1/patch").contentType("application/json").content(payload)).andExpect(status().isForbidden());
  }
  @RestController static class Fixture{
+  @PostMapping("/api/v1/products/boms/refresh-mes") String batchMesBoms(){return "ok";}
   @RequestMapping("/api/v1/**") Map<String,Object> any(){return Map.of("safe","visible","amount",999,"nested",Map.of("projectName","A","unitCost",8,"phonePrice",12));}
   @PostMapping("/api/v1/boms/{id}/items") Map<String,Object> bomItem(@RequestBody com.yuewei.plm.module.bom.dto.ProductBomItemDTO dto){return Map.of("itemName",Objects.toString(dto.getItemName(),""));}
   @PostMapping("/api/v1/collaboration-plans/items/{id}/patch") Map<String,Object> patch(@RequestBody Map<String,Object> dto){return dto;}

@@ -98,8 +98,9 @@ export const useUserStore = defineStore('user', () => {
     return permissions.value.includes('*') || permissions.value.includes(permission)
   }
 
-  const canConfigureBomTemplates = computed(() => hasPermission('bom:write') && hasPermission('product:view')
-    && hasPermission('project:view') && (hasPermission('*') || profile.value?.canMaintainEngineeringData === true))
+  const canSyncMesBoms = computed(() => hasPermission('bom:write')
+    && (hasPermission('*') || profile.value?.canMaintainEngineeringData === true))
+  const canConfigureBomTemplates = computed(() => canSyncMesBoms.value && hasPermission('product:view') && hasPermission('project:view'))
 
   return {
     token,
@@ -113,6 +114,7 @@ export const useUserStore = defineStore('user', () => {
     clearSession,
     hasPermission,
     canConfigureBomTemplates,
+    canSyncMesBoms,
     changeLanguage
   }
 })

@@ -1,19 +1,25 @@
 import ElementPlus, { ElInput, ElSelect } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { useUserStore } from '@/stores/user'
 import { expect, it, vi } from 'vitest'
 
 import BomTemplateConfiguration from '../BomTemplateConfiguration.vue'
 
 const api = vi.hoisted(() => ({
   getProductMasters: vi.fn(),
+  getMasterDataStatus: vi.fn(),
+  refreshAllMesBoms: vi.fn(),
   getProductBomTemplateConfiguration: vi.fn(),
   saveProductBomTemplateConfiguration: vi.fn()
 }))
 
 vi.mock('@/api/modules/product', () => api)
+vi.mock('@/api/modules/masterData', () => api)
 vi.mock('@/api/modules/productMasterData', () => ({ getProductMasters: api.getProductMasters }))
 
 it('configures a named template from a BOM version belonging to the selected product', async () => {
+  setActivePinia(createPinia())
   const source = { bomId: 67, name: '亮甲用料', versionNo: 'V2', colors: '紫色' }
   api.getProductMasters.mockResolvedValue({
     content: [{ id: 51, name: '亮甲 2.0', code: 'NBA4030' }]
@@ -49,4 +55,27 @@ it('configures a named template from a BOM version belonging to the selected pro
   } finally {
     wrapper.unmount()
   }
+})
+
+it('syncs all authorized products without selecting a product or writing a template', async () => {
+  setActivePinia(createPinia())
+  useUserStore().permissions = ['*']
+  api.saveProductBomTemplateConfiguration.mockClear()
+  api.getProductMasters.mockResolvedValue({ content: [] })
+  api.getMasterDataStatus.mockResolvedValue({ mesBomRefreshEnabled: true })
+  api.refreshAllMesBoms.mockResolvedValue([
+    { productId: 51, productName: '亮甲 2.0', seriesCode: 'NBA4030', result: { sourceVersions: 2, newVersions: 1, retiredSources: 0 } },
+    { productId: 52, productName: '天眼阶梯', seriesCode: 'NTEST', error: '工艺路线待对齐' }
+  ])
+  const wrapper = mount(BomTemplateConfiguration, { global: { plugins: [ElementPlus] } })
+  try {
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '同步全部 MES BOM')!.trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(api.refreshAllMesBoms).toHaveBeenCalledTimes(1)
+    expect(dialog?.textContent).toContain('新增 1 个版本')
+    expect(dialog?.textContent).toContain('工艺路线待对齐')
+    expect(api.saveProductBomTemplateConfiguration).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
 })
