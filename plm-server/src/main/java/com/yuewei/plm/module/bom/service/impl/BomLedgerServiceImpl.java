@@ -183,7 +183,7 @@ public class BomLedgerServiceImpl implements BomLedgerService {
     @Override
     public BomSummaryVO getSummary(Long productId) {
         List<ProductBom> values = safe(bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
-            .ne(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE)
+            .notIn(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE,com.yuewei.plm.module.bom.service.SkuBomService.TYPE)
             .eq(ProductBom::getProductId, productId).eq(ProductBom::getDeletedFlag, 0)
             .orderByDesc(ProductBom::getProductBomId)));
         ProductBom test = values.stream().filter(value -> "test".equals(value.getBomScope())).findFirst().orElse(null);

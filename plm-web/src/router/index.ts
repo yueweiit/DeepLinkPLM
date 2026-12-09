@@ -109,6 +109,12 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'products/:parentProductId/models/create',
+        name: 'CatalogModelCreate',
+        component: () => import('@/views/product/ProductEdit.vue'),
+        meta: { title: '新建型号', permission: 'project:view', breadcrumb: ['工程资料', 'BOM 管理'] } satisfies RouteMetaConfig
+      },
+      {
         path: 'products/:id/edit',
         name: 'ProductEdit',
         component: () => import('@/views/product/ProductEdit.vue'),

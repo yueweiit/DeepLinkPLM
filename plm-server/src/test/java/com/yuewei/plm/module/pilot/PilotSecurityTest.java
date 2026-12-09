@@ -22,6 +22,19 @@ class PilotSecurityTest {
   mvc.perform(post("/api/v1/products")).andExpect(status().isForbidden());
   mvc.perform(patch("/api/v1/products/1/basic-info")).andExpect(status().isForbidden());
  }
+ @Test void exactCatalogEditActionsRequireIndependentEngineeringPermissions()throws Exception{
+  role="domestic";permissions=List.of("collaboration:view","project:view","bom:write");
+  String edit="/api/v1/products/current-catalog/sample/bom-edit",confirm="/api/v1/products/current-catalog/sample/bom-confirm";
+  mvc.perform(put(edit)).andExpect(status().isForbidden());
+  when(jdbc.queryForObject(contains("plm_collaboration_assignment"),eq(Long.class),eq(7L))).thenReturn(1L);
+  mvc.perform(get(edit)).andExpect(status().isOk());
+  mvc.perform(put(edit)).andExpect(status().isOk());
+  mvc.perform(post(confirm)).andExpect(status().isForbidden());
+  permissions=List.of("collaboration:view","bom:publish");
+  mvc.perform(post(confirm)).andExpect(status().isOk());
+  mvc.perform(put(edit)).andExpect(status().isForbidden());
+  mvc.perform(put("/api/v1/products/current-catalog/sample/other")).andExpect(status().isForbidden());
+ }
  @Test void batchMesBomRefreshAdmitsScopedEngineeringWriters() throws Exception {
   role="domestic";allObjects=false;permissions=List.of("collaboration:view","bom:write");
   mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isForbidden());

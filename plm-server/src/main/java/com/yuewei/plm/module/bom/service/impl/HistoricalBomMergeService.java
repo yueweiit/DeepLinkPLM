@@ -109,7 +109,7 @@ public class HistoricalBomMergeService {
     private List<MergeGroup> loadGroups(Long productId) {
         List<ProductBom> boms = productBomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
             .eq(productId != null, ProductBom::getProductId, productId)
-            .ne(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE)
+            .notIn(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE,com.yuewei.plm.module.bom.service.SkuBomService.TYPE)
             .in(ProductBom::getStatus, MERGE_STATUSES)
             .eq(ProductBom::getDeletedFlag, 0));
         if (boms == null || boms.isEmpty()) {

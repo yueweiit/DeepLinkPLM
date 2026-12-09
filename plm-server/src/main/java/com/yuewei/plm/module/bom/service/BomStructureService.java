@@ -26,6 +26,12 @@ public class BomStructureService {
     private final ProductBomRepository boms;private final OperationLogService audit;
     public static boolean sourceScoped(ProductBom bom){return Set.of("mes_baseline","mes_derivative","mes_candidate").contains(Objects.toString(bom.getSourceType(),""));}
     public static boolean structured(ProductBom bom){return sourceScoped(bom)||"engineering_graph".equals(bom.getSourceType());}
+    public static void requireOutput(ProductBom bom) {
+        require(bom.getQuantity() != null && bom.getQuantity().signum() > 0
+            && org.springframework.util.StringUtils.hasText(bom.getOutputInventoryCode())
+            && org.springframework.util.StringUtils.hasText(bom.getOutputInventoryName()), "请先完善基准产量、主件编码及名称，不能猜测默认值");
+    }
+
     record TemplateRoute(long sourceRouteId,long processId,String routeCode,String routeName,
                          Map<Long,Long> nodes,List<ProductBomRouteColor> colors) {}
     public ProductBomWorkbenchVO enrich(ProductBomWorkbenchVO value){
@@ -122,7 +128,7 @@ public class BomStructureService {
         return bomId;
     }
 
-    private Map<String,Object> draftFields(ProductBom source,long productId,String version) {
+    Map<String,Object> draftFields(ProductBom source,long productId,String version) {
         var fields=new LinkedHashMap<String,Object>();
         fields.put("bom_code","BOM-"+productId+"-"+UUID.randomUUID().toString().substring(0,18));
         fields.put("product_id",productId);
@@ -200,7 +206,7 @@ public class BomStructureService {
         for(String table:List.of("plm_product_bom_route","plm_product_bom_item","plm_bom_item_target"))parts.addAll(jdbc.queryForList("select row_to_json(t)::text from "+table+" t where product_bom_id=? order by row_to_json(t)::text",String.class,bom));
         return MasterDataSnapshotStore.sha256(String.join("\n",parts).getBytes(StandardCharsets.UTF_8));
     }
-    private long cloneRow(String table,String pk,long source,Map<String,Object> overrides){
+    long cloneRow(String table,String pk,long source,Map<String,Object> overrides){
         // Only code-owned table/column identifiers; original business values are copied by the database.
         require(Set.of("plm_product_bom","plm_product_bom_route","plm_product_bom_route_color","plm_product_bom_item").contains(table),"复制对象类型无效");var changes=new LinkedHashMap<String,Object>(overrides);changes.put("created_at",LocalDateTime.now());changes.put("updated_at",LocalDateTime.now());changes.put("created_by",access.actor().username());changes.put("updated_by",access.actor().username());
         var columns=jdbc.queryForList("select column_name from information_schema.columns where table_schema=current_schema() and table_name=? and column_name<>? order by ordinal_position",String.class,table,pk);var selects=new ArrayList<String>();var args=new ArrayList<Object>();for(String column:columns){require(column.matches("[a-z_]+"),"列名无效");if(changes.containsKey(column)){selects.add("?");args.add(changes.get(column));}else selects.add(column);}args.add(source);

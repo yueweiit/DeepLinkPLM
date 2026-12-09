@@ -19,6 +19,7 @@ import com.yuewei.plm.module.bom.service.BomStructureService;
 import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
 import com.yuewei.plm.module.bom.service.ProductBomWorkflowService;
 import com.yuewei.plm.module.bom.service.EngineeringRecipeService;
+import com.yuewei.plm.module.bom.service.SkuBomService;
 import com.yuewei.plm.module.code.entity.CodeItem;
 import com.yuewei.plm.module.code.service.CodeItemService;
 import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
@@ -594,6 +595,146 @@ class ProductBomTemplatePostgresTest {
             """);
         return 60L;
     }
+
+    @Test void knightBlackHasOneDraftAndOneConfirmedSkuAcross333Articles() throws Exception {
+        createSingleColorTemplate();
+        migrate("V20261209_1000__bom_exact_source_revision.sql","V20261209_1730__sku_bom_revision.sql",
+            "V20261012_1320__bom_amount_unknown.sql");
+        jdbc.execute("""
+            alter table plm_product add column parent_product_id bigint,add column product_type text,add column product_name text,
+              add column production_status text,add column status text,add column sales_status text,add column development_mode text,add column lock_status text;
+            alter table plm_phone_model_member add column code_item_id bigint;
+            alter table plm_process alter column process_param_json type jsonb using process_param_json::jsonb;
+            alter table plm_operation_log add column log_id bigserial;
+            alter table plm_inventory add column purchase_uom text,add column sales_uom text;
+            update plm_product set product_name='骑士',product_type='product_line',status='archived',sales_status='on_sale' where product_id=7;
+            insert into plm_product(product_id,parent_product_id,product_type,product_name)
+              select 1000+n,7,'model_variant','Redmi Note 17 Pro Max' from generate_series(1,333) n;
+            insert into plm_master_data_import(import_id,actor_id,snapshot_name,source_hash,original_hash,preview,status,committed_at)
+              values(gen_random_uuid(),1,'catalog',repeat('b',64),repeat('a',64),'{}','committed',now());
+            insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,source_code,
+               source_status,source_hash,source_data,observed_at,batch_hash) values
+              ('mes','org','product_route_binding','binding','process',100,'ROUTE-A','enabled',repeat('a',64),
+               '{"product_code":"SER","route_code":"ROUTE-A","condition_json":null}',now(),repeat('b',64));
+            insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,
+                source_hash,source_data,observed_at,batch_hash)
+              select 'mes','org',kind,alias,typ,ident,repeat('a',64),'{}',now(),repeat('b',64)
+              from (values ('material_items','inventory',20),('process_flow_steps','process',200)) x(kind,typ,ident)
+              cross join (values('a'),('b')) y(alias);
+            update plm_master_data_source set source_code='original' where source_kind='bom_main';
+            insert into plm_master_data_source(source_system,organization_id,source_kind,source_id,object_type,object_id,source_code,
+                source_hash,source_data,observed_at,batch_hash)
+              select 'crm','org','product_sku','sku-'||n,'product',1000+n,case n when 1 then 'NFA4020129602' else 'sibling-'||n end,
+                repeat('a',64),jsonb_build_object('seriesCode','SER','modelName','Redmi Note 17 Pro Max','colorNameZh',
+                case n when 1 then '黑色' else '红色' end,'productSeriesId','catalog-knight','_plmLineId',7),now(),repeat('b',64)
+                from generate_series(1,333) n;
+            update plm_product_bom set output_inventory_code='SER',output_inventory_name='骑士' where product_bom_id=60;
+            update plm_product_bom_route set article_codes=(select array_agg(source_code) from plm_master_data_source where source_kind='product_sku') where product_bom_route_id=90;
+            update plm_product_bom_item set item_name='副牌 PC 透明',quantity=18.5 where product_bom_item_id=80;
+            update plm_bom_item_target set article_codes=null;
+            insert into plm_product_bom_item(product_bom_item_id,product_bom_id,product_bom_route_id,product_id,inventory_id,line_no,item_code,item_name,quantity,unit,uom_code)
+              select 200+n,60,90,7,20,10+n,'MAT-'||n,'物料'||n,n+0.12345678,'g','g' from generate_series(1,17) n;
+            insert into plm_bom_item_target(product_bom_item_id,product_bom_id,product_bom_route_id,route_process_id,process_id)
+              select 200+n,60,90,100,200 from generate_series(1,17) n;
+            """);
+        when(access.visibleSqlClause(anyString(),anyString())).thenReturn("true");
+        when(access.hasPermission(anyString())).thenReturn(true);
+        when(access.canMaintainEngineeringData()).thenReturn(true);
+        var catalog=new MasterDataCatalogService(jdbc,json,access,mock(MasterDataSnapshotStore.class));
+        var boms=templateMappers().getMapper(ProductBomRepository.class);
+        var structure=new BomStructureService(jdbc,json,access,boms,audit);
+        var service=new SkuBomService(jdbc,catalog,structure,boms,access,audit);
+        var sharedBefore=structure.fingerprint(60);
+        var before=transaction.execute(tx->siblingRecipes(catalog));
+        assertThat(before).hasSize(332);
+        String productKey=catalog.bomProducts(new MasterDataCatalogService.Query()).getContent().get(0).get("key").toString();
+        assertThat(catalog.modelActions(productKey,true)).containsEntry("canCreate",true).containsEntry("canApply",true);
+        when(access.hasPermission("documents:write")).thenReturn(false);
+        assertThat(catalog.modelActions(productKey,true)).containsEntry("canCreate",false).containsEntry("canApply",true);
+        when(access.hasPermission("mold-application:create")).thenReturn(false);
+        assertThat(catalog.modelActions(productKey,true)).containsEntry("canApply",false);
+
+        var opened=service.open("sku-1",60,90);
+        assertThat(countScoped()).isZero();
+        var materials=json.valueToTree(opened.get("recipe")).path("items");
+        assertThat(materials.size()).isEqualTo(18);
+        assertThat(json.valueToTree(opened.get("recipe")).path("graph").path("nodes").size()).isOne();
+        var lines=new java.util.ArrayList<SkuBomService.Line>();
+        for(var material:materials)lines.add(new SkuBomService.Line(material.path("id").asLong(),null,material.path("nodeId").asLong(),
+            material.path("id").asLong()==80?new BigDecimal("19"):new BigDecimal(material.path("quantity").asText())));
+        var input=new SkuBomService.Save(60,90,(String)opened.get("revision"),UUID.randomUUID(),lines);
+        var saved=transaction.execute(tx->service.save("sku-1",input));
+        var retried=transaction.execute(tx->service.save("sku-1",input));
+        assertThat(retried).isEqualTo(saved);
+        assertThat(countScoped()).isOne();
+        var resumed=service.open("sku-1",60,90);
+        var draft=json.valueToTree(resumed.get("recipe"));
+        assertThat(draft.path("bomId").asLong()).isEqualTo(saved.bomId());
+        assertThat(new BigDecimal(draft.path("items").get(0).path("quantity").asText())).isEqualByComparingTo("19");
+        assertThat(catalog.manufacturing("sku-1").get(0).get("bomId")).isEqualTo(60L);
+        assertThatThrownBy(()->transaction.execute(tx->service.save("sku-2",new SkuBomService.Save(saved.bomId(),saved.routeId(),"1",UUID.randomUUID(),lines)))).hasMessageContaining("配方");
+        // A second editor can save from the current draft only. Keep eight decimal places, units and row identities.
+        var edited=new java.util.ArrayList<SkuBomService.Line>();
+        for(var row:draft.path("items"))edited.add(new SkuBomService.Line(row.path("id").asLong(),null,row.path("nodeId").asLong(),
+            edited.isEmpty()?new BigDecimal("19.00000001"):new BigDecimal(row.path("quantity").asText())));
+        edited.add(new SkuBomService.Line(null,20L,200,new BigDecimal("0.00000001")));
+        var change=new SkuBomService.Save(saved.bomId(),saved.routeId(),(String)resumed.get("revision"),UUID.randomUUID(),edited);
+        assertThat(transaction.<SkuBomService.Receipt>execute(tx->service.save("sku-1",change))).isEqualTo(saved);
+        assertThat(transaction.<SkuBomService.Receipt>execute(tx->service.save("sku-1",change))).isEqualTo(saved);
+        assertThatThrownBy(()->transaction.execute(tx->service.save("sku-1",new SkuBomService.Save(saved.bomId(),saved.routeId(),
+            change.revision(),UUID.randomUUID(),edited)))).hasMessageContaining("重新打开");
+        var changed=service.open("sku-1",60,90);
+        var itemRows=json.valueToTree(changed.get("recipe")).path("items");
+        assertThat(itemRows.size()).isEqualTo(19);
+        assertThat(new BigDecimal(itemRows.get(0).path("quantity").asText())).isEqualByComparingTo("19.00000001");
+        assertThat(itemRows.get(18).path("unit").asText()).isEqualTo("g");
+        edited.remove(18);
+        edited.set(0,new SkuBomService.Line(edited.get(0).itemId(),null,200,new BigDecimal("19")));
+        transaction.executeWithoutResult(tx->service.save("sku-1",new SkuBomService.Save(saved.bomId(),saved.routeId(),
+            (String)changed.get("revision"),UUID.randomUUID(),edited)));
+        var preview=catalog.confirmationScope("sku-1",saved.bomId(),saved.routeId());
+        jdbc.update("update plm_process set status='archived' where process_id=100");
+        assertThatThrownBy(()->transaction.executeWithoutResult(tx->service.confirm("sku-1",saved.bomId(),saved.routeId(),preview.get("revision").toString()))).hasMessageContaining("工艺路线");
+        jdbc.update("update plm_process set status='locked' where process_id=100");
+        jdbc.update("update plm_product_bom set quantity=0 where product_bom_id=?",saved.bomId());
+        assertThatThrownBy(()->transaction.executeWithoutResult(tx->service.confirm("sku-1",saved.bomId(),saved.routeId(),preview.get("revision").toString()))).hasMessageContaining("基准产量");
+        jdbc.update("update plm_product_bom set quantity=1 where product_bom_id=?",saved.bomId());
+        assertThat(preview).containsEntry("count",1).containsEntry("removedCount",0);
+        transaction.executeWithoutResult(tx->service.confirm("sku-1",saved.bomId(),saved.routeId(),preview.get("revision").toString()));
+        assertThat(catalog.manufacturing("sku-1").get(0).get("bomId")).isEqualTo(saved.bomId());
+        var after=transaction.execute(tx->siblingRecipes(catalog));
+        assertThat(after).isEqualTo(before);
+        assertThat(structure.fingerprint(60)).isEqualTo(sharedBefore);
+        assertThatThrownBy(()->transaction.execute(tx->service.save("sku-1",new SkuBomService.Save(60,90,input.revision(),UUID.randomUUID(),lines)))).hasMessageContaining("重新打开");
+        assertThat(countScoped()).isOne();
+        assertThat(json.valueToTree(service.open("sku-1",60,90).get("recipe")).path("bomId").asLong()).isEqualTo(saved.bomId());
+        // Both engineers opened the same shared recipe before either saved their own SKU draft.
+        var gate=new java.util.concurrent.CyclicBarrier(2);
+        var workers=Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<String> concurrentSave=()->{
+                gate.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                try {
+                    transaction.executeWithoutResult(tx->service.save("sku-2",new SkuBomService.Save(60,90,input.revision(),UUID.randomUUID(),lines)));
+                    return "saved";
+                } catch(com.yuewei.plm.common.exception.BusinessException changedRecipe) {
+                    return changedRecipe.getMessage();
+                }
+            };
+            var one=workers.submit(concurrentSave);
+            var two=workers.submit(concurrentSave);
+            assertThat(List.of(one.get(15,java.util.concurrent.TimeUnit.SECONDS),two.get(15,java.util.concurrent.TimeUnit.SECONDS)))
+                .containsExactlyInAnyOrder("saved","配方已变更，请重新打开核对");
+            assertThat(countScoped()).isEqualTo(2);
+        } finally {workers.shutdownNow();}
+    }
+
+    private List<String> siblingRecipes(MasterDataCatalogService catalog) {
+        var recipes=new java.util.ArrayList<String>();
+        for(int i=2;i<=333;i++)recipes.add(json.valueToTree(catalog.manufacturing("sku-"+i)).toString());
+        return recipes;
+    }
+    private int countScoped(){return jdbc.queryForObject("select count(*) from plm_sku_bom_revision",Integer.class);}
 
     private ProductBom bom(long id) {
         return jdbc.queryForObject("select * from plm_product_bom where product_bom_id=?",new BeanPropertyRowMapper<>(ProductBom.class),id);

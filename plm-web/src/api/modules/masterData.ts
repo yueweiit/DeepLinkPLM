@@ -16,13 +16,27 @@ export interface CatalogQuery {page:number;size:number;keyword?:string;seriesCod
 export interface RouteNode {id:number;nodeCode:string;localNodeCode?:string;name:string;stepNo:number;operationId?:number|null;operationCode:string;x?:number;y?:number;config?:Record<string,unknown>}
 export interface RouteEdge {id:number;fromNodeId:number;toNodeId:number;edgeNo:number;relationType:string;label?:string;condition?:unknown}
 export interface ScopedMaterial {id:number;lineNo:number;inventoryId:number;childCode:string;childName:string;quantity:string;unit:string|null;unitRaw?:string;unitCn?:string;unitEs?:string;componentRowId?:string;nodeId:number;nodeCode:string;nodeName:string;operationCode:string;articleSpecific:boolean;unitPrice?:string;currency?:string;stockUnit?:string;mesEffectiveUnit?:string;unitProjection?:unknown}
-export interface ScopedRecipe {displayVersion?:string;engineeringState?:EngineeringState;bomId:number;projectId:number;bomCode:string;internalBomCode:string;outputQty:string;parentCode:string;parentName:string;specification?:string;sourceVersion:string;versionNo:string;status:string;confirmedBy?:string;confirmedAt?:string;bomRouteId:number;processId:number;routeCode:string;routeName:string;items:ScopedMaterial[];graph:{nodes:RouteNode[];edges:RouteEdge[]}}
+export interface ScopedRecipe {skuScoped?:boolean;skuState?:'draft'|'confirmed'|'history';displayVersion?:string;engineeringState?:EngineeringState;bomId:number;projectId:number;bomCode:string;internalBomCode:string;outputQty:string;parentCode:string;parentName:string;specification?:string;sourceVersion:string;versionNo:string;status:string;confirmedBy?:string;confirmedAt?:string;bomRouteId:number;processId:number;routeCode:string;routeName:string;items:ScopedMaterial[];graph:{nodes:RouteNode[];edges:RouteEdge[]}}
 export type EngineeringState = 'pending' | 'released' | 'history' | 'conflict'
 export type BomCatalogColor = Pick<CurrentSku,'sourceId'|'objectId'|'objectType'|'itemCode'|'seriesCode'|'seriesName'|'modelName'|'modelCode'|'colorShortCode'|'colorNameZh'|'colorNameEs'|'commercialVersion'> & {
   matched?:boolean; colorCode?:string; seriesNameEs?:string; productionStatus?:ProductionStatus; projectId?:number
-  recipes: {bomId:number; bomRouteId:number; routeCode:string; version:string; state:EngineeringState}[]
+  recipes: {bomId:number; bomRouteId:number; routeCode:string; version:string; state:EngineeringState; skuState?:string}[]
 }
 export interface BomCatalogProduct {key:string; seriesCode:string; seriesName:string; seriesNameEs?:string; modelCount:number}
+export interface CatalogModelActions {productId?:number;name?:string;canCreate:boolean;canApply:boolean}
+export async function getCatalogModelActions(productKey:string) {
+  return unwrapResponse<CatalogModelActions>(await request.get('/products/current-catalog/model-actions',{params:{productKey}}))
+}
+export async function getSkuBomEdit(sourceId:string,bomId:number,routeId:number) {
+  return unwrapResponse<{recipe:ScopedRecipe;revision:string}>(await request.get(`/products/current-catalog/${encodeURIComponent(sourceId)}/bom-edit`,{params:{bomId,routeId}}))
+}
+export interface SkuBomLine {itemId?:number;inventoryId?:number;nodeId:number;quantity:string}
+export async function saveSkuBom(sourceId:string,input:{bomId:number;routeId:number;revision:string;requestId:string;items:SkuBomLine[]}) {
+  return unwrapResponse<{bomId:number;routeId:number}>(await request.put(`/products/current-catalog/${encodeURIComponent(sourceId)}/bom-edit`,input))
+}
+export async function confirmSkuBom(sourceId:string,bomId:number,routeId:number,revision:string) {
+  return unwrapResponse<boolean>(await request.post(`/products/current-catalog/${encodeURIComponent(sourceId)}/bom-confirm`,null,{params:{bomId,routeId,revision}}))
+}
 export interface BomCatalogGroup {key:string; colors:BomCatalogColor[]}
 export interface BomScopeArticle {code:string;model?:string}
 export interface BomConfirmationScope {revision:string;count:number;articles:BomScopeArticle[];removedCount:number;removedArticles:BomScopeArticle[];previousVersions:string[]}
