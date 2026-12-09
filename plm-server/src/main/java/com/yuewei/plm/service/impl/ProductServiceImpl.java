@@ -165,7 +165,8 @@ public class ProductServiceImpl implements ProductService {
             if(masterDataJdbc!=null) com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(masterDataJdbc,"product",parent.getProductId());
         }
         List<ProductProductionColorDecision> inheritedColors = modelVariant
-            ? requireConfirmedProductionColors(parent.getProductId())
+            ? (bomTemplate != null && productBomTemplates.engineerConfirmed(bomTemplateId)
+                ? List.of() : requireConfirmedProductionColors(parent.getProductId()))
             : List.of();
         LocalDateTime now = LocalDateTime.now();
 

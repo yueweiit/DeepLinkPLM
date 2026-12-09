@@ -11,7 +11,7 @@ import CodeItemDialog from './CodeItemDialog.vue'
 import type {CompatiblePhone} from '@/types/molds'
 import {partnerError as requestErrorMessage} from '@/utils/partnerError'
 const props=defineProps<{codeType:'color'|'phone_model';editable:boolean}>()
-const emit=defineEmits<{changed:[]}>()
+const emit=defineEmits<{changed:[];saved:[item:CodeItem]}>()
 const user=useUserStore(),router=useRouter(),editing=ref<CodeItem|null>(null),editor=ref(false),busy=ref(false),detail=ref<CodeItem>(),action=ref<'delete'|'deactivate'|'activate'>('delete'),target=ref<CodeItem>(),failure=ref('')
 const assigningPhone=ref<CompatiblePhone>()
 let generation=0
@@ -19,7 +19,7 @@ function open(item?:CodeItem){if(busy.value)return;failure.value='';assigningPho
 function assign(phone:CompatiblePhone){if(!props.editable||busy.value||phone.codeItemId)return;open();assigningPhone.value=phone}
 function show(item:CodeItem){detail.value=item}
 function lifecycle(item:CodeItem,next:'delete'|'deactivate'|'activate'){target.value=item;action.value=next}
-async function save(payload:CodeItemPayload){if(busy.value||!props.editable)return;const epoch=++generation,token=user.token;busy.value=true;failure.value='';try{const saved=editing.value?await updateCodeItem(editing.value.codeItemId,payload):await createCodeItem(payload);if(epoch!==generation||token!==user.token)return;if(detail.value?.codeItemId===saved.codeItemId)detail.value=saved;editor.value=false;emit('changed');ElMessage.success(uiText('编码已保存'))}catch(e){if(epoch!==generation||token!==user.token)return;failure.value=requestErrorMessage(e)}finally{if(epoch===generation&&token===user.token)busy.value=false}}
+async function save(payload:CodeItemPayload){if(busy.value||!props.editable)return;const epoch=++generation,token=user.token;busy.value=true;failure.value='';try{const saved=editing.value?await updateCodeItem(editing.value.codeItemId,payload):await createCodeItem(payload);if(epoch!==generation||token!==user.token)return;if(detail.value?.codeItemId===saved.codeItemId)detail.value=saved;editor.value=false;emit('saved',saved);emit('changed');ElMessage.success(uiText('编码已保存'))}catch(e){if(epoch!==generation||token!==user.token)return;failure.value=requestErrorMessage(e)}finally{if(epoch===generation&&token===user.token)busy.value=false}}
 watch(()=>user.token,()=>{generation++;editing.value=null;assigningPhone.value=undefined;editor.value=false;detail.value=undefined;target.value=undefined;failure.value='';busy.value=false})
 watch(()=>props.editable,v=>{if(!v){generation++;editor.value=false;target.value=undefined;busy.value=false}})
 onBeforeUnmount(()=>generation++)

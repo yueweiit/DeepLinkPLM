@@ -159,6 +159,18 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'bom-templates/:productId/recipe/:document',
+        name: 'EngineeringRecipe',
+        component: () => import('@/views/bom/EngineeringRecipe.vue'),
+        meta: { title: '编制 BOM 模板', permission: 'bom:write', breadcrumb: ['工程资料','BOM 模板','编制 BOM 模板'] }
+      },
+      {
+        path: 'processes/author/:productId/:document?',
+        name: 'EngineeringRoute',
+        component: () => import('@/views/process/EngineeringRoutes.vue'),
+        meta: { title: '产品工艺路线', permission: 'process:view', breadcrumb: ['工程资料','工艺管理','产品工艺路线'] }
+      },
+      {
         path: 'bom-templates',
         name: 'BomTemplateConfiguration',
         component: () => import('@/views/bom/BomTemplateConfiguration.vue'),

@@ -166,7 +166,7 @@ export interface BomRouteSavePayload {
 
 export interface BomSaveOptions { moneyEditable: boolean }
 
-function toBomItemSavePayload(item: BomRoute['items'][number], options: BomSaveOptions, structured = false): ProductBomItemSavePayload {
+export function toBomItemSavePayload(item: BomRoute['items'][number], options: BomSaveOptions, structured = false): ProductBomItemSavePayload {
   return {
     ...(structured && item.productBomItemId ? { productBomItemId: item.productBomItemId } : {}),
     inventoryId: item.inventoryId ?? null,

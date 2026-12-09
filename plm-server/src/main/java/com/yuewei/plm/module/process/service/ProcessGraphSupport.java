@@ -27,7 +27,16 @@ public class ProcessGraphSupport {
         var pairs=new HashSet<String>();for(var edge:edges){require(names.contains(edge.fromNodeCode())&&names.contains(edge.toNodeCode())&&!edge.fromNodeCode().equals(edge.toNodeCode()),"连接端点须是本路线内的不同节点");require(pairs.add(edge.fromNodeCode()+"\n"+edge.toNodeCode()),"连接重复");require(edge.relationType()!=null&&!edge.relationType().isBlank()&&edge.relationType().length()<=64,"请保留明确的连接类型");degrees.compute(edge.toNodeCode(),(k,v)->v+1);next.computeIfAbsent(edge.fromNodeCode(),k->new ArrayList<>()).add(edge.toNodeCode());}
         var ready=new ArrayDeque<String>();degrees.forEach((key,value)->{if(value==0)ready.add(key);});int count=0;while(!ready.isEmpty()){String key=ready.remove();count++;for(String n:next.getOrDefault(key,List.of()))if(degrees.compute(n,(k,v)->v-1)==0)ready.add(n);}require(count==nodes.size(),"工艺路线存在循环，不能保存");
     }
+    public void authorizeEngineeringRoute(long productId) {
+        access.requireEngineeringMaintenance();access.requirePermission("process:view");access.requireProduct(productId);
+    }
+    public void requireRouteEditable(long id) {
+        jdbc.queryForList("select process_id from plm_process where process_id=? for update",id);
+        require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_engineering_bom_template where process_id=?)",
+            Boolean.class,id)),"路线已用于工程配方，请创建新版本");
+    }
     public void before(ProcessRouteSaveDTO dto,Long id){
+        if(id!=null) requireRouteEditable(id);
         if(!graphNodes(dto.getOperations())){
             if(id!=null)require(jdbc.queryForObject("select count(*) from plm_process where parent_process_id=? and node_code is not null and deleted_flag=0",Long.class,id)==0,"此路线包含图节点，不能由旧格式覆盖；请完整加载后维护");return;
         }

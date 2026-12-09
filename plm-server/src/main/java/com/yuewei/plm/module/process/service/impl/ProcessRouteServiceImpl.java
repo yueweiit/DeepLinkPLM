@@ -98,7 +98,10 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
     @Override
     public ProcessRouteVO getById(Long processId) {
         ProcessEntity route = getRouteOrThrow(processId);
-        return toRouteVO(route, listOperations(processId));
+        var result=toRouteVO(route,listOperations(processId));
+        if(graphSupport!=null && result.getGraphOriginalHash()==null && List.of("confirmed","locked").contains(route.getStatus()))
+            result.setGraphOriginalHash(graphSupport.fingerprint(processId));
+        return result;
     }
 
     @Override
@@ -107,7 +110,10 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         Product product = getProductOrThrow(projectId);
         ProcessRouteTemplateVO template = resolveTemplate(dto);
         List<ProcessOperationDTO> operations = resolveOperations(dto, template);
-        if(graphSupport!=null)graphSupport.before(dto,null);
+        if(graphSupport!=null) {
+            if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations)) graphSupport.authorizeEngineeringRoute(projectId);
+            graphSupport.before(dto,null);
+        }
         if(!com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations))validateOperations(operations);
         validateCodeGenerationContext(product, operations);
         LocalDateTime now = LocalDateTime.now();
@@ -137,10 +143,13 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
         Product product = getProductOrThrow(route.getProductId());
         ProcessRouteTemplateVO template = resolveTemplate(dto);
         List<ProcessOperationDTO> operations = resolveOperations(dto, template);
-        if(graphSupport!=null)graphSupport.before(dto,processId);
+        if(graphSupport!=null) {
+            if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations)) graphSupport.authorizeEngineeringRoute(product.getProductId());
+            graphSupport.before(dto,processId);
+        }
         if(!com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(operations))validateOperations(operations);
         validateCodeGenerationContext(product, operations);
-        String processCode = buildProcessCode(product, dto);
+        String processCode = route.getProcessCode();
         ensureProcessCodeAvailable(processCode, processId);
         route.setProcessName(ProcessRouteNamingRules.routeName(dto.getProcessName(), product));
         route.setProcessCode(processCode);
@@ -162,6 +171,7 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
     @Override
     @Transactional
     public void deleteVersion(Long processId, HttpServletRequest request) {
+        if(graphSupport!=null) graphSupport.requireRouteEditable(processId);
         ProcessEntity route = requireDeletableRoute(processId);
         Product product = getProductOrThrow(route.getProductId());
         LocalDateTime now = LocalDateTime.now();
@@ -311,7 +321,7 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
     }
 
     private String buildProcessCode(Product product, ProcessRouteSaveDTO dto) {
-        if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(dto.getOperations()))return "GR-"+product.getProductId()+"-"+com.yuewei.plm.module.masterdata.MasterDataSnapshotStore.sha256(dto.getVersionNo().getBytes(java.nio.charset.StandardCharsets.UTF_8)).substring(0,12);
+        if(com.yuewei.plm.module.process.service.ProcessGraphSupport.graphNodes(dto.getOperations()))return "GR-"+product.getProductId()+"-"+java.util.UUID.randomUUID().toString().replace("-","");
         if (!StringUtils.hasText(product.getProductCode())) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "productCode is required before creating process route");
         }
@@ -367,7 +377,7 @@ public class ProcessRouteServiceImpl implements ProcessRouteService {
             for(var raw:(List<Map<String,Object>>)graph.get("nodes"))if(raw.get("operationCode")!=null)codes.put(((Number)raw.get("id")).longValue(),raw.get("operationCode").toString());
             for(var node:operations)if(!StringUtils.hasText(node.getOperationCode()))node.setOperationCode(codes.get(node.getProcessId()));
         }
-        if(graphSupport!=null&&operations.stream().anyMatch(n->n.getNodeCode()!=null))vo.setGraphOriginalHash(graphSupport.fingerprint(route.getProcessId()));
+        if(graphSupport!=null && operations.stream().anyMatch(n->n.getNodeCode()!=null))vo.setGraphOriginalHash(graphSupport.fingerprint(route.getProcessId()));
         if (!StringUtils.hasText(route.getProcessParamJson())) {
             return vo;
         }

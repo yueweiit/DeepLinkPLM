@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
   moneyEditable?: boolean
   structured?: boolean
   sourceScoped?: boolean
+  templateMaterials?: boolean
   processTemplateAvailable?: boolean
   processTemplateLoading?: boolean
 }>(), {
@@ -31,6 +32,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void
   (event: 'save', value: BomRoute[]): void
+  (event: 'draft',items:BomRoute[]):void
   (event: 'process-template', sourceRouteCode?: string): void
 }>()
 
@@ -110,8 +112,12 @@ watch(() => props.modelValue, async (visible) => {
   }
 }, { immediate: true })
 
+watch(routeDrafts,rows=>{
+  if(props.templateMaterials && props.modelValue) emit('draft',JSON.parse(JSON.stringify(rows)))
+},{deep:true,flush:'post'})
+
 watch(() => props.processRoutes, () => {
-  if (!routeDraft.value.processId && props.processRoutes.length) {
+  if (!props.templateMaterials && !routeDraft.value.processId && props.processRoutes.length) {
     applyProcessRoute(props.processRoutes[0].processId)
   }
 })
@@ -279,11 +285,11 @@ function isLookupLoading(item: BomItem) {
 }
 
 function save() {
-  if (routeDrafts.value.some(item => !item.processId || !item.colors.length)) {
+  if (!props.templateMaterials && routeDrafts.value.some(item => !item.processId || !item.colors.length)) {
     ElMessage.warning(uiText('请选择绑定工艺路线和适用颜色'))
     return
   }
-  if (routeDrafts.value.some(item => props.processRoutes.length
+  if (routeDrafts.value.some(item => (!props.templateMaterials || !!item.processId) && props.processRoutes.length
     && !props.processRoutes.some(process => process.processId === item.processId))) {
     ElMessage.warning(uiText('BOM 只能绑定当前产品下已有的工艺路线'))
     return
@@ -314,14 +320,14 @@ function save() {
 }
 
 onMounted(async () => {
-  colorCodes.value = await getEnabledColorCodes()
+  if(!props.templateMaterials) colorCodes.value = await getEnabledColorCodes()
 })
 </script>
 
 <template>
   <el-dialog
     :model-value="modelValue"
-    :title='uiText("维护候选 BOM 明细")'
+    :title="templateMaterials ? uiText('默认用料') : uiText('维护候选 BOM 明细')"
     class="bom-route-editor-dialog"
     width="min(1560px, calc(100vw - 32px))"
     align-center
@@ -330,7 +336,7 @@ onMounted(async () => {
     @close="emit('update:modelValue', false)"
   >
     <section class="route-editor">
-      <div class="variant-toolbar">
+      <div v-if="!templateMaterials" class="variant-toolbar">
         <el-radio-group v-model="activeRouteIndex" size="small">
           <el-radio-button v-for="(draft, index) in routeDrafts" :key="draft.productBomRouteId || draft.routeVariantNo || index" :value="index">
             {{ draft.variantName || draft.routeVariantNo || uiText('副本 {value0}',{value0:(index + 1)}) }}
@@ -342,7 +348,7 @@ onMounted(async () => {
         </div>
       </div>
       <div class="route-editor__header">
-        <label class="route-editor__field">
+        <label v-if="!templateMaterials" class="route-editor__field">
           <span class="route-editor__field-label">
             {{ uiText("绑定工艺路线") }}
             <el-button v-if="processTemplateAvailable" link type="primary" size="small"
@@ -365,11 +371,11 @@ onMounted(async () => {
             />
           </el-select>
         </label>
-        <label class="route-editor__field">
+        <label v-if="!templateMaterials" class="route-editor__field">
           <span>{{ uiText("副本名称") }}</span>
           <el-input v-model="routeDraft.variantName" :placeholder='uiText("例如：红色用料")' />
         </label>
-        <label class="route-editor__field">
+        <label v-if="!templateMaterials" class="route-editor__field">
           <span>{{ uiText("适用颜色") }}</span>
           <el-select
             v-model="routeDraft.selectedColorIds"
@@ -468,7 +474,7 @@ onMounted(async () => {
     <template #footer>
       <el-tag v-if="canReadMoney && !canWriteMoney" class="bom-money-readonly" effect="plain">{{ uiText('金额只读') }}</el-tag>
       <el-button @click="emit('update:modelValue', false)">{{ uiText("取消") }}</el-button>
-      <el-button data-test="route-editor-save" type="primary" :loading="loading" @click="save">{{ uiText("保存路线与 BOM") }}</el-button>
+      <el-button data-test="route-editor-save" type="primary" :loading="loading" @click="save">{{ templateMaterials ? uiText('应用') : uiText('保存路线与 BOM') }}</el-button>
     </template>
   </el-dialog>
 </template>

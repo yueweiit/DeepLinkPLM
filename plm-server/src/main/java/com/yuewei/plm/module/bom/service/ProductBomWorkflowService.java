@@ -125,7 +125,21 @@ public class ProductBomWorkflowService {
 
     @Transactional
     public void saveRoutes(Long bomId, List<BomRouteSaveDTO> routes) {
-        ProductBom bom = requireEditable(bomId);
+        saveRoutes(requireEditable(bomId), routes);
+    }
+
+    void saveEngineeringRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        requireEngineeringDraft(bom);
+        saveRoutes(bom,routes);
+    }
+
+    private void requireEngineeringDraft(ProductBom bom) {
+        if (!EngineeringRecipeService.TYPE.equals(bom.getBomType()) || !"draft".equals(bom.getStatus()))
+            throw validation("请选择工程模板草稿");
+    }
+
+    private void saveRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        Long bomId=bom.getProductBomId();
         validateRoutes(routes,BomStructureService.sourceScoped(bom));
         if(structure!=null)structure.validateSave(bom,routes);
         boolean moneyEditable=access.hasPermission("finance:write");
@@ -496,6 +510,7 @@ public class ProductBomWorkflowService {
 
     private ProductBom requireEditable(Long bomId) {
         ProductBom bom = requireBom(bomId);
+        if (EngineeringRecipeService.TYPE.equals(bom.getBomType())) throw validation("请在 BOM 模板中维护工程配方");
         if (Set.of("released", "frozen", "archived").contains(bom.getStatus()) || Integer.valueOf(1).equals(bom.getFrozenFlag())) {
             throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN, "已发布、冻结或归档 BOM 不可修改，请复制为新版本");
         }
