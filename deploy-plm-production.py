@@ -224,6 +224,9 @@ def classify_changes(root: Path, old_commit: str, new_commit: str) -> tuple[list
             targets.update(("server", "master-data-sync"))
         elif path.startswith("plm-web/"):
             targets.add("web")
+        elif path.startswith("services/dingtalk-mold-sync/"):
+            # The DingTalk connector runs from separate server directories and is not part of PLM Compose.
+            continue
         elif path.startswith("services/phone-watch/"):
             targets.update(("phone-watch", "phone-watch-worker"))
         elif path.startswith("scripts/"):
@@ -694,6 +697,13 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
         if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", deployed_commit, remote_commit]).returncode:
             raise DeployError("origin/main is not a fast-forward from the deployed commit")
         targets, changed_paths = classify_changes(root, deployed_commit, remote_commit)
+        separate_connector_changes = [
+            path for path in changed_paths if path.startswith("services/dingtalk-mold-sync/")
+        ]
+        if separate_connector_changes:
+            print("Separate DingTalk connector sources; this Compose deployment will not update the live connector processes:")
+            for path in separate_connector_changes:
+                print("  " + path)
         if adopt_current:
             targets = ["server", "master-data-sync", "web", "phone-watch", "phone-watch-worker"]
             changed_paths = ["<adopt-current> full application baseline"]

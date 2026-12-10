@@ -58,6 +58,19 @@ class DeployScriptTests(unittest.TestCase):
         self.assertEqual(targets, ["master-data-sync", "phone-watch", "phone-watch-worker", "server", "web"])
         self.assertEqual(len(paths), 3)
 
+    def test_service_map_leaves_dingtalk_connector_for_its_separate_deployment(self):
+        repo, old = self.make_repo({"README.md": "start\n"})
+        self.commit_file(repo, "services/dingtalk-mold-sync/central_mold_codes.py", "class CentralMoldCodes: pass\n")
+        new = self.commit_file(repo, "plm-server/src/main/java/Example.java", "class Example {}\n")
+
+        targets, paths = DEPLOY.classify_changes(repo, old, new)
+
+        self.assertEqual(targets, ["master-data-sync", "server"])
+        self.assertEqual(paths, [
+            "plm-server/src/main/java/Example.java",
+            "services/dingtalk-mold-sync/central_mold_codes.py",
+        ])
+
     def test_service_map_accepts_non_ascii_document_moves_and_removals(self):
         repo, old = self.make_repo({"docs/接口说明.md": "Current API\n", "docs/旧版接口.md": "Retired draft\n"})
         self.git(repo, "config", "core.quotepath", "true")
