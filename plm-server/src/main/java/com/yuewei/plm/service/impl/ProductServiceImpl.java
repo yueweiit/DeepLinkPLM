@@ -21,9 +21,11 @@ import com.yuewei.plm.module.operationlog.constant.OperationActionConstants;
 import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.order.service.ProjectOrderLifecycleSync;
+import com.yuewei.plm.module.bom.entity.ProductBom;
 import com.yuewei.plm.module.bom.entity.ProductProductionColorDecision;
 import com.yuewei.plm.module.bom.repository.ProductProductionColorDecisionRepository;
 import com.yuewei.plm.module.bom.service.BomInheritanceService;
+import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
 import com.yuewei.plm.module.process.service.ProcessRouteInheritanceService;
 import com.yuewei.plm.module.project.variant.entity.ProductVariantColor;
 import com.yuewei.plm.module.project.variant.entity.RequirementForm;
@@ -85,6 +87,8 @@ public class ProductServiceImpl implements ProductService {
     private com.yuewei.plm.module.pilot.PilotAccessService pilotAccessService;
     @Autowired(required = false)
     private com.yuewei.plm.module.project.development.ProductDevelopmentService productDevelopmentService;
+    @Autowired
+    private ProductBomTemplateService productBomTemplates;
 
     @Override
     public PageVO<ProductVO> page(ProductQueryDTO queryDTO) {
@@ -145,15 +149,25 @@ public class ProductServiceImpl implements ProductService {
             pilotAccessService.requireDomesticView();
             pilotAccessService.requirePermission("project:write");
         }
-        Map<String,Object> selectedPhone=validateSelectedPhone(createDTO);
         boolean modelVariant = "model_variant".equals(createDTO.getProductType());
-        Product parent = modelVariant ? requireReleasedVariantParent(createDTO.getParentProductId()) : null;
+        Long bomTemplateId = createDTO.getBomTemplateId();
+        Long templateProcess = createDTO.getBomTemplateProcessId();
+        if (templateProcess != null && bomTemplateId == null) throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "请选择工艺模板的配方");
+        if (bomTemplateId != null && !modelVariant) {
+            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "BOM 模板适用于新型号项目");
+        }
+        Product parent = modelVariant ? requireVariantParent(createDTO.getParentProductId(), bomTemplateId != null) : null;
+        // MES imports take the same advisory lock before writing product and BOM tables.
+        ProductBom bomTemplate = bomTemplateId == null ? null
+            : productBomTemplates.lockTemplate(parent.getProductId(), bomTemplateId, templateProcess);
+        Map<String,Object> selectedPhone=validateSelectedPhone(createDTO);
         if (modelVariant) {
             productSalesPolicy.requireOnSale(List.of(parent.getProductId()));
             if(masterDataJdbc!=null) com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(masterDataJdbc,"product",parent.getProductId());
         }
         List<ProductProductionColorDecision> inheritedColors = modelVariant
-            ? requireConfirmedProductionColors(parent.getProductId())
+            ? (bomTemplate != null && productBomTemplates.engineerConfirmed(bomTemplateId)
+                ? List.of() : requireConfirmedProductionColors(parent.getProductId()))
             : List.of();
         LocalDateTime now = LocalDateTime.now();
 
@@ -223,18 +237,24 @@ public class ProductServiceImpl implements ProductService {
             codeRegistry.bind("plm_product", autoProductCodeReservationSource, product.getProductId(), product.getProductName());
         }
         if (research && productDevelopmentService != null) productDevelopmentService.registerCreated(product);
+        Long bomDraftId = null;
         if (modelVariant) {
             createVariantColorSnapshots(product, parent, inheritedColors, createDTO.getCreatedBy(), now);
-            List<String> inheritedColorNames = inheritedColors.stream()
-                .map(ProductProductionColorDecision::getColorName)
-                .filter(StringUtils::hasText)
-                .map(String::trim)
-                .distinct()
-                .toList();
-            Map<Long, Long> processIdMapping = processRouteInheritanceService.inheritLatestReleasedFormalBomRoutesByColors(
-                parent.getProductId(), product, inheritedColorNames, createDTO.getCreatedBy());
-            bomInheritanceService.inheritLatestReleasedByColors(parent.getProductId(), product.getProductId(),
-                inheritedColorNames, processIdMapping);
+            if (pilotAccessService != null) pilotAccessService.grantCreatedProduct(product.getProductId());
+            if (bomTemplate != null) {
+                bomDraftId = productBomTemplates.apply(product, bomTemplate, inheritedColors, templateProcess);
+            } else {
+                List<String> inheritedColorNames = inheritedColors.stream()
+                    .map(ProductProductionColorDecision::getColorName)
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .distinct()
+                    .toList();
+                Map<Long, Long> processIdMapping = processRouteInheritanceService.inheritLatestReleasedFormalBomRoutesByColors(
+                    parent.getProductId(), product, inheritedColorNames, createDTO.getCreatedBy());
+                bomInheritanceService.inheritLatestReleasedByColors(parent.getProductId(), product.getProductId(),
+                    inheritedColorNames, processIdMapping);
+            }
         }
         if(selectedPhone!=null) {
             try {operationLogService.logRequired(OperationLogCreateCommand.builder().action("PRODUCT_CREATE").businessType("PRODUCT").businessId(String.valueOf(product.getProductId())).businessCode(product.getProductCode()).businessName(product.getProductName()).detailJson(objectMapper.writeValueAsString(Map.of("phoneModelId",createDTO.getPhoneModelId(),"phoneCodeItemId",selectedPhone.get("codeItemId"),"phoneModelCode",product.getPhoneModelCode(),"model",product.getModel(),"reason","从标准手机成员明确选择立项，原刻码不改写"))).build(),pilotAccessService.actor());}
@@ -245,6 +265,7 @@ public class ProductServiceImpl implements ProductService {
             .productCode(product.getProductCode())
             .versionNo(product.getVersionNo())
             .status(product.getStatus())
+            .bomDraftId(bomDraftId)
             .build();
     }
 
@@ -648,7 +669,7 @@ public class ProductServiceImpl implements ProductService {
             .build());
     }
 
-    private Product requireReleasedVariantParent(Long parentProductId) {
+    private Product requireVariantParent(Long parentProductId, boolean usingBomTemplate) {
         if (parentProductId == null) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "型号线必须指定所属产品线");
         }
@@ -659,7 +680,8 @@ public class ProductServiceImpl implements ProductService {
         if (!"product_line".equals(parent.getProductType())) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "新型号线只能选择新产品线作为对应产品");
         }
-        if (!ProductStatusConstants.RELEASED.equals(parent.getStatus())) {
+        boolean archivedWithTemplate = usingBomTemplate && ProductStatusConstants.ARCHIVED.equals(parent.getStatus());
+        if (!ProductStatusConstants.RELEASED.equals(parent.getStatus()) && !archivedWithTemplate) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "对应产品尚未发布，不能创建新型号线");
         }
         return parent;
@@ -870,6 +892,7 @@ public class ProductServiceImpl implements ProductService {
         if(phoneModelReferences==null||pilotAccessService==null)throw new BusinessException(40001,"标准手机资料暂不可用，不能绕过关联校验");
         if(dto.getPhoneModelCode()==null)throw new BusinessException(40001,"所选手机原编码待核对，不能从型号文字猜码立项");
         var member=phoneModelReferences.requireSelectedPhone(dto.getPhoneModelId(),null,dto.getPhoneModelCode(),dto.getModel());
+        phoneModelReferences.verifyProjectCode(member);
         dto.setCreatedBy(pilotAccessService.actor().username());return member;
     }
 

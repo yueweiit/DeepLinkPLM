@@ -122,6 +122,7 @@ export interface ProcessOperationSavePayload {
 }
 
 export interface ProcessRouteSavePayload {
+  creationId?: string
   processName: string
   versionNo: string
   routeTemplateCode?: string
@@ -203,6 +204,7 @@ export interface ProcessOperationMasterVO {
 }
 
 export interface ProcessOperationMasterSavePayload {
+  confirmOnCreate?: boolean
   processCode: string
   processName: string
   processCategory: string
@@ -217,8 +219,9 @@ export interface ProcessOperationMasterSavePayload {
 }
 
 /** GET /api/v1/process-operation-masters */
-export async function getProcessOperationMasters(params: ProcessOperationMasterQuery = {}): Promise<ProcessOperationMasterVO[]> {
-  const response = await request.get('/process-operation-masters', { params })
+export async function getProcessOperationMasters(params: ProcessOperationMasterQuery = {}, suppressErrorToast = false): Promise<ProcessOperationMasterVO[]> {
+  const config = suppressErrorToast ? { params, suppressErrorToast } : { params }
+  const response = await request.get('/process-operation-masters', config)
   return unwrapResponse<ProcessOperationMasterVO[]>(response)
 }
 

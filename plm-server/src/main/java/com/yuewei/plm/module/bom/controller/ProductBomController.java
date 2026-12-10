@@ -14,6 +14,7 @@ import com.yuewei.plm.module.bom.service.impl.HistoricalBomMergeService;
 import com.yuewei.plm.module.bom.service.impl.HistoricalBomImportService;
 import com.yuewei.plm.module.bom.service.BomImportService;
 import com.yuewei.plm.module.bom.service.BomInheritanceService;
+import com.yuewei.plm.module.bom.service.ProductBomTemplateService;
 import com.yuewei.plm.module.bom.service.ProductBomWorkflowService;
 import com.yuewei.plm.module.bom.entity.ProductBom;
 import com.yuewei.plm.module.bom.entity.ProductBomCostSnapshot;
@@ -55,7 +56,51 @@ public class ProductBomController {
     private final HistoricalBomMergeService historicalBomMergeService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.yuewei.plm.module.pilot.PilotAccessService access;
+    private final ProductBomTemplateService productBomTemplates;
 
+    @GetMapping("/products/boms/template-directory")
+    public ResponseVO<List<ProductBomTemplateService.ProductTemplate>> templateDirectory(HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.directory(), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @GetMapping("/products/{productId}/boms/template-options/{bomId}/materials")
+    public ResponseVO<ProductBomTemplateService.Preview> templateMaterials(@PathVariable long productId,
+            @PathVariable long bomId,@RequestParam long processId,HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.preview(productId,bomId,processId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PutMapping("/products/{productId}/boms/default-template")
+    public ResponseVO<Void> defaultTemplate(@PathVariable long productId,
+            @Valid @RequestBody ProductBomTemplateService.DefaultSelection input,HttpServletRequest request) {
+        productBomTemplates.setDefault(productId,input.sourceBomId(),input.processId());
+        return ResponseVO.success(null, RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @GetMapping("/products/{productId}/boms/template-options")
+    public ResponseVO<List<ProductBomTemplateService.Option>> templateOptions(@PathVariable Long productId,
+                                      @RequestParam(defaultValue="false") boolean byRoute, HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.options(productId,byRoute), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @GetMapping("/products/{productId}/boms/template-configuration")
+    public ResponseVO<ProductBomTemplateService.Configuration> templateConfiguration(@PathVariable long productId,
+                                                                                     HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.configuration(productId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PostMapping("/products/{productId}/boms/template-configuration")
+    public ResponseVO<Long> createTemplate(@PathVariable long productId,
+                                            @Valid @RequestBody ProductBomTemplateService.SaveTemplate input,
+                                            HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.save(productId, null, input), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PutMapping("/products/{productId}/boms/template-configuration/{templateId}")
+    public ResponseVO<Long> updateTemplate(@PathVariable long productId, @PathVariable long templateId,
+                                            @Valid @RequestBody ProductBomTemplateService.SaveTemplate input,
+                                            HttpServletRequest request) {
+        return ResponseVO.success(productBomTemplates.save(productId, templateId, input), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
     @GetMapping("/projects/{projectId}/boms")
     public ResponseVO<List<ProductBomVO>> listByProject(@PathVariable Long projectId, HttpServletRequest request) {
         return ResponseVO.success(productBomService.listByProject(projectId), RequestIdUtil.getRequestId(request), OffsetDateTime.now());

@@ -215,6 +215,8 @@ export interface ProductDetail {
 }
 export interface ProductFormPayload {
   parentProductId?: number | null
+  bomTemplateProcessId?: number
+  bomTemplateId?: number
   productCode: string
   productName: string
   productSpecificCode?: string | null

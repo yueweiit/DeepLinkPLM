@@ -125,8 +125,22 @@ public class ProductBomWorkflowService {
 
     @Transactional
     public void saveRoutes(Long bomId, List<BomRouteSaveDTO> routes) {
-        ProductBom bom = requireEditable(bomId);
-        validateRoutes(routes);
+        saveRoutes(requireEditable(bomId), routes);
+    }
+
+    void saveEngineeringRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        requireEngineeringDraft(bom);
+        saveRoutes(bom,routes);
+    }
+
+    private void requireEngineeringDraft(ProductBom bom) {
+        if (!EngineeringRecipeService.TYPE.equals(bom.getBomType()) || !"draft".equals(bom.getStatus()))
+            throw validation("请选择工程模板草稿");
+    }
+
+    private void saveRoutes(ProductBom bom, List<BomRouteSaveDTO> routes) {
+        Long bomId=bom.getProductBomId();
+        validateRoutes(routes,BomStructureService.sourceScoped(bom));
         if(structure!=null)structure.validateSave(bom,routes);
         boolean moneyEditable=access.hasPermission("finance:write");
         Map<SourceLine,ProductBomItem> originals=originalAmounts(bom,routes,moneyEditable);
@@ -258,7 +272,7 @@ public class ProductBomWorkflowService {
         return requireBom(bomId);
     }
 
-    private void validateRoutes(List<BomRouteSaveDTO> routes) {
+    private void validateRoutes(List<BomRouteSaveDTO> routes,boolean sourceScoped) {
         if (routes == null || routes.isEmpty()) {
             throw validation("正式 BOM 至少需要一条有效工艺路线");
         }
@@ -268,10 +282,10 @@ public class ProductBomWorkflowService {
         for (BomRouteSaveDTO route : routes) {
             String groupCode = blankToDefault(route.getSharedBomGroupCode(), "DEFAULT");
             Long groupProcessId = groupProcessIds.putIfAbsent(groupCode, route.getProcessId());
-            if (groupProcessId != null && !groupProcessId.equals(route.getProcessId())) {
+            if (!sourceScoped && groupProcessId != null && !groupProcessId.equals(route.getProcessId())) {
                 throw validation("同一套 BOM 的颜色副本必须绑定同一条工艺路线");
             }
-            String variantKey = groupCode
+            String variantKey = (sourceScoped ? route.getProcessId().toString() : groupCode)
                 + ":" + blankToDefault(route.getRouteVariantNo(), DEFAULT_VARIANT);
             if (!assignedVariants.add(variantKey)) {
                 throw validation("同一套 BOM 的副本编号不能重复");
@@ -342,6 +356,7 @@ public class ProductBomWorkflowService {
     }
 
     private record SourceLine(Long routeId,Integer lineNo) {}
+    private record SourceItem(Long routeId,Long itemId) {}
 
     /** Capture stable server-side values before archiving in fixed-size batches, never name/amount matching. */
     private Map<SourceLine,ProductBomItem> originalAmounts(ProductBom bom,List<BomRouteSaveDTO> inputs,boolean canWrite) {
@@ -359,19 +374,45 @@ public class ProductBomWorkflowService {
             }else if(!java.util.Objects.equals(source.getProductId(),bom.getProductId())&&!(java.util.Objects.equals(source.getProductId(),bom.getSourceProductId())&&java.util.Objects.equals(source.getProductBomId(),bom.getSourceProductBomId())))throw validation("原金额路线不属于当前项目或已确认继承来源，不能猜测价格来源");
         }
         Map<SourceLine,ProductBomItem> result=new HashMap<>();
+        boolean structured=structure!=null && BomStructureService.structured(bom);
+        boolean imported=BomStructureService.sourceScoped(bom);
+        Map<Long,List<Long>> itemTargets=structured ? structure.itemRoutes(bom.getProductBomId()) : Map.of();
+        var byId=new HashMap<SourceItem,ProductBomItem>();
         var itemQuery=new LambdaQueryWrapper<ProductBomItem>().and(w->w.eq(ProductBomItem::getProductBomId,bom.getProductBomId()).eq(ProductBomItem::getDeletedFlag,0)
             .or(!known.isEmpty()).in(!known.isEmpty(),ProductBomItem::getProductBomRouteId,known.keySet()));
         for(ProductBomItem item:safeList(itemRepository.selectList(itemQuery))){
-            if(!canWrite&&java.util.Objects.equals(item.getProductBomId(),bom.getProductBomId())&&BomAmountPolicy.priced(item)&&!known.containsKey(item.getProductBomRouteId()))throw validation("已有含金额明细缺少稳定原路线 ID，不能在保存时覆盖；请财务先核对关联");
-            ProductBomRoute route=known.get(item.getProductBomRouteId());if(route==null)continue;
-            if(!Integer.valueOf(1).equals(route.getDeletedFlag())&&Integer.valueOf(1).equals(item.getDeletedFlag()))continue;
-            if(result.putIfAbsent(new SourceLine(item.getProductBomRouteId(),item.getLineNo()),item)!=null)throw validation("原路线行号有歧义，请先核对，不能按名称或金额匹配");
+            List<Long> itemRoutes=item.getProductBomRouteId()!=null ? List.of(item.getProductBomRouteId())
+                : structured ? itemTargets.getOrDefault(item.getProductBomItemId(),List.of()) : List.of();
+            if(!canWrite&&Objects.equals(item.getProductBomId(),bom.getProductBomId())&&BomAmountPolicy.priced(item)
+                && itemRoutes.stream().noneMatch(known::containsKey))throw validation("已有含金额明细缺少稳定原路线 ID，不能在保存时覆盖；请财务先核对关联");
+            for(Long routeId:itemRoutes) {
+                ProductBomRoute route=known.get(routeId);if(route==null)continue;
+                if(!Integer.valueOf(1).equals(route.getDeletedFlag())&&Integer.valueOf(1).equals(item.getDeletedFlag()))continue;
+                if(result.putIfAbsent(new SourceLine(routeId,item.getLineNo()),item)!=null)throw validation("原路线行号有歧义，请先核对，不能按名称或金额匹配");
+                if(structured)byId.put(new SourceItem(routeId,item.getProductBomItemId()),item);
+            }
         }
         if(!canWrite){Set<Long> protectedRoutes=new HashSet<>();for(var entry:result.entrySet())if(BomAmountPolicy.priced(entry.getValue())&&currentIds.contains(entry.getKey().routeId()))protectedRoutes.add(entry.getKey().routeId());
             Set<Long> stable=new HashSet<>();for(var dto:inputs){Long id=dto.getProductBomRouteId()!=null?dto.getProductBomRouteId():dto.getSourceProductBomRouteId();if(id!=null)stable.add(id);}protectedRoutes.removeAll(stable);
             if(!protectedRoutes.isEmpty())throw validation("已有含金额路线缺少稳定原路线 ID，不能通过省略金额覆盖；请刷新后保留路线关联");
         }
-        return result;
+        if(!structured)return result;
+        var originals=new HashMap<SourceLine,ProductBomItem>();
+        for (var route : inputs) {
+            Long routeId=route.getProductBomRouteId()!=null?route.getProductBomRouteId():route.getSourceProductBomRouteId();
+            for (var item : route.getItems()) {
+                var key=new SourceLine(routeId,item.getLineNo());
+                var original=item.getProductBomItemId()==null?result.get(key):byId.get(new SourceItem(routeId,item.getProductBomItemId()));
+                if(item.getProductBomItemId()!=null && original==null)throw validation("原物料行不属于当前 BOM 路线，请刷新后保存");
+                // Older MES clients omit the row ID. Only preserve the amount for the same source component.
+                if(original!=null && (item.getProductBomItemId()!=null || !imported || (item.getComponentRowId()!=null
+                    && item.getComponentRowId().equals(original.getComponentRowId())))
+                    && Objects.equals(item.getItemCode(),original.getItemCode()) && Objects.equals(item.getUnit(),original.getUnit())){
+                    originals.put(key,original);
+                }
+            }
+        }
+        return originals;
     }
 
     private ProductBomItem toItem(ProductBom bom, ProductBomRoute route, ProductBomItemDTO dto, LocalDateTime now,ProductBomItem source,boolean moneyEditable) {
@@ -480,6 +521,7 @@ public class ProductBomWorkflowService {
         if (bom == null || Integer.valueOf(1).equals(bom.getDeletedFlag())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         return bom;
     }
 

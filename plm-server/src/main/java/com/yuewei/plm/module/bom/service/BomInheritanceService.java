@@ -67,7 +67,7 @@ public class BomInheritanceService {
         ProductBom source = latestReleasedFormalBom(sourceProductId);
         // A new phone is not authorized for another phone's explicitly scoped factory recipe.
         if(BomStructureService.structured(source))return null;
-        return inherit(source.getProductBomId(), targetProductId, selectedColors, null, processIdMapping);
+        return inherit(source.getProductBomId(), targetProductId, selectedColors, null, processIdMapping, null);
     }
 
     private ProductBom latestReleasedFormalBom(Long sourceProductId) {
@@ -89,11 +89,19 @@ public class BomInheritanceService {
     }
 
     @Transactional
+    public ProductBom inheritProductTemplate(Long sourceBomId, Long targetProductId,
+                                             Map<Long, List<ProductBomRouteColor>> routeColors,
+                                             Map<Long, Long> processIdMapping) {
+        return inherit(sourceBomId, targetProductId, List.of(), "V1", processIdMapping, routeColors);
+    }
+
+    @Transactional
     public ProductBom copyVersion(Long sourceBomId, String versionNo, List<String> selectedColors) {
         ProductBom source = bomRepository.selectById(sourceBomId);
         if (source == null) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "来源 BOM 不存在");
         }
+        EngineeringRecipeService.requireRegular(source.getBomType());
         if(BomStructureService.structured(source))return structure.copyVersion(source,versionNo);
         return inherit(sourceBomId, source.getProductId(), selectedColors, versionNo);
     }
@@ -101,16 +109,18 @@ public class BomInheritanceService {
     private ProductBom inherit(
         Long sourceBomId, Long targetProductId, List<String> selectedColors, String targetVersionNo
     ) {
-        return inherit(sourceBomId, targetProductId, selectedColors, targetVersionNo, Map.of());
+        return inherit(sourceBomId, targetProductId, selectedColors, targetVersionNo, Map.of(), null);
     }
 
     private ProductBom inherit(
         Long sourceBomId, Long targetProductId, List<String> selectedColors, String targetVersionNo,
-        Map<Long, Long> processIdMapping
+        Map<Long, Long> processIdMapping, Map<Long, List<ProductBomRouteColor>> templateColors
     ) {
         ProductBom source = bomRepository.selectById(sourceBomId);
         if(source!=null&&BomStructureService.structured(source)&&!source.getProductId().equals(targetProductId))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"MES 配方有明确款号／节点范围，不能按颜色复制给其他机型。可从来源路线建立本项目工程草稿，再明确实际用料，不自动继承其他机型专用料");
-        if (source == null || !"released".equals(source.getStatus())) {
+        boolean engineeringTemplate=source!=null && templateColors!=null && EngineeringRecipeService.TYPE.equals(source.getBomType())
+            && "frozen".equals(source.getStatus()) && !source.getProductId().equals(targetProductId);
+        if (source == null || (!engineeringTemplate && !"released".equals(source.getStatus()))) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "只能继承已发布正式 BOM");
         }
         Product target = productRepository.selectById(targetProductId);
@@ -118,11 +128,15 @@ public class BomInheritanceService {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "目标新型号不存在");
         }
         Set<String> selected = new HashSet<>(selectedColors == null ? List.of() : selectedColors);
-        if (selected.isEmpty()) {
+        if (templateColors == null ? selected.isEmpty() : templateColors.isEmpty()) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "至少选择一个生产颜色");
         }
         LocalDateTime now = LocalDateTime.now();
         ProductBom targetBom = copyBom(source, targetProductId, targetVersionNo, now);
+        if (templateColors != null) {
+            targetBom.setQuantity(source.getQuantity());
+            targetBom.setConversionRate(source.getConversionRate());
+        }
         bomRepository.insert(targetBom);
 
         List<ProductBomRoute> sourceRoutes = routeRepository.selectList(new LambdaQueryWrapper<ProductBomRoute>()
@@ -130,9 +144,9 @@ public class BomInheritanceService {
             .eq(ProductBomRoute::getStatus, "active")
             .eq(ProductBomRoute::getDeletedFlag, 0));
         for (ProductBomRoute sourceRoute : sourceRoutes) {
-            List<ProductBomRouteColor> selectedRouteColors = activeColors(sourceRoute.getProductBomRouteId()).stream()
-                .filter(color -> selected.contains(color.getColorName()))
-                .toList();
+            List<ProductBomRouteColor> selectedRouteColors = templateColors == null
+                ? activeColors(sourceRoute.getProductBomRouteId()).stream().filter(color -> selected.contains(color.getColorName())).toList()
+                : templateColors.getOrDefault(sourceRoute.getProductBomRouteId(), List.of());
             if (selectedRouteColors.isEmpty()) {
                 continue;
             }
@@ -172,7 +186,7 @@ public class BomInheritanceService {
         target.setProductId(targetProductId);
         target.setBomCode("BOM-" + targetProductId + "-" + System.currentTimeMillis());
         target.setBomName(source.getBomName());
-        target.setBomType(source.getBomType());
+        target.setBomType(EngineeringRecipeService.TYPE.equals(source.getBomType()) ? "EBOM" : source.getBomType());
         target.setBomScope("candidate");
         target.setSourceType("inherited");
         target.setSourceProductId(source.getProductId());
@@ -238,7 +252,7 @@ public class BomInheritanceService {
         target.setSpecification(source.getSpecification());
         target.setLineNo(source.getLineNo());
         target.setQuantity(source.getQuantity());
-        target.setUnit(source.getUnit());
+        target.setUnit(source.getUnit() == null || source.getUnit().isBlank() ? source.getLegacyUnit() : source.getUnit());
         target.setLossRate(source.getLossRate());
         target.setSubstituteFlag(source.getSubstituteFlag());
         target.setUnitCostSnapshot(source.getUnitCostSnapshot());

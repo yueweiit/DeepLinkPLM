@@ -129,6 +129,7 @@ public class ProductReleaseGateValidatorImpl implements ProductReleaseGateValida
     private int countFrozenBom(Long productId) {
         Long count = productBomRepository.selectCount(new LambdaQueryWrapper<ProductBom>()
             .eq(ProductBom::getProductId, productId)
+            .and(w -> w.isNull(ProductBom::getBomType).or().ne(ProductBom::getBomType, com.yuewei.plm.module.bom.service.SkuBomService.TYPE))
             .eq(ProductBom::getDeletedFlag, 0)
             .and(wrapper -> wrapper
                 .eq(ProductBom::getFrozenFlag, 1)

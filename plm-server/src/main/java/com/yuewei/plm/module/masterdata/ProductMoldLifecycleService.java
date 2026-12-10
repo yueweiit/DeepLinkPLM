@@ -53,6 +53,12 @@ public class ProductMoldLifecycleService {
         if(rows.size()!=1)throw new BusinessException(40401,"资料不存在或未获授权");return rows.get(0);
     }
     public PageVO<Map<String,Object>> products(String keyword,int page,int size,String group){
+        return products(keyword,null,page,size,group);
+    }
+    public PageVO<Map<String,Object>> products(String keyword,String productType,int page,int size){
+        return products(keyword,productType,page,size,null);
+    }
+    public PageVO<Map<String,Object>> products(String keyword,String productType,int page,int size,String group){
         read("product");if(page<1||size<1||size>100)throw invalid("分页无效");
         var args=new ArrayList<Object>();String where=" where p.deleted_flag=0 and ("+access.visibleSqlClause("product","p.product_id")+")";
         if(group!=null)where+=switch(group){
@@ -60,6 +66,11 @@ public class ProductMoldLifecycleService {
             case "model"->" and p.product_type in ('model_variant','sku')";
             default->throw invalid("产品资料分类无效");
         };
+        if(productType!=null&&!productType.isBlank()){
+            if(!Set.of("product_line","model_variant","sku").contains(productType))throw invalid("产品类型无效");
+            where+=" and p.product_type=?";
+            args.add(productType);
+        }
         if(keyword!=null&&!keyword.isBlank()){if(keyword.length()>128)throw invalid("关键词过长");where+=" and concat_ws(' ',p.product_name,p.product_code,p.model,p.product_specific_code) ilike ?";args.add("%"+keyword.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%");}
         long total=Objects.requireNonNull(jdbc.queryForObject("select count(*) from plm_product p"+where,Long.class,args.toArray()));
         args.add(size);args.add((long)(page-1)*size);

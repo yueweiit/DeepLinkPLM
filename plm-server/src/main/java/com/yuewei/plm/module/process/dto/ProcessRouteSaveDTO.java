@@ -23,6 +23,7 @@ public class ProcessRouteSaveDTO {
     private Boolean finalSelected;
     private String remark;
     private String graphOriginalHash;
+    private java.util.UUID creationId;
     private Long sourceProcessId;
     private String sourceRouteCode;
     private List<Edge> edges;

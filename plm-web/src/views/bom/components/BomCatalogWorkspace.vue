@@ -3,13 +3,14 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { ArrowRight, Filter, MoreFilled, Search } from '@element-plus/icons-vue'
 import { t } from '@/locales'
-import { getCurrentBomProducts, getCurrentBomGroups, getCurrentCatalogOptions, type BomCatalogColor, type BomCatalogGroup, type BomCatalogProduct, type CatalogOptions } from '@/api/modules/masterData'
+import { getCatalogModelActions, getCurrentBomProducts, getCurrentBomGroups, getCurrentCatalogOptions, type BomCatalogColor, type BomCatalogGroup, type BomCatalogProduct, type CatalogOptions } from '@/api/modules/masterData'
 import { useCachedRequest } from '@/composables/useCachedRequest'
 import { productColorSwatches } from '@/utils/productColorSwatches'
 import { colorLabel, productLabel, stateLabel, preferredRecipe } from '../catalogPresentation'
 import BomCatalogDrawer from './BomCatalogDrawer.vue'
+import MesBomBatchSync from './MesBomBatchSync.vue'
 
-defineProps<{administrator?:boolean}>()
+defineProps<{administrator?:boolean;mesBomRefreshEnabled?:boolean}>()
 const emit=defineEmits<{history:[];align:[]}>()
 const route=useRoute(),router=useRouter()
 const catalogPath=route.path
@@ -20,6 +21,15 @@ const query=computed(()=>({
   seriesCode:param('bomSeries'),brandId:param('bomBrand'),listingStatus:param('bomListing'),productionStatus:param('bomProduction'),
 }))
 const products=useCachedRequest(getCurrentBomProducts),models=useCachedRequest(getCurrentBomGroups)
+const actions=useCachedRequest(getCatalogModelActions)
+const modelActions=computed(()=>actions.hasCurrentData.value && productKey.value && !actions.error.value ? actions.data.value : undefined)
+watch(productKey,key=>{if(key)void actions.execute(key);else actions.invalidate()},{immediate:true})
+function newModel(apply:boolean){
+  const a=modelActions.value
+  if(!a?.productId || !(apply?a.canApply:a.canCreate))return
+  void router.push(apply?{path:'/market-watch',query:{new:'1',productLineId:String(a.productId)}}:
+    {path:`/products/${a.productId}/models/create`})
+}
 const request=computed(()=>productKey.value?models:products)
 const productRows=computed(()=>products.hasCurrentData.value&&!products.error.value?products.data.value?.content??[]:[])
 const groups=computed(()=>models.hasCurrentData.value&&!models.error.value?models.data.value?.content??[]:[])
@@ -91,10 +101,15 @@ function chipName(group:BomCatalogGroup,row:BomCatalogColor){
 <template>
   <section class="bom-workspace" :aria-label="t('BOM 管理')">
     <header class="bom-tools">
-      <nav v-if="productKey" class="path" :aria-label="t('BOM 管理')"><button type="button" @click="allProducts">{{t('产品')}}</button><el-icon><ArrowRight/></el-icon><h2>{{product?productLabel(product):t('型号')}}</h2></nav>
+      <nav v-if="productKey" class="path" :aria-label="t('BOM 管理')"><button type="button" @click="allProducts">{{t('产品')}}</button><el-icon><ArrowRight/></el-icon><h2>{{product?productLabel(product):modelActions?.name || t('型号')}}</h2></nav>
       <h2 v-else>{{t('BOM 管理')}}</h2>
       <div class="search-tools"><el-input v-model="search" :prefix-icon="Search" clearable maxlength="128" :placeholder="t('搜索款式、型号或品目编码')" :aria-label="t('搜索款式、型号或品目编码')" @input="typing" @keyup.enter="runSearch" @clear="runSearch"/>
         <el-button :icon="Filter" :type="moreFilters||filterCount?'primary':'default'" plain :aria-expanded="moreFilters" :title="t('筛选')" :aria-label="t('筛选')" @click="toggleFilters"/>
+        <el-dropdown v-if="modelActions?.canCreate && modelActions.canApply" split-button type="primary" @click="newModel(false)" @command="newModel(true)">
+          {{t('新建型号')}}<template #dropdown><el-dropdown-menu><el-dropdown-item command="apply">{{t('发起开模申请')}}</el-dropdown-item></el-dropdown-menu></template>
+        </el-dropdown>
+        <el-button v-else-if="modelActions?.canCreate || modelActions?.canApply" type="primary" @click="newModel(!modelActions.canCreate)">{{modelActions.canCreate?t('新建型号'):t('发起开模申请')}}</el-button>
+        <MesBomBatchSync v-if="!productKey" :enabled="mesBomRefreshEnabled === true" @changed="refresh"/>
         <el-dropdown trigger="click"><el-button :icon="MoreFilled" :title="t('更多操作')" :aria-label="t('更多操作')"/><template #dropdown><el-dropdown-menu>
           <el-dropdown-item @click="refresh">{{t('刷新')}}</el-dropdown-item><el-dropdown-item @click="emit('history')">{{t('历史资料')}}</el-dropdown-item>
           <el-dropdown-item v-if="administrator" @click="emit('align')">{{t('本地来源对齐')}}</el-dropdown-item>
@@ -136,7 +151,8 @@ function chipName(group:BomCatalogGroup,row:BomCatalogColor){
       <el-empty v-if="!request.loading.value&&!request.error.value&&!(productKey?modelRows.length:productRows.length)" :description="productKey?t('没有匹配的型号'):t('没有匹配的产品')" :image-size="48"/>
     </div>
     <footer><span>{{productKey?t('{n} 个型号',{n:total}):t('{n} 个产品',{n:total})}}</span><el-pagination v-if="total>query.size" :current-page="query.page" :page-size="query.size" :total="total" layout="prev, pager, next" :pager-count="5" @current-change="navigate({bomPage:$event,bomItem:undefined},true)"/></footer>
-    <BomCatalogDrawer v-if="chosen" :initial="chosen.row" :colors="chosen.group.colors" @close="closeItem" @color="navigate({bomItem:$event},true)" @changed="refresh"/>
+    <BomCatalogDrawer v-if="chosen" :initial="chosen.row" :colors="chosen.group.colors" :mes-bom-refresh-enabled="mesBomRefreshEnabled"
+      @close="closeItem" @color="navigate({bomItem:$event},true)" @changed="refresh"/>
   </section>
 </template>
 <style scoped>

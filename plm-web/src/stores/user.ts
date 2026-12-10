@@ -1,3 +1,4 @@
+import { clearSavedWorkspace } from './workspace'
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref } from 'vue'
 
@@ -17,6 +18,7 @@ export const useUserStore = defineStore('user', () => {
     if (expectedToken !== undefined && token.value !== (expectedToken || '')) return
     const storedToken = localStorage.getItem('plm_token')
     if (expectedToken && storedToken && storedToken !== expectedToken) return
+    clearSavedWorkspace()
     token.value = ''
     profile.value = null
     permissions.value = []
@@ -32,6 +34,7 @@ export const useUserStore = defineStore('user', () => {
   })
 
   function setSession(payload: { token: string; profile: UserProfile; permissions: string[]; expiresInSeconds?: number }) {
+    if (token.value!==payload.token || profile.value?.userId!==payload.profile.userId) clearSavedWorkspace()
     token.value = payload.token
     profile.value = payload.profile
     permissions.value = payload.permissions
@@ -98,6 +101,10 @@ export const useUserStore = defineStore('user', () => {
     return permissions.value.includes('*') || permissions.value.includes(permission)
   }
 
+  const canSyncMesBoms = computed(() => hasPermission('bom:write')
+    && (hasPermission('*') || profile.value?.canMaintainEngineeringData === true))
+  const canConfigureBomTemplates = computed(() => canSyncMesBoms.value && hasPermission('product:view') && hasPermission('project:view'))
+
   return {
     token,
     profile,
@@ -109,6 +116,8 @@ export const useUserStore = defineStore('user', () => {
     logout,
     clearSession,
     hasPermission,
+    canConfigureBomTemplates,
+    canSyncMesBoms,
     changeLanguage
   }
 })

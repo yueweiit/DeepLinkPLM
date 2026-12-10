@@ -3,23 +3,22 @@ import { t as uiText } from '@/locales'
 
 import { ArrowLeft, ArrowRight, Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
-  confirmProcessOperationMaster,
-  createProcessOperationMaster,
   getProcessCenterSnapshot,
   getProcessOperationMasters,
   getProcessRouteRelations,
   getProcessRouteTemplates,
-  type ProcessOperationMasterSavePayload,
   type ProcessOperationMasterVO,
   type ProcessRouteTemplateOperationVO,
   type ProcessRouteTemplateVO
 } from '@/api/modules/process'
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
 import PageContainer from '@/components/PageContainer/index.vue'
+import {useUserStore} from '@/stores/user'
+import OperationMasterDialog from './components/OperationMasterDialog.vue'
 import CurrentProcessList from './components/CurrentProcessList.vue'
 import {getMasterDataStatus,type MasterDataStatus} from '@/api/modules/masterData'
 import ProjectTimeRangeFilter, { type ProjectTimeRangeValue } from '@/components/ProjectTimeRangeFilter/index.vue'
@@ -42,6 +41,7 @@ import { normalizeLegacyProductTarget } from '@/utils/projectRoute'
 
 type DetailSectionKey = 'overview' | 'operations' | 'attachments' | 'changes' | 'impacts'
 
+const user=useUserStore()
 const route = useRoute()
 const masterDataStatus=ref<MasterDataStatus>(),legacy=ref(false)
 const catalogChecked=ref(false)
@@ -65,20 +65,6 @@ const operationMasterDialogVisible = ref(false)
 const relationDrawerVisible = ref(false)
 const relationLoading = ref(false)
 const activeRelation = ref<ProcessRouteRelation | null>(null)
-const operationMasterForm = reactive<ProcessOperationMasterSavePayload>({
-  processCode: '',
-  processName: '',
-  processCategory: '',
-  operationType: '加工',
-  operationCraftCode: '',
-  defaultStandardTimeMins: 0,
-  defaultQualityRequirement: '',
-  defaultProcessParamJson: '{}',
-  needWorkstation: false,
-  workstationType: '',
-  remark: ''
-})
-
 const processTabOptions = [
   { label: '工序库', value: 'operation-master' },
   { label: '标准工艺路线', value: 'route-template' },
@@ -97,20 +83,6 @@ function isWithinTimeRange(dateText: string | undefined, range: ProjectTimeRange
   return diffDays <= 180
 }
 
-function resetOperationMasterForm() {
-  operationMasterForm.processCode = ''
-  operationMasterForm.processName = ''
-  operationMasterForm.processCategory = ''
-  operationMasterForm.operationType = '加工'
-  operationMasterForm.operationCraftCode = ''
-  operationMasterForm.defaultStandardTimeMins = 0
-  operationMasterForm.defaultQualityRequirement = ''
-  operationMasterForm.defaultProcessParamJson = '{}'
-  operationMasterForm.needWorkstation = false
-  operationMasterForm.workstationType = ''
-  operationMasterForm.remark = ''
-}
-
 async function loadOperationMasterRows() {
   operationMasterLoading.value = true
   try {
@@ -127,48 +99,6 @@ async function loadRouteTemplateRows() {
   } finally {
     routeTemplateLoading.value = false
   }
-}
-
-function openOperationMasterCreate() {
-  resetOperationMasterForm()
-  operationMasterDialogVisible.value = true
-}
-
-function validateOperationMasterForm() {
-  if (!operationMasterForm.processCode.trim() || !operationMasterForm.processName.trim()) return '请填写工序编码和工序名称'
-  if (!operationMasterForm.processCategory.trim() || !operationMasterForm.operationType.trim()) return '请填写工序分类和工序类型'
-  if (operationMasterForm.defaultStandardTimeMins != null && operationMasterForm.defaultStandardTimeMins < 0) return '默认工时不能小于 0'
-  try {
-    const parsed = JSON.parse(operationMasterForm.defaultProcessParamJson || '{}')
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') return '默认参数必须是 JSON 对象'
-  } catch {
-    return '默认参数 JSON 格式不正确'
-  }
-  return ''
-}
-
-async function saveOperationMaster() {
-  const validationError = validateOperationMasterForm()
-  if (validationError) {
-    ElMessage.warning(validationError)
-    return
-  }
-  const created = await createProcessOperationMaster({
-    ...operationMasterForm,
-    processCode: operationMasterForm.processCode.trim(),
-    processName: operationMasterForm.processName.trim(),
-    processCategory: operationMasterForm.processCategory.trim(),
-    operationType: operationMasterForm.operationType.trim(),
-    operationCraftCode: operationMasterForm.operationCraftCode?.trim().toUpperCase() || null,
-    defaultQualityRequirement: operationMasterForm.defaultQualityRequirement?.trim() || null,
-    defaultProcessParamJson: operationMasterForm.defaultProcessParamJson?.trim() || '{}',
-    workstationType: operationMasterForm.workstationType?.trim() || null,
-    remark: operationMasterForm.remark?.trim() || null
-  })
-  await confirmProcessOperationMaster(created.processId)
-  operationMasterDialogVisible.value = false
-  await loadOperationMasterRows()
-  ElMessage.success(uiText('工序已加入工序库'))
 }
 
 const rows = computed(() => (snapshot.value?.routes || []).filter((item) => isWithinTimeRange(item.updatedAt, timeRange.value)))
@@ -479,7 +409,7 @@ function returnToCurrent() {
 
 <template>
   <section v-if="!catalogChecked" v-loading="true" class="process-page"/>
-  <section v-else-if="!showHistory" class="process-page"><CurrentProcessList @history="legacy=true"/></section>
+  <section v-else-if="!showHistory" class="process-page"><CurrentProcessList :authoring="!!user.profile?.canMaintainEngineeringData || user.hasPermission('*')" @history="legacy=true"/></section>
   <PageContainer v-else :title='uiText("工艺管理")'>
     <el-button v-if="masterDataStatus?.ready" size="small" @click="returnToCurrent">{{ uiText("返回本期 MES 工艺") }}</el-button>
     <section class="process-management-tabs">
@@ -494,7 +424,7 @@ function returnToCurrent() {
         </div>
         <div class="header-actions">
           <el-button :icon="Refresh" circle :title='uiText("刷新工序库")' @click="loadOperationMasterRows" />
-          <el-button type="primary" :icon="Plus" @click="openOperationMasterCreate">{{ uiText("新增工序") }}</el-button>
+          <el-button type="primary" :icon="Plus" @click="operationMasterDialogVisible = true">{{ uiText("新增工序") }}</el-button>
         </div>
       </div>
 
@@ -907,59 +837,7 @@ function returnToCurrent() {
       </section>
     </article>
 
-    <el-dialog v-model="operationMasterDialogVisible" :title='uiText("新增工序")' width="min(720px, 94vw)" append-to-body>
-      <el-form label-width="112px" class="operation-master-form">
-        <el-form-item :label='uiText("工序编码")' required>
-          <el-input v-model="operationMasterForm.processCode" maxlength="80" :placeholder='uiText("例如 PROC_LAMINATION")' />
-        </el-form-item>
-        <el-form-item :label='uiText("工序名称")' required>
-          <el-input v-model="operationMasterForm.processName" maxlength="100" :placeholder='uiText("例如 压合")' />
-        </el-form-item>
-        <el-form-item :label='uiText("工序分类")' required>
-          <el-select v-model="operationMasterForm.processCategory" filterable allow-create default-first-option :placeholder='uiText("选择或输入分类")'>
-            <el-option :label='uiText("成型")' value="成型" />
-            <el-option :label='uiText("后处理")' value="后处理" />
-            <el-option :label='uiText("表面处理")' value="表面处理" />
-            <el-option :label='uiText("组装")' value="组装" />
-            <el-option :label='uiText("包装")' value="包装" />
-            <el-option :label='uiText("质检")' value="质检" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label='uiText("工序类型")' required>
-          <el-select v-model="operationMasterForm.operationType">
-            <el-option :label='uiText("加工")' value="加工" />
-            <el-option :label='uiText("检验")' value="检验" />
-            <el-option :label='uiText("包装")' value="包装" />
-            <el-option :label='uiText("外协")' value="外协" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label='uiText("工艺编码")'>
-          <el-input v-model="operationMasterForm.operationCraftCode" maxlength="20" :placeholder='uiText("如 10 / 20 / 30")' />
-        </el-form-item>
-        <el-form-item :label='uiText("默认工时")'>
-          <el-input-number v-model="operationMasterForm.defaultStandardTimeMins" :min="0" :precision="2" controls-position="right" />
-        </el-form-item>
-        <el-form-item :label='uiText("需要工位")'>
-          <el-switch v-model="operationMasterForm.needWorkstation" />
-        </el-form-item>
-        <el-form-item :label='uiText("工位类型")'>
-          <el-input v-model="operationMasterForm.workstationType" maxlength="80" :placeholder='uiText("例如 注塑机 / 组装工位")' />
-        </el-form-item>
-        <el-form-item :label='uiText("质量要求")' class="operation-master-form__wide">
-          <el-input v-model="operationMasterForm.defaultQualityRequirement" maxlength="500" type="textarea" :rows="2" />
-        </el-form-item>
-        <el-form-item :label='uiText("默认参数")' class="operation-master-form__wide">
-          <el-input v-model="operationMasterForm.defaultProcessParamJson" type="textarea" :rows="3" :placeholder='uiText("例如 {\"temperature\":\"按工艺卡\"}")' />
-        </el-form-item>
-        <el-form-item :label='uiText("备注")' class="operation-master-form__wide">
-          <el-input v-model="operationMasterForm.remark" maxlength="500" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="operationMasterDialogVisible = false">{{ uiText("取消") }}</el-button>
-        <el-button type="primary" @click="saveOperationMaster">{{ uiText("保存并确认") }}</el-button>
-      </template>
-    </el-dialog>
+    <OperationMasterDialog v-model="operationMasterDialogVisible" @confirmed="loadOperationMasterRows" />
 
     <el-drawer
       v-model="relationDrawerVisible"
@@ -1025,15 +903,7 @@ function returnToCurrent() {
   margin-bottom: 14px;
 }
 
-.operation-master-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
-}
 
-.operation-master-form__wide {
-  grid-column: 1 / -1;
-}
 
 .route-table-panel,
 .detail-panel {
@@ -1386,11 +1256,8 @@ function returnToCurrent() {
     gap: 0;
   }
 
-  .operation-master-form {
-    grid-template-columns: 1fr;
-  }
 
-  .detail-header,
+.detail-header,
   .header-actions,
   .operation-toolbar {
     align-items: flex-start;

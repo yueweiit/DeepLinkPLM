@@ -110,6 +110,12 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'products/:parentProductId/models/create',
+        name: 'CatalogModelCreate',
+        component: () => import('@/views/product/ProductEdit.vue'),
+        meta: { title: '新建型号', permission: 'project:view', breadcrumb: ['工程资料', 'BOM 管理'] } satisfies RouteMetaConfig
+      },
+      {
         path: 'products/:id/edit',
         name: 'ProductEdit',
         component: () => import('@/views/product/ProductEdit.vue'),
@@ -157,6 +163,28 @@ const routes: RouteRecordRaw[] = [
           title: 'BOM 管理',
           permission: 'bom:view',
           breadcrumb: ['工程资料', 'BOM 管理']
+        } satisfies RouteMetaConfig
+      },
+      {
+        path: 'bom-templates/:productId/recipe/:document',
+        name: 'EngineeringRecipe',
+        component: () => import('@/views/bom/EngineeringRecipe.vue'),
+        meta: { title: '编制 BOM 模板', permission: 'bom:write', breadcrumb: ['工程资料','BOM 模板','编制 BOM 模板'] }
+      },
+      {
+        path: 'processes/author/:productId/:document?',
+        name: 'EngineeringRoute',
+        component: () => import('@/views/process/EngineeringRoutes.vue'),
+        meta: { title: '产品工艺路线', permission: 'process:view', breadcrumb: ['工程资料','工艺管理','产品工艺路线'] }
+      },
+      {
+        path: 'bom-templates',
+        name: 'BomTemplateConfiguration',
+        component: () => import('@/views/bom/BomTemplateConfiguration.vue'),
+        meta: {
+          title: 'BOM 模板',
+          permission: 'bom:write',
+          breadcrumb: ['工程资料', 'BOM 模板']
         } satisfies RouteMetaConfig
       },
       {
@@ -491,6 +519,7 @@ router.beforeEach(async (to) => {
   if (to.path === '/my-tasks' && ['supplier','mexico'].includes(userStore.profile?.roleCode || '')) return '/pilot/tasks'
   if (to.path === '/my-tasks' && !userStore.hasPermission('schedule:read') && !userStore.hasPermission('partner:view')) return '/403'
   if (to.meta.available === false) return '/403'
+  if (to.name === 'BomTemplateConfiguration' && !userStore.canConfigureBomTemplates) return '/403'
   if (to.path === '/reports' && !to.query.view && to.query.report) return {path:'/reports',query:{view:to.query.report==='cost'?'finance':'schedule'}}
   if (['supplier','mexico'].includes(userStore.profile?.roleCode || '') && ['/mold-schedules','/mold-delivery-tasks','/market-data','/production-totals'].includes(to.path)) return '/pilot/tasks'
 

@@ -19,6 +19,7 @@ public class ProcessOperationMasterSaveDTO {
     @NotBlank(message = "工序类型不能为空")
     private String operationType;
 
+    private Boolean confirmOnCreate;
     private String operationCraftCode;
     private BigDecimal defaultStandardTimeMins;
     private String defaultQualityRequirement;

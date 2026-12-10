@@ -25,6 +25,9 @@ import com.yuewei.plm.module.bom.repository.ProductBomRouteColorRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteFormalSelectionRepository;
 import com.yuewei.plm.module.bom.repository.ProductBomRouteRepository;
 import com.yuewei.plm.module.bom.service.BomConfirmationState;
+import com.yuewei.plm.module.bom.service.BomStructureService;
+import com.yuewei.plm.module.bom.service.EngineeringRecipeService;
+import com.yuewei.plm.module.bom.service.SkuBomService;
 import com.yuewei.plm.module.bom.service.ProductBomService;
 import com.yuewei.plm.module.bom.vo.ProductBomItemVO;
 import com.yuewei.plm.module.bom.vo.ProductBomVO;
@@ -78,8 +81,9 @@ public class ProductBomServiceImpl implements ProductBomService {
     public List<ProductBomVO> listByProject(Long projectId) {
         getProductOrThrow(projectId);
         Set<Long> currentFormalBomIds = currentFormalBomIds(projectId);
-        return productBomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
+        var rows=productBomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
                 .eq(ProductBom::getProductId, projectId)
+                .notIn(ProductBom::getBomType,EngineeringRecipeService.TYPE,SkuBomService.TYPE)
                 .eq(ProductBom::getDeletedFlag, 0)
                 .orderByDesc(ProductBom::getProductBomId))
             .stream()
@@ -91,6 +95,18 @@ public class ProductBomServiceImpl implements ProductBomService {
                 null
             ))
             .toList();
+        if(rows.stream().anyMatch(bom->"mes_baseline".equals(bom.getSourceType()))){
+            var current=new java.util.HashSet<>(jdbc.queryForList(BomConfirmationState.ACTIVE_MES_BASELINES
+                +" and object_id in (select product_bom_id from plm_product_bom where product_id=? and deleted_flag=0)",Long.class,projectId));
+            rows.stream().filter(bom->"mes_baseline".equals(bom.getSourceType()))
+                .forEach(bom->bom.setCurrentMesBaseline(current.contains(bom.getProductBomId())));
+        }
+        if(rows.stream().anyMatch(bom->"mes_candidate".equals(bom.getSourceType()))) {
+            var pending=new java.util.HashSet<>(jdbc.queryForList("select jsonb_array_elements_text(obs.ids)::bigint from ("+
+                BomConfirmationState.CANDIDATE_OBSERVATIONS+") obs where obs.business_id=?",Long.class,projectId.toString()));
+            rows.stream().filter(bom->"mes_candidate".equals(bom.getSourceType())).forEach(bom->bom.setCurrentMesBaseline(pending.contains(bom.getProductBomId())));
+        }
+        return rows;
     }
 
     @Override
@@ -108,6 +124,17 @@ public class ProductBomServiceImpl implements ProductBomService {
     @Override
     @Transactional
     public ProductBomVO create(Long projectId, ProductBomCreateDTO dto, HttpServletRequest request) {
+        EngineeringRecipeService.requireRegular(dto.getBomType());
+        return createHeader(projectId,dto,request);
+    }
+
+    @Override @Transactional
+    public ProductBomVO createEngineeringDraft(Long projectId,ProductBomCreateDTO dto,HttpServletRequest request) {
+        if(!EngineeringRecipeService.TYPE.equals(dto.getBomType())) throw new IllegalArgumentException("工程模板类型无效");
+        return createHeader(projectId,dto,request);
+    }
+
+    private ProductBomVO createHeader(Long projectId,ProductBomCreateDTO dto,HttpServletRequest request) {
         Product product = getProductOrThrow(projectId);
         ProcessEntity processRoute = requireProjectRoute(projectId, dto.getProcessId());
         Long graphNodes=jdbc.queryForObject("select count(*) from plm_process where parent_process_id=? and node_code is not null and deleted_flag=0",Long.class,dto.getProcessId());
@@ -118,7 +145,8 @@ public class ProductBomServiceImpl implements ProductBomService {
         ProductBom bom = new ProductBom();
         bom.setQuantity(dto.getOutputQty());bom.setOutputInventoryCode(dto.getParentCode());bom.setOutputInventoryName(dto.getParentName());bom.setCustomBomSpecification(dto.getCustomBomSpecification());
         bom.setProductId(projectId);
-        bom.setBomCode("BOM-" + projectId + "-" + System.currentTimeMillis());
+        bom.setBomCode("BOM-" + projectId + "-" + (EngineeringRecipeService.TYPE.equals(dto.getBomType())
+            ? UUID.randomUUID().toString().replace("-","") : System.currentTimeMillis()));
         bom.setBomName(dto.getBomName());
         bom.setBomType(dto.getBomType());
         bom.setBomScope(BOM_SCOPE_CANDIDATE);
@@ -130,7 +158,11 @@ public class ProductBomServiceImpl implements ProductBomService {
         bom.setRemark(dto.getRemark());
         fillCreateAudit(bom, now, operator);
         productBomRepository.insert(bom);
-        if(graph){access.requireEngineeringMaintenance();jdbc.update("update plm_product_bom set quantity=?,currency_code=null where product_bom_id=?",dto.getOutputQty(),bom.getProductBomId());}
+        if(graph) {
+            access.requireEngineeringMaintenance();
+            // Engineering recipes carry quantities only. Keep the header currency default used by this installation.
+            if(!EngineeringRecipeService.TYPE.equals(dto.getBomType())) jdbc.update("update plm_product_bom set quantity=?,currency_code=null where product_bom_id=?",dto.getOutputQty(),bom.getProductBomId());
+        }
         ProductBomRoute route = new ProductBomRoute();
         route.setProductBomId(bom.getProductBomId());
         route.setProductId(projectId);
@@ -151,6 +183,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     @Override
     @Transactional
     public ProductBomVO update(Long bomId, ProductBomUpdateDTO dto, HttpServletRequest request) {
+        EngineeringRecipeService.requireRegular(dto.getBomType());
         ProductBom bom = requireEditableBom(bomId);
         if(structure!=null&&com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)&&!structure.fingerprint(bomId).equals(dto.getOriginalHash()))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"BOM 主档或明细已变化，请重新载入后维护");
         validateOutput(dto.getOutputQty());
@@ -293,6 +326,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     public ProductBomVO confirmCurrentVersion(Long bomId, HttpServletRequest request) {
         BomConfirmationState.lock(jdbc,bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         access.requirePermission("bom:publish");access.requireProduct(bom.getProductId());
         access.requireEngineeringMaintenance();
         String expected = request == null ? null : request.getHeader("If-Match");
@@ -300,6 +334,11 @@ public class ProductBomServiceImpl implements ProductBomService {
             throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT,"适用范围或正式版本已变化，请重新核对");
         }
         if(STATUS_RELEASED.equals(bom.getStatus())){releaseDelivery.released(bom);return getById(bomId);}
+        BomConfirmationState.requireCurrentCandidate(jdbc,bomId);
+        if("mes_baseline".equals(bom.getSourceType()) && !Boolean.TRUE.equals(jdbc.queryForObject(
+            "select exists("+BomConfirmationState.ACTIVE_MES_BASELINES+" and object_id=?)",Boolean.class,bomId))){
+            throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT,"MES 来源版本已更新或停用，请核对当前版本");
+        }
         if(!Set.of("reviewing",STATUS_FROZEN).contains(bom.getStatus())||"test".equals(bom.getBomType()))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请先提交审核；只有审核中或冻结的正式候选版本可确认发布");
         Product product = getProductOrThrow(bom.getProductId());
         List<ProductBomRoute> routes = requireConfirmableRoutes(bom);
@@ -391,6 +430,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     private ProductBom requireEditableBom(Long bomId) {
         lock(bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         if(com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)){access.requireEngineeringMaintenance();access.requireProduct(bom.getProductId());}
         if (Set.of(STATUS_ARCHIVED,STATUS_RELEASED,STATUS_FROZEN).contains(bom.getStatus())||Integer.valueOf(1).equals(bom.getFrozenFlag())) {
             throw new BusinessException(ErrorCodeConstants.VERSION_FROZEN, "已发布、冻结或归档BOM不能修改，请复制新版本");
@@ -405,6 +445,7 @@ public class ProductBomServiceImpl implements ProductBomService {
     private ProductBom requireDeletableBom(Long bomId) {
         lock(bomId);
         ProductBom bom = getBomOrThrow(bomId);
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         if (Set.of(STATUS_ARCHIVED,STATUS_RELEASED,STATUS_FROZEN).contains(bom.getStatus())) {
             throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "已发布、冻结或归档BOM不能删除");
         }
@@ -459,7 +500,7 @@ public class ProductBomServiceImpl implements ProductBomService {
         }
         for (ProductBomRoute route : routes) {
             if(com.yuewei.plm.module.bom.service.BomStructureService.structured(bom)){
-                if(bom.getQuantity()==null||bom.getQuantity().signum()<=0||!StringUtils.hasText(bom.getOutputInventoryCode())||!StringUtils.hasText(bom.getOutputInventoryName()))throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请先完善基准产量、主件编码及名称，不能猜测默认值");
+                BomStructureService.requireOutput(bom);
                 Long invalid=jdbc.queryForObject("select count(*) from plm_product_bom_item i left join plm_bom_item_target t on t.product_bom_item_id=i.product_bom_item_id and t.product_bom_route_id=i.product_bom_route_id where i.product_bom_route_id=? and i.deleted_flag=0 and (i.quantity is null or i.quantity<=0 or nullif(btrim(i.uom_code),'') is null or t.process_id is null)",Long.class,route.getProductBomRouteId());
                 Long applicable=jdbc.queryForObject("select count(*) from plm_bom_item_target t join plm_product_bom_item i on i.product_bom_item_id=t.product_bom_item_id where t.product_bom_route_id=? and i.deleted_flag=0",Long.class,route.getProductBomRouteId());
                 if(invalid==null||invalid!=0||applicable==null||applicable==0)throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"MES 来源路线投料资料不完整，不能确认");

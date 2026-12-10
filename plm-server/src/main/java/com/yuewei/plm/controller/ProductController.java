@@ -44,9 +44,10 @@ public class ProductController {
 
     @GetMapping("/master-data")
     public ResponseVO<?> masterData(@RequestParam(required=false) String keyword,
+        @RequestParam(required=false) String productType,
         @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,
         @RequestParam(required=false) String group,HttpServletRequest request){
-        return ResponseVO.success(masterData.products(keyword,page,size,group),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
+        return ResponseVO.success(masterData.products(keyword,productType,page,size,group),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
     }
     @GetMapping("/product-code-ledger")
     public ResponseVO<?> productCodeLedger(@RequestParam(required=false) String keyword,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,HttpServletRequest request){

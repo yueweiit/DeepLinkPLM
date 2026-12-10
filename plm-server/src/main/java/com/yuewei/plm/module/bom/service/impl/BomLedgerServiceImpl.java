@@ -188,6 +188,7 @@ public class BomLedgerServiceImpl implements BomLedgerService {
     @Override
     public BomSummaryVO getSummary(Long productId) {
         List<ProductBom> values = safe(bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
+            .notIn(ProductBom::getBomType,com.yuewei.plm.module.bom.service.EngineeringRecipeService.TYPE,com.yuewei.plm.module.bom.service.SkuBomService.TYPE)
             .eq(ProductBom::getProductId, productId).eq(ProductBom::getDeletedFlag, 0)
             .orderByDesc(ProductBom::getProductBomId)));
         ProductBom test = values.stream().filter(value -> "test".equals(value.getBomScope())).findFirst().orElse(null);
@@ -197,11 +198,12 @@ public class BomLedgerServiceImpl implements BomLedgerService {
         List<ProductBomWorkbenchVO> formal = all.stream().filter(value -> "formal".equals(value.getBomScope())).toList();
         BigDecimal rdTotalCost = values.stream().filter(value -> "test".equals(value.getBomScope()))
             .map(ProductBom::getTestTotalCost).filter(java.util.Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
+        var pendingMes = values.stream().filter(b -> "mes_candidate".equals(b.getSourceType()) && !"released".equals(b.getStatus())).map(ProductBom::getProductBomId).collect(java.util.stream.Collectors.toSet());
         BigDecimal formalCost = BigDecimal.ZERO;
         int formalSkuCount = 0;
         for (ProductBomWorkbenchVO workbench : all) {
             BigDecimal routeTotal = sumRouteCosts(workbench.getRoutes());
-            rdTotalCost = rdTotalCost.add(routeTotal);
+            if (!pendingMes.contains(workbench.getProductBomId())) rdTotalCost = rdTotalCost.add(routeTotal);
             if ("formal".equals(workbench.getBomScope())) {
                 for (ProductBomRouteVO route : workbench.getRoutes()) {
                     int colorCount = route.getColors() == null || route.getColors().isEmpty() ? 1 : route.getColors().size();
@@ -212,7 +214,7 @@ public class BomLedgerServiceImpl implements BomLedgerService {
                 }
             }
         }
-        ProductBomWorkbenchVO current = all.isEmpty() ? null : all.get(0);
+        ProductBomWorkbenchVO current = all.stream().filter(value -> !pendingMes.contains(value.getProductBomId())).findFirst().orElse(null);
         return BomSummaryVO.builder().testTotalCost(test == null ? null : test.getTestTotalCost())
             .testCalculatedAt(test == null ? null : test.getCalculatedAt())
             .testVersionNo(test == null ? null : test.getVersionNo()).formalVersions(formal)

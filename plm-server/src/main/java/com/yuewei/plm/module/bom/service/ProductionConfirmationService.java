@@ -342,6 +342,7 @@ public class ProductionConfirmationService {
         if (bom == null || !projectId.equals(bom.getProductId()) || Integer.valueOf(1).equals(bom.getDeletedFlag())) {
             throw validation("正式 BOM 必须属于当前项目");
         }
+        EngineeringRecipeService.requireRegular(bom.getBomType());
         if (!"released".equals(bom.getStatus())) {
             throw validation("使用 BOM 必须是当前项目已定版 BOM");
         }
@@ -587,6 +588,7 @@ public class ProductionConfirmationService {
     private List<ProductBom> activeProjectBoms(Long projectId) {
         return safe(bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
             .eq(ProductBom::getProductId, projectId)
+            .notIn(ProductBom::getBomType,EngineeringRecipeService.TYPE,SkuBomService.TYPE)
             .notIn(ProductBom::getStatus, List.of("archived")).eq(ProductBom::getDeletedFlag, 0)));
     }
 

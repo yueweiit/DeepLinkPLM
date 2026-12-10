@@ -296,7 +296,7 @@ public class LaunchDevelopmentWorkflow {
             selected.addAll(service.snapshotReferences(id,service.refs(draft.get("references"))));
             if(!pilot.isEmpty())service.validateReleaseVersions(pilot.get("references"),selected,draft);
             Set<Object> families=new HashSet<>();Set<String> types=new HashSet<>();for(var ref:selected){if("file".equals(ref.get("type")))require(families.add(ref.get("familyId")),"同一文件族只采用一个版本");else if(Set.of("bom","process").contains(text(ref.get("type")))){require(types.add(text(ref.get("type"))),"BOM／工艺只能选定一版");require(Set.of("released","frozen","locked").contains(text(ref.get("status"))),"选中的 BOM／工艺版本尚非正式状态");}}
-            for(var ref:selected)if("bom".equals(ref.get("type"))&&Set.of("mes_baseline","mes_derivative").contains(text(ref.get("sourceType"))))require(Boolean.TRUE.equals(ref.get("engineeringConfirmed")),"来源有效不等于工程确认，请国内工程确认采用的 BOM 具体版本");
+            for(var ref:selected)if("bom".equals(ref.get("type"))&&Set.of("mes_baseline","mes_derivative","mes_candidate").contains(text(ref.get("sourceType"))))require(Boolean.TRUE.equals(ref.get("engineeringConfirmed")),"来源有效不等于工程确认，请国内工程确认采用的 BOM 具体版本");
         }));
         checks.add(check("UNIT_COST","采用已确认且与本方案一致的单件成本","release-cost",()->{
             for(var cost:DevelopmentCostScopes.releaseCosts(state,draft,true)){

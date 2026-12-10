@@ -19,6 +19,7 @@ public class ProductBomVO {
     private String bomType;
     private String bomScope;
     private String sourceType;
+    private Boolean currentMesBaseline;
     @com.fasterxml.jackson.annotation.JsonFormat(shape=com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING)
     private BigDecimal outputQty;
     private String parentCode;

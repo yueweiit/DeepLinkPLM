@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class JdbcBomMaterialLookup implements BomMaterialLookup {
+    public static final String EFFECTIVE_UNIT="coalesce(nullif(btrim(stock_uom),''),nullif(btrim(purchase_uom),''),nullif(btrim(sales_uom),''))";
     private final JdbcTemplate jdbcTemplate;
 
     @Override
@@ -17,7 +18,7 @@ public class JdbcBomMaterialLookup implements BomMaterialLookup {
         try {
             Material material = jdbcTemplate.queryForObject(
                 "select inventory_id, inventory_code, inventory_name, specification, "
-                    + "coalesce(stock_uom, purchase_uom, sales_uom) as unit, supplier_name, unit_cost, currency_code "
+                    + EFFECTIVE_UNIT + " as unit, supplier_name, unit_cost, currency_code "
                     + "from plm_inventory where inventory_code = ? and deleted_flag = 0 and lifecycle_status='active'",
                 (result, rowNum) -> new Material(
                     result.getLong("inventory_id"),

@@ -1,6 +1,7 @@
 import ElementPlus from 'element-plus'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -48,7 +49,7 @@ describe('ApprovalTaskList mobile task view', () => {
     })
     await router.push('/approval-tasks?view=tasks')
     await router.isReady()
-    wrapper = mount({ template: '<router-view />' }, { global: { plugins: [ElementPlus, router] } })
+    wrapper = mount({ template: '<router-view />' }, { global: { plugins: [ElementPlus, createPinia(), router] } })
     await flushPromises()
 
     expect(router.currentRoute.value.query.view).toBe('tasks')

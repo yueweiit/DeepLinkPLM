@@ -49,12 +49,17 @@ public class PilotAccessService {
    return new Authorization(new Access(real,"administrator",List.of("*"),true,false),List.of(),
      new LinkedHashSet<>(),new LinkedHashSet<>());
   }
-  String identity=jdbc.queryForList("select role_code from plm_pilot_account where user_id=?",String.class,real.userId())
-    .stream().findFirst().orElse("domestic");
+  var identities=jdbc.queryForList("select role_code from plm_pilot_account where user_id=?",String.class,real.userId());
+  boolean pilot=!identities.isEmpty();
+  String identity=identities.stream().findFirst().orElse("domestic");
   String type=RolePermissionCatalog.accountType(identity);
   var grants=(roleStore==null?new RolePermissionStore(jdbc,json):roleStore).grants(real.userId(),type);
   var actions=grants.stream().flatMap(grant->grant.role().permissions().stream()).filter(action->!action.equals("*")).distinct().toList();
-  var result=new Access(real,type.equals("internal")?"domestic":type,actions,false,true);
+  boolean allObjects=!grants.isEmpty() && grants.stream().allMatch(grant -> grant.role().dataScope().mode().equals("all")
+    && (grant.memberScope()==null || grant.memberScope().mode().equals("all"))
+    && grant.role().moduleScopes().values().stream().allMatch(scope -> scope.mode().equals("all")));
+  String role=!pilot?"legacy":type.equals("internal")?"domestic":type;
+  var result=new Access(real,role,actions,allObjects,pilot);
   return new Authorization(result,grants,new LinkedHashSet<>(),new LinkedHashSet<>());
  }
  public com.yuewei.plm.module.auth.vo.CurrentUserVO userView(CurrentUser claimed) {
@@ -153,6 +158,9 @@ public class PilotAccessService {
  public void requireItem(long id){requireObject("item",id);}
  public void requireMold(long id){requireObject("mold",id);}
  public void requireProduct(long id){requireObject("product",id);}
+ public void grantCreatedProduct(long productId){
+  jdbc.update("insert into plm_permission_project_member(project_id,user_id) values(?,?) on conflict do nothing",productId,actorId());
+ }
  public void requireProcess(long id){requireDomesticView();var rows=jdbc.queryForList("select product_id from plm_process where process_id=? and process_type='routing' and deleted_flag=0",id);if(rows.size()!=1||rows.get(0).get("product_id")==null)throw forbidden("路线不存在或未获授权");requireProduct(((Number)rows.get(0).get("product_id")).longValue());}
  public void requirePartner(long id){requireObject("partner",id);}
  public void requireCustomer(long id){requireObject("customer",id);}

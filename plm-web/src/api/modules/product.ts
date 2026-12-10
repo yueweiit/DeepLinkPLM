@@ -10,6 +10,8 @@ export interface ProductCreatePayload {
   expectedDeliveryDate?: string | null
   customerId?: number | null
   parentProductId?: number | null
+  bomTemplateId?: number
+  bomTemplateProcessId?: number
   productName: string
   productType: 'product_line' | 'model_variant'
   seriesName?: string
@@ -44,9 +46,81 @@ export interface ProductQuery {
 
 export interface ProductCreateResult {
   productId: number
+  bomDraftId?: number | null
   productCode: string
   versionNo: string
   status: ProductSummary['status']
+}
+
+export interface ProductBomTemplateOption {
+  bomId: number
+  name: string
+  versionNo: string
+  colors?: string
+  routeName?: string | null
+  templateName?: string | null
+  processId: number
+  routeCode: string
+  defaultForRoute: boolean
+  engineering?: boolean
+  defaultForProduct?: boolean
+}
+
+export interface ProductTemplateRow {
+  productId: number
+  productName: string
+  productCode: string
+  defaultBomId: number | null
+}
+export interface ProductTemplateMaterials {
+  outputQuantity: string | null
+  items: { itemId: number; routeId: number; routeName: string; nodeName?: string | null; code: string; name: string; quantity: string; unit: string; inventoryId?: number|null; nodeId?: number|null; unitRaw?: string|null; unitCn?: string|null; unitEs?: string|null; specification?:string|null; lossRate?:number|null; remark?:string|null }[]
+}
+
+export async function getBomTemplateDirectory(): Promise<ProductTemplateRow[]> {
+  return unwrapResponse(await request.get('/products/boms/template-directory'))
+}
+export async function getBomTemplateMaterials(productId: number, bomId: number, processId: number): Promise<ProductTemplateMaterials> {
+  return unwrapResponse(await request.get(`/products/${productId}/boms/template-options/${bomId}/materials`, { params: { processId } }))
+}
+export async function setDefaultBomTemplate(productId: number, sourceBomId: number, processId: number): Promise<void> {
+  unwrapResponse(await request.put(`/products/${productId}/boms/default-template`, { sourceBomId, processId }))
+}
+
+export interface ProductBomTemplateEntry {
+  templateId: number
+  sourceBomId: number
+  templateName: string
+  bomName: string
+  versionNo: string
+  enabled: boolean
+  revision: number
+}
+
+export interface EngineeringRecipeDraft { bomId:number; processId:number; colorId:number; name:string; color:string; revision:number }
+export interface ProductBomTemplateConfiguration {
+  recipeColors?: {bomId:number;processId:number;routeId:number;colorId:number;colorName:string}[]
+  drafts?: EngineeringRecipeDraft[]
+  templates: ProductBomTemplateEntry[]
+  sources: ProductBomTemplateOption[]
+}
+
+export type ProductBomTemplateSave = Pick<ProductBomTemplateEntry, 'sourceBomId' | 'templateName' | 'enabled'>
+  & { revision?: number }
+
+export async function getProductBomTemplateConfiguration(productId: number): Promise<ProductBomTemplateConfiguration> {
+  return unwrapResponse<ProductBomTemplateConfiguration>(await request.get(`/products/${productId}/boms/template-configuration`))
+}
+
+export async function saveProductBomTemplateConfiguration(productId: number, templateId: number | undefined,
+  payload: ProductBomTemplateSave): Promise<number> {
+  const url = `/products/${productId}/boms/template-configuration`
+  const response = templateId === undefined ? await request.post(url, payload) : await request.put(`${url}/${templateId}`, payload)
+  return unwrapResponse<number>(response)
+}
+
+export async function getProductBomTemplateOptions(productId: number): Promise<ProductBomTemplateOption[]> {
+  return unwrapResponse<ProductBomTemplateOption[]>(await request.get(`/products/${productId}/boms/template-options`, { params: { byRoute: true } }))
 }
 
 export async function createProductResearch(payload: ProductCreatePayload): Promise<ProductCreateResult> {
@@ -99,6 +173,8 @@ function toCreatePayload(payload: ProductCreatePayload | Partial<ProductFormPayl
   return {
     customerId: explicitPayload.customerId ?? null,
     parentProductId: productType === 'model_variant' ? payload.parentProductId ?? null : null,
+    bomTemplateId: productType === 'model_variant' ? payload.bomTemplateId : undefined,
+    bomTemplateProcessId: productType === 'model_variant' && payload.bomTemplateId ? payload.bomTemplateProcessId : undefined,
     productName: payload.productName?.trim() || '',
     productType,
     developmentRequirements: explicitPayload.developmentRequirements,

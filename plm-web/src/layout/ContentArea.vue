@@ -3,6 +3,8 @@ import { t as uiText } from '@/locales'
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import WorkspacePage from './WorkspacePage.vue'
+import { useWorkspace } from '@/stores/workspace'
 import { useUserStore } from '@/stores/user'
 
 const userStore = useUserStore()
@@ -15,6 +17,12 @@ const researchReturn = computed(() => {
   return id > 0 && Number.isSafeInteger(id) && workspace ? researchBusinessRoute(workspace.kind,id,Number(route.query.researchStage)||1) : null
 })
 const partnerReturn=computed(()=>{const from=String(route.query.from||'');return /^\/(partner-selections|partner-products|partner-listings|partner-sales|partner-fulfilments|partner-operations|samples|customers|suppliers)([/?]|$)/.test(from)&&!['/partner-selections','/partner-products','/partner-listings','/partner-sales','/partner-fulfilments','/samples','/model-samples','/research-samples','/partner-samples','/suppliers'].includes(route.path)&&!route.path.startsWith('/partner-operations/')&&!route.path.startsWith('/customers')?from:null})
+const workspace=useWorkspace()
+watch(()=>[userStore.token,userStore.profile?.userId,route.fullPath] as const, (current,previous)=>{
+  if(previous && previous[0]!==current[0]) workspace.reset()
+  workspace.activate(current[1],router,(p)=>userStore.hasPermission(p))
+  if(current[0]) workspace.visit(route)
+},{immediate:true,flush:'sync'})
 const content = ref<HTMLElement>()
 const positions = new Map<string, number>()
 watch(() => route.path, async (path, previous) => {
@@ -31,9 +39,9 @@ watch(() => userStore.token, () => positions.clear())
     <div v-if="partnerReturn" class="research-return"><el-button link type="primary" @click="router.push(partnerReturn)">{{ uiText("返回来源页面") }}</el-button></div>
     <div class="content-body">
     <router-view v-slot="{ Component }">
-      <KeepAlive :key="userStore.token" :include="['InventoryCenterView', 'BomCenterView', 'ProductionTotalsView', 'MoldManagementView', 'MoldScheduleView', 'DevelopmentBudgetView', 'DevelopmentExpenseView']" :max="9">
-        <component :is="Component" />
-      </KeepAlive>
+      <template v-for="tab in workspace.tabs" :key="userStore.token + tab.key">
+        <KeepAlive><WorkspacePage v-if="route.path===tab.key" :path="tab.path"><component :is="Component" /></WorkspacePage></KeepAlive>
+      </template>
     </router-view>
     </div>
   </main>
@@ -43,6 +51,7 @@ watch(() => userStore.token, () => positions.clear())
 .content-body {flex:1;min-height:0;min-width:0;max-width:100%;}
 .research-return {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:4px 0 8px;font-size:12px;color:#64748b;}
 .content-area {
+  isolation:isolate;
   display:flex;flex-direction:column;
   flex: 1;
   min-height: 0;

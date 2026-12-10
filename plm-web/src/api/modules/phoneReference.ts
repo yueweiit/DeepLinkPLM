@@ -15,6 +15,7 @@ export async function savePhoneModel(id:number,patch:ReferencePatch):Promise<{st
 export async function getPhoneModelOptions(ids:number[]):Promise<CompatiblePhone[]> {return unwrapResponse(await request.get(`${root}/phone-models/options`,{params:{ids:ids.join(',')}}))}
 export async function getPhoneApplicationOptions(ids:number[]):Promise<{phones:CompatiblePhone[];modelos:string}> {return unwrapResponse(await request.get(`${root}/phone-models/options`,{params:{ids:ids.join(','),applicationScope:true}}))}
 export interface PhoneCompatibleMold {itemId:number;moldSetId:number;phoneModelId:number;modelName:string;codeItemId:number;phoneModelCode:string;moldName:string|null;styleName:string;engravedCode:string|null;physicalCode:string;setNo:number;parts:{partType:string;code:string}[];compatibilityDigest:string;pcConfirmed:boolean;tpuConfirmed:boolean;evidence:string}
+export async function getProjectPhoneCode(id:number):Promise<string> {return unwrapResponse(await request.get(`${root}/phone-models/${id}/project-code`))}
 export async function getPhoneCompatibleMolds(id:number,productLineId:number):Promise<PhoneCompatibleMold[]> {return unwrapResponse(await request.get(`${root}/phone-models/${id}/molds`,{params:{productLineId}}))}
 
 export async function getPhoneModelCoverage(id:number):Promise<import('@/types/marketWatch').MarketPhoneCoverage[]> {return unwrapResponse(await request.get(`${root}/phone-models/${id}/coverage`))}

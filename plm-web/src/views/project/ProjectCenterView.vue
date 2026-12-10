@@ -462,6 +462,9 @@ const detailObjectLabel = computed(() => {
 const activeDetailSections = computed(() =>
   (isProductDetailDialog.value ? productDetailSections : skuDetailSections).filter(section=>section.key!=='cost'||user.hasPermission('finance:read'))
 )
+const linkedBomDraftId = computed(() => Number(route.query.productId) === detailTarget.value?.productId
+  ? Number(route.query.bomId) || undefined
+  : undefined)
 
 const activeProductFlowNode = computed<TimelinePresentationNode | null>(() => {
   const nodes = (detailPresentation.value?.timeline || []) as TimelinePresentationNode[]
@@ -2266,6 +2269,8 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
         <section v-if="activeDetailSection === 'bom'" class="detail-section">
           <ProjectBomPanel
             :project-id="detailTarget.productId"
+            :initial-bom-id="linkedBomDraftId"
+            :start-action="linkedBomDraftId ? 'edit' : undefined"
           />
         </section>
 

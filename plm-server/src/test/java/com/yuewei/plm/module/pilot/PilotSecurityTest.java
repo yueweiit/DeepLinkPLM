@@ -57,6 +57,27 @@ class PilotSecurityTest {
   mvc.perform(post("/api/v1/products")).andExpect(status().isForbidden());
   mvc.perform(patch("/api/v1/products/1/basic-info")).andExpect(status().isForbidden());
  }
+ @Test void exactCatalogEditActionsRequireIndependentEngineeringPermissions()throws Exception{
+  role="domestic";permissions=List.of("collaboration:view","project:view","bom:write");
+  String edit="/api/v1/products/current-catalog/sample/bom-edit",confirm="/api/v1/products/current-catalog/sample/bom-confirm";
+  mvc.perform(put(edit)).andExpect(status().isForbidden());
+  responsibilities=List.of("engineering");
+  mvc.perform(get(edit)).andExpect(status().isOk());
+  mvc.perform(put(edit)).andExpect(status().isOk());
+  mvc.perform(post(confirm)).andExpect(status().isForbidden());
+  permissions=List.of("collaboration:view","bom:publish");
+  mvc.perform(post(confirm)).andExpect(status().isOk());
+  mvc.perform(put(edit)).andExpect(status().isForbidden());
+  mvc.perform(put("/api/v1/products/current-catalog/sample/other")).andExpect(status().isForbidden());
+ }
+ @Test void batchMesBomRefreshAdmitsScopedEngineeringWriters() throws Exception {
+  role="domestic";allObjects=false;permissions=List.of("collaboration:view","bom:write");
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isForbidden());
+  responsibilities=List.of("engineering");
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isOk());
+  permissions=List.of("collaboration:view");
+  mvc.perform(post("/api/v1/products/boms/refresh-mes")).andExpect(status().isForbidden());
+ }
  @Test void engineeringAssignmentAllowsMasterWritesButDoesNotGrantOtherPermissions()throws Exception{
   role="domestic";allObjects=true;permissions=List.of("product:view","product:write","inventory:view","inventory:write","collaboration:view");
   responsibilities=List.of("engineering");
@@ -76,6 +97,7 @@ class PilotSecurityTest {
   permissions=List.of("collaboration:view","finance:write");mvc.perform(post("/api/v1/collaboration-plans/items/1/patch").contentType("application/json").content(payload)).andExpect(status().isForbidden());
  }
  @RestController static class Fixture{
+  @PostMapping("/api/v1/products/boms/refresh-mes") String batchMesBoms(){return "ok";}
   @RequestMapping("/api/v1/**") Map<String,Object> any(){return Map.of("safe","visible","amount",999,"nested",Map.of("projectName","A","unitCost",8,"phonePrice",12));}
   @PostMapping("/api/v1/boms/{id}/items") Map<String,Object> bomItem(@RequestBody com.yuewei.plm.module.bom.dto.ProductBomItemDTO dto){return Map.of("itemName",Objects.toString(dto.getItemName(),""));}
   @PostMapping("/api/v1/collaboration-plans/items/{id}/patch") Map<String,Object> patch(@RequestBody Map<String,Object> dto){return dto;}

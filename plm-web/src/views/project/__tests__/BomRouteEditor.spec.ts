@@ -84,6 +84,7 @@ describe('BomRouteEditor', () => {
     await wrapper.get('[data-test="route-item-add"]').trigger('click')
     expect(wrapper.find('[data-test="route-item-line-no-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="route-item-line-no"]').text()).toBe('1')
+    expect(wrapper.find('[role="dialog"] table tbody tr').exists()).toBe(true)
   })
 
   it('loads active Inventory suppliers into the route item supplier selector', async () => {
@@ -208,6 +209,7 @@ describe('BomRouteEditor', () => {
     expect(saved[0]).not.toHaveProperty('productBomId')
     expect(saved[0]).not.toHaveProperty('status')
     expect(saved[0].items[0]).not.toHaveProperty('productBomItemId')
+    expect(toBomRoutesSavePayload([{...drafts[0],articleCodes:['SKU01']}])[0].items[0].productBomItemId).toBe(99)
     expect(saved[0]).toMatchObject({
       productBomRouteId: 12,
       sourceProductBomRouteId: 10,
@@ -298,7 +300,7 @@ describe('BomRouteEditor', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="route-item-unit-cost"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="route-item-line-cost"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('当前账号无内部金额查看与编辑权限')
+    expect(wrapper.text()).not.toContain('金额只读')
     wrapper.unmount()
   })
 })

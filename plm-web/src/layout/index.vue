@@ -3,6 +3,7 @@
     <Sidebar v-if="!phone" />
     <div class="layout-shell__main">
       <Navbar />
+      <WorkspaceTabs />
       <ContentArea />
     </div>
     <MobileBottomNavigation v-if="phone" />
@@ -12,6 +13,7 @@
 <script setup lang="ts">
 import { t as uiText } from '@/locales'
 
+import WorkspaceTabs from './WorkspaceTabs.vue'
 import ContentArea from './ContentArea.vue'
 import Navbar from './Navbar.vue'
 import Sidebar from './Sidebar.vue'

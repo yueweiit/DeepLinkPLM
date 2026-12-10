@@ -1,4 +1,5 @@
 import { currentLanguage, t } from '@/locales'
+import type { ProductBomTemplateOption } from '@/api/modules/product'
 import type { CurrentSku, EngineeringState, ScopedRecipe } from '@/api/modules/masterData'
 
 export type BomIdentity = Pick<CurrentSku,'sourceId'|'seriesName'|'seriesCode'|'modelName'|'itemCode'|'colorNameZh'|'colorNameEs'|'colorShortCode'> & {seriesNameEs?:string}
@@ -24,6 +25,24 @@ export function versionLabel(r:ScopedRecipe) { return r.displayVersion || r.vers
 export function stateLabel(state:EngineeringState) {
   return t(({pending:'待工程确认',released:'工程已确认',history:'历史版本',conflict:'配方冲突'} as const)[state])
 }
-export function preferredRecipe<T extends {state:EngineeringState}>(recipes:T[]) {
-  return recipes.find(r=>r.state==='conflict') || recipes.find(r=>r.state==='pending') || recipes.find(r=>r.state==='released') || recipes[0]
+export function preferredRecipe<T extends {state:EngineeringState;skuState?:string}>(recipes:T[]) {
+  return recipes.find(r=>r.state==='conflict') || recipes.find(r=>r.skuState==='draft')
+    || recipes.find(r=>r.skuState==='confirmed') || recipes.find(r=>r.state==='pending') || recipes.find(r=>r.state==='released') || recipes[0]
+}
+
+export function groupProductTemplates(sources: ProductBomTemplateOption[]) {
+  const grouped = new Map<number, ProductBomTemplateOption[]>()
+  for (const source of sources) {
+    const group = grouped.get(source.processId)
+    if (group) group.push(source)
+    else grouped.set(source.processId, [source])
+  }
+  const groups = [...grouped.values()].map(options => ({
+    processId: options[0].processId,
+    routeCode: options[0].routeCode,
+    name: materialLabel(options[0].routeName || options[0].routeCode),
+    options
+  }))
+  return groups.map(group => ({ ...group, label: groups.some(other => other !== group && other.name === group.name)
+    ? group.name + ' · ' + group.routeCode : group.name }))
 }

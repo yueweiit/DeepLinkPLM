@@ -71,8 +71,8 @@ public class ProductDevelopmentService {
         }
     }
     public void registerCreated(Product product) {
-        long actor = access.actorId();
         var initial=workflow.load(product.getProductId());initial.put("phaseModel","eight_step");workflow.save(product.getProductId(),initial);
+        access.grantCreatedProduct(product.getProductId());
         audit(product.getProductId(), "PRODUCT_RESEARCH_CREATE", Map.of("productName", product.getProductName(), "developmentMode", product.getDevelopmentMode()));
     }
 
@@ -315,7 +315,7 @@ public class ProductDevelopmentService {
         var owners = jdbc.queryForList("select coalesce(display_name,user_name,username) as name from sys_user where user_id=?", product.getOwnerUserId());
         result.put("ownerName", owners.isEmpty() ? null : owners.get(0).get("name"));
         result.put("rounds", rounds(id));
-        result.put("bomRoutes",jdbc.queryForList("select r.product_bom_route_id as \"routeId\",r.product_bom_id as \"bomId\",r.process_id as \"processId\",r.route_name as name from plm_product_bom_route r join plm_product_bom b on b.product_bom_id=r.product_bom_id where b.product_id=? and b.deleted_flag=0 and r.deleted_flag=0 order by r.product_bom_route_id",id));
+        result.put("bomRoutes",jdbc.queryForList("select r.product_bom_route_id as \"routeId\",r.product_bom_id as \"bomId\",r.process_id as \"processId\",r.route_name as name from plm_product_bom_route r join plm_product_bom b on b.product_bom_id=r.product_bom_id where b.product_id=? and b.deleted_flag=0 and b.bom_type is distinct from 'sku_recipe' and r.deleted_flag=0 order by r.product_bom_route_id",id));
         result.put("materials", materialOptions(id));
         var releases = jdbc.queryForList("""
             select release_id as "releaseId",version_no as "versionNo",package_no as "packageNo",basis_json::text as "basisJson",references_json::text as "referencesJson",
@@ -547,7 +547,7 @@ public class ProductDevelopmentService {
                 }
             }
         }
-        for (var row : jdbc.queryForList("select product_bom_id,bom_name,version_no,status,source_type,confirmed_by from plm_product_bom where product_id=? and deleted_flag=0 order by created_at desc,product_bom_id desc", id)) {
+        for (var row : jdbc.queryForList("select product_bom_id,bom_name,version_no,status,source_type,confirmed_by from plm_product_bom where product_id=? and deleted_flag=0 and bom_type is distinct from 'sku_recipe' order by created_at desc,product_bom_id desc", id)) {
             var bomOption=option("bom", ((Number) row.get("product_bom_id")).longValue(), row.get("bom_name"), row.get("version_no"), row.get("status"));bomOption.put("sourceType",row.get("source_type"));bomOption.put("engineeringConfirmed",row.get("confirmed_by")!=null&&"released".equals(row.get("status")));options.add(bomOption);
         }
         for (var row : jdbc.queryForList("select process_id,process_name,version_no,status from plm_process where product_id=? and process_type='routing' and deleted_flag=0 order by created_at desc,process_id desc", id)) {

@@ -88,6 +88,24 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    if(!path.equals("/api/v1/products"))access.requireProduct(Long.parseLong(path.split("/")[4]));
    return true;
   }
+  if(read && path.matches("/api/v1/process-library(?:/products|/[0-9]+)?")
+      || "POST".equals(r.getMethod()) && path.matches("/api/v1/process-routes/[0-9]+/common-template")
+      || path.matches("/api/v1/products/[0-9]+/boms/engineering-recipes(?:/[0-9]+(?:/confirm)?)?")){
+    access.requireEngineeringMaintenance();return true; // Reviewed services enforce product, process and action scope.
+  }
+  if(read&&path.equals("/api/v1/products/boms/template-directory")){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
+  }
+  if(path.equals("/api/v1/products/boms/refresh-mes")){
+   if(!r.getMethod().equals("POST"))throw denied();
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");return true;
+  }
+  if(path.matches("/api/v1/products/current-catalog/[^/]+/bom-edit") && ("PUT".equals(r.getMethod())||read)){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:write");access.requirePermission("project:view");return true;
+  }
+  if(path.matches("/api/v1/products/current-catalog/[^/]+/bom-confirm") && "POST".equals(r.getMethod())){
+   access.requireEngineeringMaintenance();access.requirePermission("bom:publish");return true;
+  }
   if(samplePath(path))return sampleBoundary(path,r.getMethod(),a.role());
   if(read&&resource(path,"/api/v1/bom-ledger"))return domesticPermission("bom:view");
   if(read&&path.matches("/api/v1/products/\\d+/bom-summary")){
@@ -171,7 +189,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    return domesticPermission("bom:view");
   if(path.equals("/api/v1/products/current-catalog")||path.startsWith("/api/v1/products/current-catalog/")){access.requireDomesticView();if(!read)throw denied();if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");return true;}
   if(read&&path.matches("/api/v1/process-routes/\\d+/graph")){access.requireDomesticView();access.requirePermission("process:view");return true;}
-  if(read&&path.equals("/api/v1/process-routes/current")){access.requireDomesticView();access.requirePermission("process:view");return true;}
+  if(read&&Set.of("/api/v1/process-routes/current","/api/v1/process-route-templates").contains(path)){access.requireDomesticView();access.requirePermission("process:view");return true;}
   if(path.startsWith("/api/v1/partner-products")||path.startsWith("/api/v1/partner-sales")||path.startsWith("/api/v1/samples")||path.startsWith("/api/v1/partner-options")||path.equals("/api/v1/partner-selections")||path.startsWith("/api/v1/partner-selections/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(path.equals("/api/v1/partner-catalog")||path.startsWith("/api/v1/partner-catalog/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(r.getMethod().equals("GET")&&path.equals("/api/v1/market-watch/config")){
@@ -207,6 +225,9 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   }
   if(path.startsWith("/api/v1/development")){access.requirePermission(financeAction(path,read));return true;}
   if(path.startsWith("/api/v1/collaboration-plans/schedules")||scoped&&path.startsWith("/api/v1/mold-schedules")){access.requirePermission(path.endsWith("/remind")?"schedule:remind":read?"schedule:read":"schedule:write");return true;}
+  if(read&&path.matches("/api/v1/molds/reference-data/phone-models/[0-9]+/project-code")){
+   access.requirePhoneSelectionRead();return true;
+  }
   if(read&&Set.of("/api/v1/molds/reference-data/phone-models","/api/v1/molds/reference-data/phone-models/options").contains(path)){access.requirePhoneSelectionRead();return true;}
   // Master detail and reference services enforce their own field and object boundaries.
   if(path.startsWith("/api/v1/molds/reference-data/")||path.startsWith("/api/v1/molds/masters")){

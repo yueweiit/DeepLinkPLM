@@ -5,8 +5,9 @@ import { computed, nextTick, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance } from 'element-plus'
 
-import { createProduct, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo } from '@/api/modules/product'
+import { createProduct, getBomTemplateMaterials, getProductBomTemplateOptions, getProductDetail, getProductPage, updateProduct, updateProductBasicInfo, type ProductBomTemplateOption } from '@/api/modules/product'
 import { getCollaborationItem, linkCollaborationProjects } from '@/api/modules/collaboration'
+import { useWorkspace } from '@/stores/workspace'
 import { useUserStore } from '@/stores/user'
 import { useCollaborationWorkspace } from '@/stores/collaborationWorkspace'
 import { getSalesCatalog } from '@/api/modules/productionMetadata'
@@ -15,13 +16,16 @@ import PageContainer from '@/components/PageContainer/index.vue'
 import type { MoldAction } from '@/types/common'
 import type { ProcessTemplateOption } from '@/types/process'
 import type { ProductFormPayload, ProductSummary, ProductTestItem } from '@/types/product'
-import { toArchivedProductRoute } from '@/utils/projectRoute'
+import { toArchivedProductRoute, toInProgressProjectRoute } from '@/utils/projectRoute'
 import { rules } from '@/utils/validate'
 import { archiveModelName, archivePlatformName } from '@/utils/collaboration'
 import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompatiblePhoneSelector.vue'
-import { getPhoneCompatibleMolds, type PhoneCompatibleMold } from '@/api/modules/phoneReference'
+import { getPhoneCompatibleMolds, getProjectPhoneCode, type PhoneCompatibleMold } from '@/api/modules/phoneReference'
 import type { CompatiblePhone } from '@/types/molds'
 import { phoneMemberName } from '@/utils/phoneMembers'
+import { decimalLabel, groupProductTemplates } from '@/views/bom/catalogPresentation'
+import BomTemplateMaterialsTable from '@/views/bom/components/BomTemplateMaterialsTable.vue'
+import { useCachedRequest } from '@/composables/useCachedRequest'
 import { launchStage, legacyResearchStep } from '@/constants/productResearch'
 
 const route = useRoute()
@@ -31,6 +35,7 @@ const workspace = useCollaborationWorkspace()
 const collaborationItemId = computed(() => Number(route.query.collaborationItemId || 0))
 const createdCollaborationProjectId = ref<number | null>(null)
 const createdCollaborationItemId = ref<number | null>(null)
+const createdCollaborationBomDraftId = ref<number | null>(null)
 const selectedPhoneIds = ref<number[]>([])
 const selectedPhone = ref<CompatiblePhone>()
 const compatibleMolds = ref<PhoneCompatibleMold[]>([])
@@ -41,22 +46,38 @@ let compatibleRequest = 0
 async function loadCompatibleMolds() {
   const epoch=++compatibleRequest,token=user.token
   compatibleMolds.value=[];selectedMoldSetId.value=null
-  if(isEdit.value||!isModelVariant.value||!form.parentProductId||!selectedPhone.value)return
+  if(isEdit.value||!isModelVariant.value||!form.parentProductId||!selectedPhone.value||catalogCreate.value&&!user.hasPermission('collaboration:view'))return
   try {const next=await getPhoneCompatibleMolds(selectedPhone.value.phoneModelId,form.parentProductId);if(epoch===compatibleRequest&&token===user.token)compatibleMolds.value=next}catch {if(epoch===compatibleRequest&&token===user.token)ElMessage.warning(uiText('已确认共模资料读取失败，请重试核对'))}
+}
+const codePending=ref(false),codeError=ref('')
+let codeRequest=0
+async function verifyCode() {
+  const request=++codeRequest,phone=selectedPhone.value
+  form.phoneModelCode=null;codeError.value='';codePending.value=!!phone
+  if(!phone)return
+  try{const code=await getProjectPhoneCode(phone.phoneModelId);if(request===codeRequest)form.phoneModelCode=code}
+  catch(e){if(request===codeRequest)codeError.value=e instanceof Error?e.message:uiText('机型编码读取失败')}
+  finally{if(request===codeRequest)codePending.value=false}
 }
 function selectStandardPhone(rows:CompatiblePhone[]) {
   if(isEdit.value)return
   if(rows.length>1){selectedPhoneIds.value=selectedPhone.value?[selectedPhone.value.phoneModelId]:[];ElMessage.warning(uiText('一个型号项目请选择一款标准手机；共模组在模具详情维护'));return}
+  const previousName=selectedPhone.value && [parentProduct.value?.productName,phoneMemberName(selectedPhone.value)].filter(Boolean).join(' · ')
   selectedPhone.value=rows[0]
   form.phoneModelId=rows[0]?.phoneModelId??null
-  if(rows[0]){form.model=phoneMemberName(rows[0]);form.phoneModelCode=rows[0].phoneModelCode}
+  form.model=rows[0]?phoneMemberName(rows[0]):''
+  form.phoneModelCode=rows[0]?.phoneModelCode || null
+  if(catalogCreate.value && (!form.productName || form.productName===previousName))
+    form.productName=rows[0]?[parentProduct.value?.productName,form.model].filter(Boolean).join(' · '):''
+  if(catalogCreate.value)void verifyCode()
   void loadCompatibleMolds()
 }
 
 const formRef = ref<FormInstance>()
 const loading = ref(false)
 const submitting = ref(false)
-const productOptions = ref<ProductSummary[]>([])
+type ParentOption = Pick<ProductSummary,'productId'|'productName'|'productCode'|'status'|'seriesName'|'material'|'customerName'>
+const productOptions = ref<ParentOption[]>([])
 const onSaleProductIds = ref(new Set<number>())
 const salesLabels = ref<Record<number,string>>({})
 let optionRequest=0
@@ -69,9 +90,24 @@ const identitySaving = ref(false)
 const productId = computed(() => Number(route.params.id || 0))
 const isEdit = computed(() => Boolean(productId.value))
 const identityOnly = computed(() => isEdit.value && route.query.source === 'research')
+const catalogCreate = computed(() => !isEdit.value && !!route.params.parentProductId)
+const requestedParent = computed(() => Number(route.params.parentProductId || route.query.templateProduct))
+const tabs = useWorkspace()
 const isModelVariant = computed(() => form.productType === 'model_variant')
 const isProductLine = computed(() => form.productType === 'product_line')
 const isReleasedBasicInfoEdit = computed(() => isEdit.value && ['released', 'archived'].includes(detailStatus.value || ''))
+const canSelectBomTemplate = computed(() => !isEdit.value && isModelVariant.value && user.hasPermission('bom:write')
+  && (user.hasPermission('*') || user.profile?.canMaintainEngineeringData === true))
+const bomTemplates = ref<ProductBomTemplateOption[]>([])
+const bomTemplatesLoading = ref(false)
+const bomTemplatesFailed = ref(false)
+const bomProcessTemplates = computed(() => groupProductTemplates(bomTemplates.value))
+const recipeOptions = computed(() => bomProcessTemplates.value.find(p => p.processId === form.bomTemplateProcessId)?.options || [])
+function selectProcessTemplate(id?: number) {
+  form.bomTemplateProcessId = id
+  form.bomTemplateId = (recipeOptions.value.find(option => option.defaultForRoute) || (recipeOptions.value.length===1?recipeOptions.value[0]:undefined))?.bomId
+}
+let bomTemplateRequest = 0
 
 const lineStageOptions = [
   '产品立项（含立项说明书）',
@@ -262,8 +298,8 @@ function applyModeDefaults(force = false) {
   form.moldAction = form.moldAction || 'modify'
   if (force) {
     form.testItems = structuredClone(defaultVariantTests)
-    form.surfaceProcess = '继承父产品表面工艺，仅补充差异说明'
-    form.coreProcess = '继承父产品工艺路线，仅记录差异工序'
+    form.surfaceProcess = catalogCreate.value ? '' : '继承父产品表面工艺，仅补充差异说明'
+    form.coreProcess = catalogCreate.value ? '' : '继承父产品工艺路线，仅记录差异工序'
     form.costBreakdown = [
       { category: '差异研发成本', amount: 0, ratio: 0, note: '改模、差异样、差异测试投入' },
       { category: '差异物料成本', amount: 0, ratio: 0, note: '新机型或新颜色带来的替代料成本' },
@@ -295,6 +331,7 @@ watch(
     form.seriesName = parentProduct.value.seriesName
     form.material = form.material || parentProduct.value.material
     form.customerName = form.customerName || parentProduct.value.customerName
+    if (catalogCreate.value) return
     differenceProcessNotes.value =
       differenceProcessNotes.value ||
       `继承 ${parentProduct.value.productName} 的基础工艺、BOM 和测试框架，只补充新机型/颜色的差异工序。`
@@ -307,9 +344,16 @@ async function loadOptions() {
     const [page, catalog] = await Promise.all([getProductPage({ productType: 'product_line', page: 1, size: 100 }), getSalesCatalog()])
     if(epoch!==optionRequest||token!==user.token)return
     const onSale = new Set(catalog.filter(row => row.salesStatus === 'on_sale').map(row => row.id))
+    const rows: ParentOption[] = [...page.content]
+    const requested = requestedParent.value
+    if (onSale.has(requested) && !rows.some(p => p.productId === requested)) {
+      const detail = await getProductDetail(requested)
+      if (epoch !== optionRequest || token !== user.token) return
+      if (detail.basicInfo.productType === 'product_line') rows.push({ ...detail.basicInfo, productId: requested })
+    }
     onSaleProductIds.value=onSale
     salesLabels.value=Object.fromEntries(catalog.map(row=>[row.id,row.salesStatus==='off_sale'?'已停售':row.salesStatus==='on_sale'?'':'在售状态待确认']))
-    productOptions.value = page.content.filter(row => isEdit.value || onSale.has(row.productId) || row.productId===form.parentProductId)
+    productOptions.value = rows.filter(row => isEdit.value || onSale.has(row.productId) || row.productId===form.parentProductId)
   } catch {
     if(epoch!==optionRequest||token!==user.token)return
     productOptions.value = []
@@ -416,7 +460,83 @@ function removeTestItem(index: number) {
   form.testItems.splice(index, 1)
 }
 
+async function loadBomTemplates() {
+  const requestId = ++bomTemplateRequest
+  const parentId = form.parentProductId
+  form.bomTemplateId = undefined
+  form.bomTemplateProcessId = undefined
+  bomTemplates.value = []
+  bomTemplatesFailed.value = false
+  bomTemplatesLoading.value = false
+  if (!canSelectBomTemplate.value || !parentId) return
+  bomTemplatesLoading.value = true
+  try {
+    const options = await getProductBomTemplateOptions(parentId)
+    if (requestId !== bomTemplateRequest) return
+    bomTemplates.value = options
+    const requested = parentId === requestedParent.value ? Number(route.query.templateBom) : 0
+    const requestedProcess = Number(route.query.templateProcess)
+    const pick = requested
+      ? options.find(bom => bom.bomId === requested && bom.processId === requestedProcess)
+      : catalogCreate.value && bomProcessTemplates.value.length>1 ? undefined
+      : options.find(bom => bom.defaultForProduct) || (options.length===1?options[0]:undefined)
+    if (requested && !pick) ElMessage.warning(uiText('所选配方已不可用，请重新选择'))
+    form.bomTemplateProcessId = pick?.processId
+    form.bomTemplateId = pick?.bomId
+  } catch {
+    if (requestId === bomTemplateRequest) bomTemplatesFailed.value = true
+  } finally {
+    if (requestId === bomTemplateRequest) bomTemplatesLoading.value = false
+  }
+}
+
+function openCreatedProject(projectId: number, bomId?: number | null) {
+  if(catalogCreate.value) {
+    const tab=route.path
+    return router.replace(toInProgressProjectRoute({productId:String(projectId),...(bomId?{section:'bom',bomId:String(bomId)}:{})}))
+      .then(failure=>{if(!failure)tabs.remove(tab)})
+  }
+  if (bomId) {
+    return router.replace(toInProgressProjectRoute({ productId: String(projectId), section: 'bom', bomId: String(bomId) }))
+  }
+  if (effectiveItemId.value) {
+    return router.replace({ path: '/market-watch', query: { itemId: effectiveItemId.value, panel: 'market-data' } })
+  }
+  return router.replace(toArchivedProductRoute(projectId))
+}
+
+function bomTemplateLabel(bom: ProductBomTemplateOption) {
+  if (catalogCreate.value) {
+    const name=(option:ProductBomTemplateOption)=>[option.templateName,option.colors].filter(Boolean).join(' · ') || option.name
+    if (recipeOptions.value.filter(option=>name(option)===name(bom)).length===1) return name(bom)
+  }
+  if (bom.templateName) return [bom.templateName, bom.colors, bom.versionNo].filter(Boolean).join(' · ')
+  const name = bom.routeName?.includes(bom.name) ? undefined : bom.name
+  return [bom.colors, bom.routeName, name, bom.versionNo].filter(Boolean).join(' · ')
+}
+
+watch([canSelectBomTemplate, () => form.parentProductId, () => user.token], loadBomTemplates)
+
+const materialSelection = computed(() => {
+  const { parentProductId, bomTemplateId, bomTemplateProcessId } = form
+  if (catalogCreate.value && canSelectBomTemplate.value && parentProductId && bomTemplateId && bomTemplateProcessId)
+    return { parentProductId, bomTemplateId, bomTemplateProcessId, session: user.token }
+})
+const { data: materialPreview, hasCurrentData, loading: materialsLoading, error: materialsError, execute: fetchMaterials, invalidate: invalidateMaterials } =
+  useCachedRequest((q: NonNullable<typeof materialSelection.value>) =>
+    getBomTemplateMaterials(q.parentProductId, q.bomTemplateId, q.bomTemplateProcessId))
+watch(materialSelection, selection => selection ? fetchMaterials(selection) : invalidateMaterials(), { immediate: true })
+
+const templateRequiredFromLink = computed(() => !!route.query.templateBom &&
+  requestedParent.value === form.parentProductId)
+const templateNotReady = computed(() => !createdCollaborationProjectId.value && canSelectBomTemplate.value &&
+  !!form.parentProductId && (bomTemplatesLoading.value || bomTemplatesFailed.value ||
+    (templateRequiredFromLink.value && !form.bomTemplateId)))
 async function handleSubmit() {
+  if (templateNotReady.value || submitting.value) return
+  if(catalogCreate.value && (!selectedPhone.value || !form.phoneModelCode || !form.parentProductId || requestedParent.value!==form.parentProductId)){
+    ElMessage.warning(uiText('请选择当前产品的标准手机型号'));return
+  }
   if(identityOnly.value){await saveProductIdentity();return}
   syncStageStep()
   syncCostBreakdown()
@@ -428,10 +548,15 @@ async function handleSubmit() {
     return
   }
   if(!isEdit.value&&!createdCollaborationProjectId.value&&isModelVariant.value&&!onSaleProductIds.value.has(form.parentProductId!)){ElMessage.warning(uiText('所选产品已停售或在售状态待确认，请改选在售产品；填写内容已保留'));return}
+  if (!isEdit.value && !createdCollaborationProjectId.value && isModelVariant.value
+    && parentProduct.value?.status === 'archived' && !form.bomTemplateId) {
+    ElMessage.warning(uiText('请为已归档产品选择 BOM 模板'))
+    return
+  }
   if(!isEdit.value&&selectedPhone.value&&!selectedPhone.value.phoneModelCode){ElMessage.warning(uiText('所选手机编码尚待分配，不能猜码立项；请先核对原编码'));return}
   if(!isEdit.value&&selectedMold.value)form.moldAction='none'
 
-  form.coreProcess = isProductLine.value
+  if (!catalogCreate.value) form.coreProcess = isProductLine.value
     ? `${selectedTemplate.value?.templateName || '标准工艺模板'}；${processNotes.value || '按模板生成完整工艺路线。'}`
     : `继承父产品基础工艺；${differenceProcessNotes.value || '只管理差异工序和差异测试。'}`
 
@@ -441,7 +566,7 @@ async function handleSubmit() {
       const item = await getCollaborationItem(effectiveItemId.value)
       await linkCollaborationProjects(item.itemId, [createdCollaborationProjectId.value], true, undefined, true)
       workspace.changed()
-      router.replace({path:'/market-watch',query:{itemId:effectiveItemId.value,panel:'market-data'}})
+      openCreatedProject(createdCollaborationProjectId.value, createdCollaborationBomDraftId.value)
       return
     }
     if (isEdit.value) {
@@ -457,24 +582,26 @@ async function handleSubmit() {
       return
     }
 
-    const created = await createProduct(structuredClone(toRaw(form)))
+    const values=structuredClone(toRaw(form))
+    const created = await createProduct(catalogCreate.value ? {...values,ownerUserId:user.profile?.userId} : values)
     workspace.changed()
     if (effectiveItemId.value) {
       createdCollaborationProjectId.value = created.productId
       createdCollaborationItemId.value = effectiveItemId.value
+      createdCollaborationBomDraftId.value = created.bomDraftId ?? null
       try {
         const item = await getCollaborationItem(effectiveItemId.value)
         await linkCollaborationProjects(item.itemId, [created.productId], true, undefined, true)
         workspace.changed()
         ElMessage.success(uiText('项目已按原有校验创建，并关联协作档案'))
-        router.replace({path:'/market-watch',query:{itemId:effectiveItemId.value,panel:'market-data'}})
+        openCreatedProject(created.productId, created.bomDraftId)
       } catch {
         ElMessage.warning(uiText('项目已创建，关联尚未完成。再次提交只重试关联，不会重复创建项目。'))
       }
       return
     }
     ElMessage.success(uiText('产品已创建'))
-    router.replace(toArchivedProductRoute(created.productId))
+    openCreatedProject(created.productId, created.bomDraftId)
   } finally {
     submitting.value = false
   }
@@ -504,6 +631,15 @@ async function saveProductIdentity() {
 onMounted(async () => {
   await loadOptions()
   await loadDetail()
+  if (!isEdit.value && !collaborationItemId.value && requestedParent.value) {
+    const parent = requestedParent.value
+    form.productType = 'model_variant'
+    if(catalogCreate.value)form.ownerUserName = user.profile?.userName || ''
+    await nextTick()
+    if (onSaleProductIds.value.has(parent) && productOptions.value.some(p => p.productId === parent)) {
+      form.parentProductId = parent
+    } else ElMessage.warning(uiText('该产品当前不可新建型号'))
+  }
   if (!isEdit.value && collaborationItemId.value) {
     try {
       const item = await getCollaborationItem(collaborationItemId.value)
@@ -524,14 +660,14 @@ onMounted(async () => {
 
 <template>
   <PageContainer
-    :title="identityOnly?uiText('维护产品编码'):isEdit ? uiText('编辑产品') : uiText('新建产品')"
-    :description="identityOnly?uiText('补齐当前研发产品的正式编码；其余研发资料保留在原办理页，不重复维护。'):isReleasedBasicInfoEdit ? uiText('已发布 / 已归档项目仅开放基础信息维护，版本成果物请走变更流程。') : uiText('把新产品线和新型号线分开建档，并把工艺配置改成模板继承与差异配置的业务入口。')"
+    :title="catalogCreate?uiText('新建型号'):identityOnly?uiText('维护产品编码'):isEdit ? uiText('编辑产品') : uiText('新建产品')"
+    :description="catalogCreate?'':identityOnly?uiText('补齐当前研发产品的正式编码；其余研发资料保留在原办理页，不重复维护。'):isReleasedBasicInfoEdit ? uiText('已发布 / 已归档项目仅开放基础信息维护，版本成果物请走变更流程。') : uiText('把新产品线和新型号线分开建档，并把工艺配置改成模板继承与差异配置的业务入口。')"
   >
     <section class="page-panel" v-loading="loading">
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="120px">
         <h3 v-if="identityOnly">{{form.productName}}</h3>
-        <section v-if="!identityOnly" class="mode-panel">
-          <div class="toolbar-row">
+        <section v-if="!identityOnly" :class="catalogCreate?'catalog-model':'mode-panel'">
+          <template v-if="!catalogCreate"><div class="toolbar-row">
             <div>
               <h3 class="section-title">{{ uiText("流程模式") }}</h3>
               <p class="page-panel-desc">
@@ -571,7 +707,16 @@ onMounted(async () => {
             </div>
           </div>
 
-          <el-form-item v-if="isModelVariant" :label='uiText("父产品线")' required>
+          </template>
+          <template v-if="catalogCreate">
+            <el-form-item :label="uiText('产品')"><strong>{{parentProduct?.productName}}</strong></el-form-item>
+            <el-form-item :label="uiText('手机型号')" required>
+              <SharedCompatiblePhoneSelector v-model="selectedPhoneIds" :multiple="false" :allow-manage="user.hasPermission('*')" @selected="selectStandardPhone"/>
+            </el-form-item>
+            <el-form-item v-if="selectedPhone" :label="uiText('机型编码')"><span v-if="codeError" role="alert">{{codeError}} <el-button link @click="verifyCode">{{uiText('重试')}}</el-button></span><span v-else>{{form.phoneModelCode || (codePending?'…':uiText('待分配'))}}</span></el-form-item>
+            <el-form-item :label="uiText('项目名称')" prop="productName"><el-input v-model="form.productName"/></el-form-item>
+          </template>
+          <el-form-item v-else-if="isModelVariant" :label='uiText("父产品线")' required>
             <el-select
               v-model="form.parentProductId"
               filterable
@@ -583,7 +728,7 @@ onMounted(async () => {
                 v-for="item in productOptions"
                 :key="item.productId"
                 :label="`${item.productName} / ${item.productCode}${salesLabels[item.productId]?' · '+salesLabels[item.productId]:''}`"
-                :disabled="!isEdit&&!onSaleProductIds.has(item.productId)"
+                :disabled="!isEdit && (!onSaleProductIds.has(item.productId) || (item.status === 'archived' && !canSelectBomTemplate))"
                 :value="item.productId"
               >
                 <div class="product-line-option" :title="`${item.productName} / ${item.productCode}`">
@@ -595,7 +740,38 @@ onMounted(async () => {
             </el-select>
           </el-form-item>
 
-          <el-form-item v-if="isModelVariant" :label='uiText("模具策略")'>
+          <el-form-item v-if="canSelectBomTemplate && form.parentProductId" :label='uiText("BOM 模板")' :required="parentProduct?.status === 'archived'">
+            <el-select :model-value="form.bomTemplateProcessId" clearable filterable :aria-label="uiText('工艺模板')"
+              :loading="bomTemplatesLoading" :disabled="submitting || !!createdCollaborationProjectId || bomTemplatesFailed"
+              :placeholder="uiText('工艺模板')" @change="selectProcessTemplate">
+              <el-option v-for="group in bomProcessTemplates" :key="group.processId" :label="group.label" :value="group.processId" />
+            </el-select>
+            <el-select
+              v-model="form.bomTemplateId"
+              clearable
+              filterable
+              :aria-label='uiText("配方")'
+              :placeholder='uiText("配方")'
+              :loading="bomTemplatesLoading"
+              :disabled="submitting || !!createdCollaborationProjectId || bomTemplatesFailed"
+              :no-data-text='uiText("暂无可套用的 BOM")'
+              style="width: 100%"
+            >
+              <el-option v-for="bom in recipeOptions" :key="bom.bomId" :label="bomTemplateLabel(bom)" :value="bom.bomId" />
+            </el-select>
+            <el-button v-if="bomTemplatesFailed" link type="primary" @click="loadBomTemplates">{{ uiText("重试") }}</el-button>
+          </el-form-item>
+
+          <div v-if="materialSelection" class="catalog-materials">
+            <div v-if="materialsError" role="alert">{{ uiText(materialsError) }}
+              <el-button link @click="fetchMaterials(materialSelection, true)">{{ uiText('重试') }}</el-button>
+            </div>
+            <template v-else>
+              <span v-if="hasCurrentData && materialPreview?.outputQuantity && decimalLabel(materialPreview.outputQuantity) !== '1'">{{ uiText('基准产量') }} {{ decimalLabel(materialPreview.outputQuantity) }}</span>
+              <BomTemplateMaterialsTable v-loading="materialsLoading" compact :items="hasCurrentData ? materialPreview?.items || [] : []" />
+            </template>
+          </div>
+          <el-form-item v-if="isModelVariant && !catalogCreate" :label='uiText("模具策略")'>
             <el-radio-group v-model="form.moldAction">
               <el-radio-button v-for="item in moldActionOptions" :key="item.value" :value="item.value">
                 {{ uiText(String((item.label) ?? '')) }}
@@ -603,12 +779,9 @@ onMounted(async () => {
             </el-radio-group>
           </el-form-item>
 
-          <div v-if="isModelVariant && parentProduct" class="inherit-card">
-            <strong>{{ uiText("继承基线") }}</strong>
-            <p class="page-panel-desc">{{ uiText(" 父产品：") }}{{ parentProduct.productName }} / {{ parentProduct.productCode }}{{ uiText("。默认沿用父产品的基础工艺、BOM 结构、测试框架与文件模板，仅记录差异部分。 ") }}</p>
-          </div>
         </section>
 
+        <template v-if="!catalogCreate">
         <div class="detail-grid">
           <div>
             <el-form-item :label='uiText("产品编码")' prop="productCode">
@@ -873,9 +1046,10 @@ onMounted(async () => {
           </div>
         </section>
 
+        </template>
         <div class="toolbar-actions">
           <el-button @click="router.back()">{{ uiText("取消") }}</el-button>
-          <el-button v-if="!identityOnly" type="primary" :loading="submitting" @click="handleSubmit">{{ uiText("保存") }}</el-button>
+          <el-button v-if="!identityOnly" type="primary" :loading="submitting" :disabled="templateNotReady || (catalogCreate && (!form.phoneModelCode || codePending))" @click="handleSubmit">{{ uiText("保存") }}</el-button>
         </div>
       </el-form>
     </section>
@@ -883,6 +1057,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.catalog-model{max-width:720px}.catalog-model :deep(.el-form-item__content){gap:6px}
 .mode-panel {
   margin-bottom: 24px;
 }
@@ -901,7 +1076,6 @@ onMounted(async () => {
 }
 
 .guide-card,
-.inherit-card,
 .template-card,
 .cost-card,
 .test-card {
@@ -916,10 +1090,6 @@ onMounted(async () => {
   padding-left: 18px;
   color: var(--plm-color-text-secondary);
   line-height: 1.7;
-}
-
-.inherit-card {
-  background: rgba(37, 99, 235, 0.04);
 }
 
 .form-block {

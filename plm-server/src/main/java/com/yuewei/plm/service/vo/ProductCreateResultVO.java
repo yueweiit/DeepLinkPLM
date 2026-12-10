@@ -7,6 +7,7 @@ import lombok.Data;
 @Builder
 public class ProductCreateResultVO {
     private Long productId;
+    private Long bomDraftId;
     private String productCode;
     private String versionNo;
     private String status;
