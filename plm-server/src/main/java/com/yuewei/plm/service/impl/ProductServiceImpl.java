@@ -59,6 +59,7 @@ public class ProductServiceImpl implements ProductService {
     @Autowired
     private com.yuewei.plm.module.productionmetadata.ProductSalesPolicy productSalesPolicy;
     @Autowired(required=false) private org.springframework.jdbc.core.JdbcTemplate masterDataJdbc;
+    @Autowired(required=false) private com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService codeRegistry;
 
     private final ProductRepository productRepository;
     private final ProductCodeGenerator productCodeGenerator;
@@ -142,7 +143,7 @@ public class ProductServiceImpl implements ProductService {
             && "launch_v1".equals(createDTO.getDevelopmentMode());
         if (pilotAccessService != null) {
             pilotAccessService.requireDomesticView();
-            pilotAccessService.requirePermission("documents:write");
+            pilotAccessService.requirePermission("project:write");
         }
         Map<String,Object> selectedPhone=validateSelectedPhone(createDTO);
         boolean modelVariant = "model_variant".equals(createDTO.getProductType());
@@ -174,6 +175,16 @@ public class ProductServiceImpl implements ProductService {
         product.setPhoneModelMemberId(createDTO.getPhoneModelId());
         product.setColor(modelVariant ? null : createDTO.getColor());
         applyBusinessCodesForCreate(product, createDTO, parent, inheritedColors);
+        String autoProductCodeReservationSource = null;
+        if ("product_line".equals(product.getProductType())) {
+            if (codeRegistry == null) throw new BusinessException(50301, "产品编码登记服务暂不可用");
+            autoProductCodeReservationSource = product.getProductCode();
+            String candidate = codeRegistry.reserve(product.getProductSpecificCode(), "plm_product", autoProductCodeReservationSource,
+                createDTO.getCreatedBy(), product.getProductName());
+            product.setProductSpecificCode(candidate);
+            product.setProductCodePrefix(candidate);
+            product.setMoldCodePrefix("M" + candidate);
+        }
         if ("product_line".equals(product.getProductType())) {
             String productLineCode = resolveProductLineProductCode(createDTO.getFinishedProductCode(), product.getProductSpecificCode());
             if (StringUtils.hasText(productLineCode)) {
@@ -208,6 +219,9 @@ public class ProductServiceImpl implements ProductService {
 
         com.yuewei.plm.module.project.ProjectRegistration.initialize(product,now);
         productRepository.insert(product);
+        if (autoProductCodeReservationSource != null) {
+            codeRegistry.bind("plm_product", autoProductCodeReservationSource, product.getProductId(), product.getProductName());
+        }
         if (research && productDevelopmentService != null) productDevelopmentService.registerCreated(product);
         if (modelVariant) {
             createVariantColorSnapshots(product, parent, inheritedColors, createDTO.getCreatedBy(), now);
@@ -239,7 +253,7 @@ public class ProductServiceImpl implements ProductService {
     public ProductVO update(Long productId, ProductUpdateDTO updateDTO) {
         Product product = getProductOrThrow(productId);
         if (isReleasedResearch(product)) return assignReleasedResearchIdentity(productId, updateDTO);
-        if(pilotAccessService!=null){pilotAccessService.requireDomesticView();pilotAccessService.requirePermission("documents:write");pilotAccessService.requireProduct(productId);}
+        if(pilotAccessService!=null){pilotAccessService.requireDomesticView();pilotAccessService.requirePermission("project:write");pilotAccessService.requireProduct(productId);}
         if (productDevelopmentService != null && com.yuewei.plm.module.project.development.ProductDevelopmentService.isLaunch(product)) {
             product = productDevelopmentService.requireEditable(productId);
         }
@@ -249,6 +263,7 @@ public class ProductServiceImpl implements ProductService {
         applyBusinessCodesForUpdate(product, updateDTO);
         product.setUpdatedAt(LocalDateTime.now());
         product.setUpdatedBy(updateDTO.getUpdatedBy());
+        updateProductSpecificCodeReservation(product, previousSpecificCode);
         ensureProductBusinessCodeAvailable(product, productId);
         productRepository.updateById(product);
         syncRequirementFormFromBasicInfo(product, updateDTO);
@@ -261,7 +276,7 @@ public class ProductServiceImpl implements ProductService {
     public ProductVO updateBasicInfo(Long productId, ProductUpdateDTO updateDTO) {
         Product product = getProductOrThrow(productId);
         if (isReleasedResearch(product)) return assignReleasedResearchIdentity(productId, updateDTO);
-        if(pilotAccessService!=null){pilotAccessService.requireDomesticView();pilotAccessService.requirePermission("documents:write");pilotAccessService.requireProduct(productId);}
+        if(pilotAccessService!=null){pilotAccessService.requireDomesticView();pilotAccessService.requirePermission("project:write");pilotAccessService.requireProduct(productId);}
         if (productDevelopmentService != null && com.yuewei.plm.module.project.development.ProductDevelopmentService.isLaunch(product)) {
             product = productDevelopmentService.requireEditable(productId);
         }
@@ -270,6 +285,7 @@ public class ProductServiceImpl implements ProductService {
         applyBasicInfoUpdates(product, updateDTO);
         product.setUpdatedAt(LocalDateTime.now());
         product.setUpdatedBy(updateDTO.getUpdatedBy());
+        updateProductSpecificCodeReservation(product, previousSpecificCode);
         if(!java.util.Objects.equals(previousSpecificCode,product.getProductSpecificCode()))ensureProductBusinessCodeAvailable(product,productId);
         productRepository.updateById(product);
         syncRequirementFormFromBasicInfo(product, updateDTO);
@@ -292,47 +308,25 @@ public class ProductServiceImpl implements ProductService {
             || java.util.Set.of("frozen", "abandoned").contains(java.util.Objects.toString(product.getLockStatus(), "")))
             throw new BusinessException(40001, "已停用或冻结的新品不能自动登记编码");
         if (StringUtils.hasText(product.getProductSpecificCode())) return product.getProductSpecificCode();
-        if (masterDataJdbc == null) throw new BusinessException(50301, "产品编码登记服务暂不可用");
-        // The product table and imported code sources reserve identities; no second allocation ledger is needed.
-        masterDataJdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "product-specific:auto");
-        var occupied = new java.util.HashSet<>(masterDataJdbc.queryForList("""
-            select upper(btrim(value)) from (
-              select product_specific_code value from plm_product
-              union all select regexp_replace(upper(btrim(product_code_prefix)),'^[MN](?=[A-Z]{2}$)','') from plm_product
-              union all select substring(upper(mold_code_prefix) from '^M([A-Z]{2})') from plm_product
-              union all select substring(upper(product_code) from '^[MN]([A-Z]{2})[0-9]') from plm_product
-              union all select substring(upper(finished_product_code) from '^N([A-Z]{2})[0-9]') from plm_product
-              union all select product_specific_code from plm_product_mold_code
-              union all select substring(upper(mold_code) from '^M([A-Z]{2})') from plm_product_mold_code
-              union all select product_specific_code from plm_mold_code_source
-              union all select substring(upper(mold_code) from '^[MN]([A-Z]{2})') from plm_mold_code_source
-              union all select substring(upper(inventory_code) from '^[MN]([A-Z]{2})[0-9]') from plm_inventory
-              union all select (regexp_matches(upper(generated_codes),'M([A-Z]{2})[0-9]{6}','g'))[1] from plm_mold_application
-            ) codes where value is not null
-            """, String.class));
-        for (char first = 'A'; first <= 'Z'; first++) for (char second = 'A'; second <= 'Z'; second++) {
-            String candidate = "" + first + second;
-            if (occupied.contains(candidate)) continue;
-            masterDataJdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "product-specific:" + candidate);
-            if (masterDataJdbc.queryForObject("select count(*) from plm_product where product_specific_code=?", Long.class, candidate) > 0) continue;
-            product.setProductSpecificCode(candidate);
-            product.setProductCodePrefix(candidate);
-            product.setMoldCodePrefix("M" + candidate);
-            product.setUpdatedAt(LocalDateTime.now());
-            product.setUpdatedBy(operator);
-            ensureProductBusinessCodeAvailable(product, productId);
-            productRepository.updateById(product);
-            auditInitialResearchCode(product, null);
-            return candidate;
-        }
-        throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT, "两位产品编码已用尽，请核对现有编码范围");
+        if (codeRegistry == null) throw new BusinessException(50301, "产品编码登记服务暂不可用");
+        String candidate = codeRegistry.reserve(null, "plm-research", String.valueOf(productId), operator, product.getProductName(), productId);
+        product.setProductSpecificCode(candidate);
+        product.setProductCodePrefix(candidate);
+        product.setMoldCodePrefix("M" + candidate);
+        product.setUpdatedAt(LocalDateTime.now());
+        product.setUpdatedBy(operator);
+        ensureProductBusinessCodeAvailable(product, productId);
+        productRepository.updateById(product);
+        codeRegistry.markReferenced(productId, candidate);
+        auditInitialResearchCode(product, null);
+        return candidate;
     }
 
     /** Identity-only completion cannot reopen a released technical version or resave its requirements. */
     private ProductVO assignReleasedResearchIdentity(Long id, ProductUpdateDTO dto) {
         if(pilotAccessService==null)throw new BusinessException(40001,"工程授权暂不可用，请稍后重试");
         pilotAccessService.requireDomesticView();pilotAccessService.requirePermission("project:view");
-        pilotAccessService.requirePermission("product:write");pilotAccessService.requirePermission("documents:write");
+        pilotAccessService.requirePermission("product:write");pilotAccessService.requirePermission("project:write");
         var actor=pilotAccessService.requireEngineeringMaintenance();pilotAccessService.requireProduct(id);
         var payload=objectMapper.valueToTree(dto);var fields=payload.fields();
         while(fields.hasNext()){
@@ -483,7 +477,9 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public ProductReleaseGateCheckVO checkReleaseGate(Long productId) {
         Product product = getProductOrThrow(productId);
-        return productReleaseGateValidator.check(product);
+        ProductReleaseGateCheckVO gate = productReleaseGateValidator.check(product);
+        gate.setCanManageLifecycle(pilotAccessService != null && pilotAccessService.canAccessObject("project:publish", "product", productId));
+        return gate;
     }
 
     @Override
@@ -863,6 +859,10 @@ public class ProductServiceImpl implements ProductService {
         if(masterDataJdbc!=null)com.yuewei.plm.module.masterdata.MasterDataAdoption.requireCode(masterDataJdbc,"color",product.getColorCode());
         product.setFinishedProductCode(resolveFinishedProductCode(dto.getFinishedProductCode(), product));
         product.setImportShortCode(normalizeCode(dto.getImportShortCode()));
+        if ("product_line".equals(product.getProductType()) && StringUtils.hasText(product.getProductSpecificCode())
+            && product.getProductSpecificCode().indexOf('O') >= 0) {
+            throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "产品特定编码不能包含字母 O");
+        }
     }
     private Map<String,Object> validateSelectedPhone(ProductCreateDTO dto) {
         if(dto.getPhoneModelId()==null)return null;
@@ -891,6 +891,9 @@ public class ProductServiceImpl implements ProductService {
                 pilotAccessService.requireEngineeringMaintenance();
             }
             product.setProductSpecificCode(next);
+            if ("product_line".equals(product.getProductType()) && StringUtils.hasText(next) && next.indexOf('O') >= 0) {
+                throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "产品特定编码不能包含字母 O");
+            }
         }
         if (dto.getPhoneModelCode() != null) {
             String next=normalizeCompactCode(dto.getPhoneModelCode());
@@ -918,6 +921,25 @@ public class ProductServiceImpl implements ProductService {
         var detail=new LinkedHashMap<String,Object>();detail.put("before",previous);detail.put("productSpecificCode",product.getProductSpecificCode());detail.put("reason","工程首次登记新品产品特定编码，沿用原产品档案");
         try{operationLogService.logRequired(OperationLogCreateCommand.builder().action("PRODUCT_BUSINESS_IDENTITY_ASSIGN").businessType("PRODUCT").businessId(String.valueOf(product.getProductId())).businessCode(product.getProductCode()).businessName(product.getProductName()).detailJson(objectMapper.writeValueAsString(detail)).build(),pilotAccessService.actor());}
         catch(JsonProcessingException failure){throw new IllegalStateException("新品编码登记审计失败",failure);}
+    }
+
+    private void updateProductSpecificCodeReservation(Product product,String previousCode) {
+        if (!"product_line".equals(product.getProductType())
+            || java.util.Objects.equals(previousCode, product.getProductSpecificCode())) return;
+        if (codeRegistry == null) throw new BusinessException(50301,"产品编码登记服务暂不可用");
+        String sourceSystem=com.yuewei.plm.module.project.development.ProductDevelopmentService.isLaunch(product)
+            ?"plm-research":"plm_product";
+        String sourceRecordId=String.valueOf(product.getProductId());
+        codeRegistry.changeReservedCode(product.getProductId(),previousCode,product.getProductSpecificCode(),
+            sourceSystem,sourceRecordId,product.getUpdatedBy(),product.getProductName());
+        if (ProductStatusConstants.RELEASED.equals(product.getStatus())) {
+            codeRegistry.markReferenced(product.getProductId(),product.getProductSpecificCode());
+        }
+        product.setProductCodePrefix(product.getProductSpecificCode());
+        product.setMoldCodePrefix("M"+product.getProductSpecificCode());
+        if(previousCode!=null&&product.getProductCode()!=null&&product.getProductCode().matches("N"+previousCode+"[0-9]{4}")) {
+            product.setProductCode(businessCodeGenerator.generateProductLineCode(product.getProductSpecificCode(),product.getProductCode().substring(3)));
+        }
     }
 
     private String resolveFinishedProductCode(String explicitCode, Product product) {
@@ -975,10 +997,17 @@ public class ProductServiceImpl implements ProductService {
 
     private void ensureProductBusinessCodeAvailable(Product product, Long excludedProductId) {
         if (StringUtils.hasText(product.getProductSpecificCode()) && "product_line".equals(product.getProductType())) {
+            if (product.getProductSpecificCode().indexOf('O') >= 0) {
+                throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR, "产品特定编码不能包含字母 O");
+            }
             if (masterDataJdbc != null && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
                 masterDataJdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "product-specific:" + product.getProductSpecificCode());
             ensureProductFieldAvailable(Product::getProductSpecificCode, product.getProductSpecificCode(), excludedProductId,
                 "productSpecificCode already exists: " + product.getProductSpecificCode());
+            if (excludedProductId != null && masterDataJdbc != null && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                && Boolean.TRUE.equals(masterDataJdbc.queryForObject("select exists(select 1 from plm_product_specific_code_registry where specific_code=? and state in ('reserved','referenced') and product_id is distinct from ?::bigint)", Boolean.class, product.getProductSpecificCode(), excludedProductId))) {
+                throw new BusinessException(ErrorCodeConstants.CODE_CONFLICT, "产品特定编码已被 PLM 编码台账占用: " + product.getProductSpecificCode());
+            }
         }
         if (StringUtils.hasText(product.getFinishedProductCode())) {
             ensureProductFieldAvailable(Product::getFinishedProductCode, product.getFinishedProductCode(), excludedProductId,

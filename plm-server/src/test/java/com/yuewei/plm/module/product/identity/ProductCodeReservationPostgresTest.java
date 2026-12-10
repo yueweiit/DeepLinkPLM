@@ -45,6 +45,7 @@ class ProductCodeReservationPostgresTest {
                 timeline_current_confirmed boolean default false,timeline_confirmed_node_key text);
             create table plm_product_mold_code(product_id bigint,product_specific_code text,mold_code text);
             create table plm_mold_code_source(product_specific_code text,mold_code text,approval_instance_id text);
+            create table plm_product_code_history(specific_code text not null);
             create table plm_mold_application(external_instance_id text,product_line_id bigint,project_id bigint,generated_codes text);
             create table plm_inventory(inventory_code text,product_id bigint);
             create table plm_product_development_event(event_id bigserial primary key,product_id bigint,kind text,data jsonb,
@@ -61,7 +62,7 @@ class ProductCodeReservationPostgresTest {
         if(jdbc!=null&&schema!=null&&schema.matches("identity_[a-f0-9]{32}"))jdbc.execute("drop schema "+schema+" cascade");
     }
     @BeforeEach void setup(){
-        jdbc.execute("truncate plm_product,plm_product_code_reservation,plm_product_mold_code,plm_mold_code_source,plm_mold_application,plm_inventory,plm_product_development_event cascade");
+        jdbc.execute("truncate plm_product,plm_product_code_reservation,plm_product_mold_code,plm_mold_code_source,plm_product_code_history,plm_mold_application,plm_inventory,plm_product_development_event cascade");
         access=mock(PilotAccessService.class);when(access.actor()).thenReturn(new CurrentUser(1L,"tester","Tester",false));
         store=new DevelopmentWorkflowStore(jdbc,new ObjectMapper());service=new ProductCodeReservationService(jdbc,access,store);
         project(1);project(2);
@@ -168,6 +169,9 @@ class ProductCodeReservationPostgresTest {
         assertThatThrownBy(()->run(()->service.confirmForFinalShipment(early,"tester"))).hasMessageContaining("最终发模");
     }
     @Test void historicalAndUnknownSourceEvidenceStayOccupied(){
+        jdbc.update("insert into plm_product_code_history(specific_code) values('AF')");
+        assertThat(service.occupied("AF",1L)).isTrue();
+        assertThatThrownBy(()->propose(1,"NAF")).hasMessageContaining("已被占用");
         jdbc.update("insert into plm_product(product_id,deleted_flag,status,product_code_prefix) values(3,1,'archived','AB')");
         assertThatThrownBy(()->propose(1,"NAB")).hasMessageContaining("已被占用");
         jdbc.update("insert into plm_mold_code_source(mold_code) values('MAC100185')");

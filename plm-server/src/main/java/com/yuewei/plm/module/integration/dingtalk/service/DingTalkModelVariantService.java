@@ -35,12 +35,14 @@ import com.yuewei.plm.module.workflow.service.WorkflowTemplateService;
 import com.yuewei.plm.repository.ProductRepository;
 import com.yuewei.plm.repository.entity.BaseEntity;
 import com.yuewei.plm.repository.entity.Product;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -65,6 +67,8 @@ public class DingTalkModelVariantService {
     private final ProductMoldCodeService productMoldCodeService;
     private final ProcessRouteInheritanceService processRouteInheritanceService;
     private final BomInheritanceService bomInheritanceService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private UnifiedDingTalkCodingService unifiedCoding;
 
     @Transactional
     public DingTalkModelVariantResultVO receive(DingTalkModelVariantReceiveDTO dto) {
@@ -78,6 +82,10 @@ public class DingTalkModelVariantService {
         if (!"approved".equals(dto.getApprovalStatus())) throw validation("钉钉审批未通过，不能创建项目");
         Product parent = resolveParentProduct(dto);
         if (!isUsableProductLine(parent)) throw validation("来源产品不存在或状态不允许作为新型号来源");
+        if (usesUnifiedV2(dto)) {
+            resolveV2PhoneIdentity(dto);
+            resolveV2MoldCodes(dto, parent);
+        }
         List<ProductProductionColorDecision> decisions = safe(colorDecisionRepository.selectList(new LambdaQueryWrapper<ProductProductionColorDecision>()
             .eq(ProductProductionColorDecision::getProductId, parent.getProductId()).eq(ProductProductionColorDecision::getSelectedFlag, 1)
             .eq(ProductProductionColorDecision::getStatus, "confirmed").eq(ProductProductionColorDecision::getDeletedFlag, 0)));
@@ -137,6 +145,12 @@ public class DingTalkModelVariantService {
         if (!isUsableProductLine(parent) && StringUtils.hasText(productSpecificCode)) {
             parent = findReleasedProductLineBySpecificCode(productSpecificCode);
         }
+        if (parent == null && usesUnifiedV2(dto)) {
+            if (unifiedCoding == null) throw new BusinessException(50301, "PLM 统一编码服务暂不可用");
+            Map<String, Object> line = unifiedCoding.resolveProductLine(
+                dto.getTipo(), dto.getParentProductId(), dto.getProductSpecificCode());
+            parent = productRepository.selectById(((Number) line.get("productLineId")).longValue());
+        }
         if (parent == null) {
             if (StringUtils.hasText(productSpecificCode)) {
                 throw validation("模具编码未匹配到系统已有来源产品: " + productSpecificCode);
@@ -145,6 +159,65 @@ public class DingTalkModelVariantService {
         }
         dto.setParentProductId(parent.getProductId());
         return parent;
+    }
+
+    private boolean usesUnifiedV2(DingTalkModelVariantReceiveDTO dto) {
+        return dto.getCodeRuleVersion() != null && dto.getCodeRuleVersion() >= 2;
+    }
+
+    private void resolveV2PhoneIdentity(DingTalkModelVariantReceiveDTO dto) {
+        if (unifiedCoding == null) throw new BusinessException(50301, "PLM 统一编码服务暂不可用");
+        Map<String, Object> phone = unifiedCoding.resolvePhone(new UnifiedDingTalkCodingService.PhoneRequest(
+            codingRequestId("phone", dto), dto.getModel(), dto.getPhoneModelCode(), dto.getIsNewModel(),
+            dto.getPhoneBrandName(), dto.getNetworkType()));
+        if (!"ready".equals(Objects.toString(phone.get("status"), ""))) {
+            throw validation(Objects.toString(phone.get("reason"), "手机型号未能通过 PLM 主数据核验"));
+        }
+        String code = Objects.toString(phone.get("phoneModelCode"), "");
+        Object phoneId = phone.get("phoneModelId");
+        if (!code.matches("[0-9]{4}") || !(phoneId instanceof Number)) {
+            throw validation("PLM 手机型号资料缺少标准手机ID或四位编码");
+        }
+        if (dto.getPhoneModelMemberId() != null
+            && dto.getPhoneModelMemberId().longValue() != ((Number) phoneId).longValue()) {
+            throw validation("钉钉标准手机ID与型号名称解析结果不一致");
+        }
+        dto.setPhoneModelMemberId(((Number) phoneId).longValue());
+        dto.setPhoneModelCode(code);
+    }
+
+    private void resolveV2MoldCodes(DingTalkModelVariantReceiveDTO dto, Product parent) {
+        String intent = StringUtils.hasText(dto.getMoldIntent()) ? dto.getMoldIntent().trim() : "new";
+        List<String> submitted = businessCodeGenerator.splitCodes(dto.getMoldCodes());
+        Map<String, Object> result = unifiedCoding.reserveMold(new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            codingRequestId("mold", dto), dto.getTipo(), dto.getModel(), dto.getModel(), parent.getProductId(),
+            dto.getPhoneModelMemberId(), dto.getPhoneModelCode(), false, dto.getNetworkType(), intent,
+            dto.getHoleType(), dto.getStructureDescription(), dto.getRelationId(), dto.getRelationVersion(),
+            dto.getMaterialCodes(), null, null, submitted, 2));
+        if (!Set.of("new", "reuse").contains(Objects.toString(result.get("resolutionStatus"), ""))) {
+            throw validation(Objects.toString(result.get("reason"), "模具编码未能通过 PLM 核验"));
+        }
+        List<String> resolvedCodes = ProductBusinessCodeGenerator.splitCompleteMoldCodes(
+            Objects.toString(result.get("generatedCodes"), ""));
+        if (resolvedCodes.isEmpty()) throw validation("PLM 统一编码服务未返回完整模具编码");
+        if (!submitted.isEmpty() && !new java.util.TreeSet<>(submitted).equals(new java.util.TreeSet<>(resolvedCodes))) {
+            throw validation("钉钉提交的模具编码与 PLM 主数据或共模关系核验结果不一致");
+        }
+        dto.setMoldCodes(String.join(" / ", resolvedCodes));
+        Object materials = result.get("materialCodes");
+        if (materials instanceof List<?> values) {
+            dto.setMaterialCodes(values.stream().map(Objects::toString).toList());
+        }
+        Object relationId = result.get("relationId");
+        if (relationId instanceof Number number) dto.setRelationId(number.longValue());
+        Object relationVersion = result.get("relationVersion");
+        if (relationVersion instanceof Number number) dto.setRelationVersion(number.longValue());
+    }
+
+    private String codingRequestId(String kind, DingTalkModelVariantReceiveDTO dto) {
+        String approvalId = externalInstanceId(dto);
+        return UUID.nameUUIDFromBytes(("dingtalk:model-variant:" + kind + ":" + approvalId)
+            .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     private Product findReleasedProductLineBySpecificCode(String productSpecificCode) {
@@ -286,7 +359,8 @@ public class DingTalkModelVariantService {
             parent.getProductCodePrefix(),
             project.getProductCodePrefix()
         )));
-        project.setPhoneModelCode(normalizeCompactCode(firstText(dto.getPhoneModelCode(), deriveFourDigitCode(dto.getModel()))));
+        project.setPhoneModelMemberId(dto.getPhoneModelMemberId());
+        project.setPhoneModelCode(normalizePhoneModelCode(dto.getPhoneModelCode()));
         String inheritedSingleColorCode = decisions != null && decisions.size() == 1
             ? decisions.get(0).getColorCode()
             : null;
@@ -460,16 +534,12 @@ public class DingTalkModelVariantService {
         String normalized = normalizeCode(value);
         return StringUtils.hasText(normalized) ? normalized.replace("-", "") : null;
     }
-    private String deriveFourDigitCode(String value) {
+    private String normalizePhoneModelCode(String value) {
         String normalized = normalizeCompactCode(value);
-        if (!StringUtils.hasText(normalized)) {
-            return null;
+        if (StringUtils.hasText(normalized) && !normalized.matches("[0-9]{4}")) {
+            throw validation("手机型号编码须为 PLM 主数据中的四位数字");
         }
-        String digits = normalized.replaceAll("\\D", "");
-        if (digits.length() >= 4) {
-            return digits.substring(digits.length() - 4);
-        }
-        return null;
+        return normalized;
     }
     private String firstText(String... values) {
         for (String value : values) {

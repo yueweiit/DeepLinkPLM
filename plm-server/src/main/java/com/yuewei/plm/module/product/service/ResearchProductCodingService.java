@@ -174,7 +174,6 @@ public class ResearchProductCodingService {
         var ids = new ArrayList<Long>();
         var generated = new ArrayList<String>();
         var productRows = new ArrayList<Map<String,Object>>();
-        var createdProductIds = new LinkedHashSet<Long>();
         var options = operationOptions();
         result.put("operationOptions", options);
         var application = applicationId == null ? Map.<String,Object>of() : jdbc.queryForMap("""
@@ -210,14 +209,12 @@ public class ResearchProductCodingService {
             if (variantDraft == null) { fields.add("manufacturingSpecification"); messages.add("原项目的型号、孔型或结构存在身份或历史编码冲突，已保留原记录，请核对制造归属"); }
             else {
                 Product variant = variantDraft.product();
-                if (variantDraft.created()) createdProductIds.add(variant.getProductId());
                 for (var color : scopedColors) {
                     var skuDraft = production.researchSkuDraft(variant, color, selectedOperation, actor);
                     if (skuDraft == null) { fields.add("productCodes"); messages.add("型号 " + phone.get("code_value") + "／标准色 " + color.getCodeValue() + " 已有不同编码或全局冲突，原码保留"); }
                     else {
                         Product sku = skuDraft.product();
-                        if (skuDraft.created()) createdProductIds.add(sku.getProductId());
-                        else {
+                        if (!skuDraft.created()) {
                             access.requireProduct(sku.getProductId());
                             ProductMoldLifecycleService.requireActive(jdbc, "product", sku.getProductId());
                         }
@@ -230,10 +227,6 @@ public class ResearchProductCodingService {
                     }
                 }
             }
-        }
-        if (!createdProductIds.isEmpty() && !access.access().allObjects()) {
-            long actorId = access.actorId();
-            for (Long productId : createdProductIds) jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?) on conflict do nothing", actorId, productId);
         }
         result.put("status", fields.isEmpty() ? "ready" : "pending");
         result.put("missingFields", fields.stream().distinct().toList());

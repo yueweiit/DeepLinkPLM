@@ -737,6 +737,7 @@ export default {
   '工程资料': 'Documentación técnica', '图纸与 3D 文件': 'Planos y archivos 3D', 'BOM 管理': 'Lista de materiales', '工艺管理': 'Procesos',
   '费用管理': 'Costos', '模具成本预算': 'Presupuesto de moldes', '开发费用归集': 'Gastos de desarrollo',
   '基础资料': 'Datos maestros', '产品平台与型号': 'Plataformas y modelos', '模具管理': 'Moldes', '手机编码': 'Códigos de teléfono',
+  '产品平台': 'Plataforma de producto', '型号': 'Modelo', '新增产品平台': 'Crear plataforma de producto', '成品 SKU': 'SKU de producto terminado',
   '物料库存': 'Inventario', '供应商管理': 'Proveedores', '客户管理': 'Clientes', '颜色编码': 'Códigos de color',
   '报表中心': 'Informes', '项目周期': 'Plazos de proyecto', '预算与实际': 'Presupuesto y costo real', '试点评估': 'Evaluación piloto',
   '系统管理': 'Administración', '账号与权限': 'Usuarios y permisos', '系统日志': 'Registro del sistema', '流程配置': 'Flujos',

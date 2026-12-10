@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.code.service;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.common.security.CurrentUserContext;
@@ -84,8 +85,8 @@ class PhoneModelReviewLocalIntegrationTest {
     @Test void partiallyAuthorizedGroupCannotExposeOrConfirmItsHiddenReferences() {
         long hidden=project("Hidden historical alias");long uid=jdbc.queryForObject("select max(user_id)+100 from sys_user",Long.class);
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",uid,"review-"+uid,"Review engineer","review-"+uid,"review-"+uid,"Review engineer");
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\"]'::jsonb,false,'it','it')",uid);jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('engineering',?)",uid);
-        for(long id:List.of(first,second))jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",uid,id);
+        grant(jdbc,uid,"internal",List.of("collaboration:view"),List.of("engineering"),false);
+        for(long id:List.of(first,second))include(jdbc,uid,"product",id);
         CurrentUserContext.set(new CurrentUser(uid,"forged-admin","forged-admin",true));var limited=group();assertThat(limited.canReview()).isFalse();assertThat(limited.references()).extracting(PhoneModelReviewVO.Reference::projectId).doesNotContain(hidden);
         assertThatThrownBy(()->service.confirm(new PhoneModelReviewConfirmDTO("code_many_names",code,limited.sourceDigest(),"same_phone_alias","核对依据",null,null),null)).hasMessageContaining("未授权项目");
     }

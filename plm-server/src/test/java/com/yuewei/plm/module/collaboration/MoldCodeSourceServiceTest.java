@@ -26,7 +26,7 @@ class MoldCodeSourceServiceTest {
     }
     @Test void sourcePageUsesConstantBatchQueriesRegardlessOfRowCount() {
         var jdbc=mock(JdbcTemplate.class);var collaboration=mock(CollaborationService.class);
-        var service=new MoldCodeSourceService(jdbc,new ObjectMapper(),collaboration);
+        var service=new MoldCodeSourceService(jdbc,new ObjectMapper(),collaboration,mock(com.yuewei.plm.module.pilot.PilotAccessService.class));
         when(jdbc.queryForObject(anyString(),eq(Long.class),any(Object[].class))).thenReturn(500L);
         when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(java.util.stream.IntStream.range(0,50).mapToObj(i->Map.<String,Object>of("source_code_id",i,"mold_code","MBA200052")).toList());
         var page=service.page(new MoldCodeSourceTypes.Query());

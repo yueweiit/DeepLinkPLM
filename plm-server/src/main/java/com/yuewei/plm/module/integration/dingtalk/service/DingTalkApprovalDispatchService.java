@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -85,10 +86,19 @@ public class DingTalkApprovalDispatchService {
         dto.setApprovalStatus(source.getApprovalStatus());
         dto.setParentProductId(optionalLong(source.getForm(), "parentProductId", "parent_product_id", "来源产品ID", "父产品ID"));
         dto.setModel(requiredText(source.getForm(), "model", "modelos", "Modelos 型号", "型号"));
+        dto.setNetworkType(text(source.getForm(), "networkType", "网络制式", "手机网络制式"));
         dto.setTipo(requiredText(source.getForm(), "tipo", "Tipo 类型", "产品类型", "类型"));
         dto.setMoldMarking(text(source.getForm(), "moldMarking", "Selle en el molde 模具印字", "模具印字"));
         dto.setProductSpecificCode(text(source.getForm(), "productSpecificCode", "产品特定编码"));
+        dto.setPhoneModelMemberId(optionalLong(source.getForm(), "phoneModelMemberId", "phoneModelId", "标准手机型号ID"));
+        dto.setPhoneBrandName(text(source.getForm(), "phoneBrandName", "brandName", "手机品牌", "品牌"));
         dto.setPhoneModelCode(text(source.getForm(), "phoneModelCode", "手机型号编码"));
+        dto.setIsNewModel(booleanValue(source.getForm(), "isNewModel", "newModel", "是否新型号", "是否是新型号"));
+        dto.setCodeRuleVersion(optionalInteger(source.getForm(), "codeRuleVersion", "编码规则版本"));
+        dto.setMoldIntent(text(source.getForm(), "moldIntent", "开模方式"));
+        dto.setStructureDescription(text(source.getForm(), "structureDescription", "结构说明"));
+        dto.setRelationId(optionalLong(source.getForm(), "relationId", "共模关系ID"));
+        dto.setRelationVersion(optionalLong(source.getForm(), "relationVersion", "共模关系版本"));
         dto.setMaterialCodes(list(source.getForm(), "materialCodes", "材质编码"));
         dto.setMoldCodes(text(source.getForm(), "moldCodes", "generatedCode", "生成的编码", "模具编码"));
         dto.setPriority(text(source.getForm(), "priority", "优先级"));
@@ -117,6 +127,17 @@ public class DingTalkApprovalDispatchService {
         putIfMissing(form, "model", source.getModel());
         putIfMissing(form, "moldMarking", source.getMoldMarking());
         putIfMissing(form, "moldCodes", source.getMoldCodes());
+        putIfMissing(form, "isNewModel", source.getIsNewModel());
+        putIfMissing(form, "networkType", source.getNetworkType());
+        putIfMissing(form, "phoneBrandName", source.getPhoneBrandName());
+        putIfMissing(form, "phoneModelMemberId", source.getPhoneModelMemberId());
+        putIfMissing(form, "productSpecificCode", source.getProductSpecificCode());
+        putIfMissing(form, "phoneModelCode", source.getPhoneModelCode());
+        putIfMissing(form, "codeRuleVersion", source.getCodeRuleVersion());
+        putIfMissing(form, "moldIntent", source.getMoldIntent());
+        putIfMissing(form, "structureDescription", source.getStructureDescription());
+        putIfMissing(form, "relationId", source.getRelationId());
+        putIfMissing(form, "relationVersion", source.getRelationVersion());
         putIfMissing(form, "generatedCode", source.getGeneratedCode());
         putIfMissing(form, "expectedDeliveryDate", source.getExpectedDeliveryDate());
         putIfMissing(form, "productName", source.getProductName());
@@ -149,6 +170,15 @@ public class DingTalkApprovalDispatchService {
 
     private boolean hasValue(Object value) {
         return value != null && (!(value instanceof String text) || StringUtils.hasText(text));
+    }
+
+    private Boolean booleanValue(Map<String, Object> form, String... keys) {
+        String value = text(form, keys);
+        if (!StringUtils.hasText(value)) return null;
+        String normalized = value.trim().toLowerCase(java.util.Locale.ROOT);
+        if (Set.of("true", "1", "yes", "y", "是", "新型号", "si", "sí").contains(normalized)) return true;
+        if (Set.of("false", "0", "no", "n", "否", "旧型号", "否，新型号").contains(normalized)) return false;
+        return null;
     }
 
     private String text(Map<String, Object> form, String... keys) {
@@ -196,6 +226,16 @@ public class DingTalkApprovalDispatchService {
             return Long.valueOf(value);
         } catch (NumberFormatException ex) {
             throw validation("钉钉审批表字段不是有效数字: " + String.join("/", keys));
+        }
+    }
+
+    private Integer optionalInteger(Map<String, Object> form, String... keys) {
+        String value = text(form, keys);
+        if (!StringUtils.hasText(value)) return null;
+        try {
+            return Integer.valueOf(value);
+        } catch (NumberFormatException ex) {
+            throw validation("钉钉审批表字段不是有效版本号: " + String.join("/", keys));
         }
     }
 

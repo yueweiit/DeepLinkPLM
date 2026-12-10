@@ -50,6 +50,16 @@ public final class MoldEngineeringPlan {
     static boolean includesPhone(Map<String,Object> application,long phone) {
         var plan=from(application);return present(plan)?phones(plan).contains(phone):Objects.equals(application.get("phoneModelId"),phone);
     }
+    static boolean hasCompleteScope(JsonNode plan) {
+        var specifications=plan.path("specifications");
+        if(!specifications.isArray()||specifications.isEmpty())return false;
+        for(var spec:specifications) {
+            String hole=spec.path("holeType").asText();
+            if(spec.path("phoneModelIds").isEmpty()||hole.isBlank()
+                ||"other".equals(hole)&&spec.path("structureDescription").asText().isBlank())return false;
+        }
+        return true;
+    }
     static boolean overlaps(JsonNode plan,Map<String,Object> application) {
         var prior=from(application);
         if(!present(prior)) {

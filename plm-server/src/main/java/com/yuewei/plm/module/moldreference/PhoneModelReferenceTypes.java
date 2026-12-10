@@ -28,7 +28,11 @@ public final class PhoneModelReferenceTypes {
     }
     public record CreatePhone(@NotNull @Positive Long brandId, @NotBlank @Size(max=256) String modelName,
                               @Size(max=30) List<@NotBlank @Size(max=256) String> aliases,
-                              @Positive Long codeItemId) {}
+                              @Positive Long codeItemId, @Size(max=16) String networkType) {
+        public CreatePhone(Long brandId,String modelName,List<String> aliases,Long codeItemId) {
+            this(brandId,modelName,aliases,codeItemId,null);
+        }
+    }
     public record NewCodePhone(@NotNull @Positive Long brandId, @Positive Long phoneModelId,
                                @Size(max=256) String modelName) {}
     public record CodeSelectionLink(@NotNull @Positive Long codeItemId,@NotBlank String codeValue,@NotBlank String codeName) {}

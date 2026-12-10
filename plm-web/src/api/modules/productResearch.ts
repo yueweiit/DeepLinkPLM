@@ -129,6 +129,7 @@ export interface ProductResearchDetail extends DevelopmentProfileInput {
   developmentMode?:string;
   lockStatus?: string;
   canWrite: boolean;
+  canFinanceRead?: boolean;
   canFinanceWrite?: boolean;
   rounds: DevelopmentRound[];
   materials: DevelopmentMaterial[];

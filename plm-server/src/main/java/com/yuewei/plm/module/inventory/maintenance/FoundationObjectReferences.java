@@ -20,7 +20,7 @@ public class FoundationObjectReferences {
   Map<String,List<Map<String,Object>>> tables=new LinkedHashMap<>();for(var c:schemas){String t=s(c.get("table_name"));if(t.matches("plm_[a-z0-9_]+"))tables.computeIfAbsent(t,k->new ArrayList<>()).add(c);}
   var groups=new LinkedHashMap<String,Map<String,Object>>();boolean used=false,restricted=false;var seen=new HashSet<String>();
   for(var e:tables.entrySet()){
-   String table=e.getKey();if(Set.of("plm_inventory","plm_material_group","plm_customer","plm_operation_log","plm_partner_create_request","plm_pilot_scope","plm_supplier_profile").contains(table))continue;
+   String table=e.getKey();if(Set.of("plm_inventory","plm_material_group","plm_customer","plm_operation_log","plm_partner_create_request","plm_supplier_profile").contains(table))continue;
    var tableCodes=new ArrayList<>(codes);if(kind.equals("inventory")&&table.contains("bom"))tableCodes.addAll(List.of("item_code","itemCode","child_code_normalized","output_inventory_code"));
    var predicates=new ArrayList<String>();var args=new ArrayList<Object>();
    for(var c:e.getValue()){

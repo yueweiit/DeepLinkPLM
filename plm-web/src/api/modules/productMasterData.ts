@@ -3,7 +3,10 @@ import type {MasterDataInspection,MasterDataLifecycleAction,MasterDataLifecycleI
 import type {ProductIdentity} from './productResearch'
 export interface ProductMasterRecord {id:number;name:string;code:string;productType:'product_line'|'model_variant'|'sku';parentProductId?:number|null;productSpecificCode?:string|null;productIdentity?:ProductIdentity;phoneModelId?:number|null;model?:string|null;material?:string|null;remark?:string|null;sourceSystem?:string|null;sourceOwned:boolean;projectKind?:string|null;editingPath?:string;status:'active'|'inactive';version:number;canMaintain:boolean}
 export interface ProductMasterInput {productName:string;productType:'product_line'|'model_variant'|'sku';parentProductId?:number|null;productCode?:string;productSpecificCode?:string|null;phoneModelId?:number|null;model?:string|null;material?:string|null;remark?:string|null;version:number;requestId:string;reason:string}
-export async function getProductMasters(keyword='',page=1,size=50):Promise<PageResponse<ProductMasterRecord>> {return unwrapPage(await request.get('/products/master-data',{params:{keyword,page,size}}))}
+export type ProductMasterGroup = 'platform' | 'model'
+export async function getProductMasters(keyword='',page=1,size=50,group?:ProductMasterGroup):Promise<PageResponse<ProductMasterRecord>> {
+  return unwrapPage(await request.get('/products/master-data',{params:{keyword,page,size,group}}))
+}
 export async function getProductMaster(id:number):Promise<ProductMasterRecord>{return unwrapResponse(await request.get(`/products/master-data/${id}`))}
 export async function saveProductMaster(id:number|undefined,input:ProductMasterInput):Promise<ProductMasterRecord>{return unwrapResponse(await(id?request.put(`/products/master-data/${id}`,input):request.post('/products/master-data',input)))}
 export async function inspectProductMaster(id:number|string):Promise<MasterDataInspection>{return unwrapResponse(await request.get(`/products/${id}/master-data-references`))}

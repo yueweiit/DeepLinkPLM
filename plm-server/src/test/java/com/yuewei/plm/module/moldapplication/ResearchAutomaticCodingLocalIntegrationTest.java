@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.moldapplication;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -514,9 +515,8 @@ class ResearchAutomaticCodingLocalIntegrationTest {
     private long useScopedEngineer() {
         String username="qa-scoped-"+UUID.randomUUID();
         long engineer=fixture.jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'受限工程师','受限工程师',false,'active') returning user_id",Long.class,username,username,username);
-        fixture.jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic',?::jsonb,false,'it','it')",engineer,fixture.repo.json(com.yuewei.plm.module.pilot.PilotAccessService.ROLE_PERMISSIONS.get("domestic")));
-        fixture.jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('engineering',?)",engineer);
-        fixture.jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",engineer,project);
+        grant(fixture.jdbc,engineer,"internal",List.of("project:view","product:view","collaboration:view","mold-application:convert"),List.of("engineering"),false);
+        include(fixture.jdbc,engineer,"product",project);
         com.yuewei.plm.common.security.CurrentUserContext.set(new com.yuewei.plm.common.security.CurrentUser(engineer,username,"受限工程师",false));
         assertThat(fixture.access.access().allObjects()).isFalse();assertThat(fixture.access.canMaintainEngineeringData()).isTrue();
         return engineer;
@@ -528,7 +528,6 @@ class ResearchAutomaticCodingLocalIntegrationTest {
         var before=identities();long engineer=useScopedEngineer();
         assertThatThrownBy(()->fixture.access.requireProduct(variant)).hasMessageContaining("未获授权");
         assertThatThrownBy(()->productCoding.provision(project,fixture.phoneModel,fixture.id(row),"QA 受限续办","large","")).hasMessageContaining("未获授权");
-        assertThat(count("select count(*) from plm_pilot_scope where user_id=? and entity_type='product' and entity_id in (select product_id from plm_product where parent_product_id=? or parent_product_id in (select product_id from plm_product where parent_product_id=?))",engineer,project,project)).isZero();
         assertThat(identities()).isEqualTo(before);noProductionFacts();
     }
 
@@ -537,11 +536,10 @@ class ResearchAutomaticCodingLocalIntegrationTest {
         long variant=fixture.jdbc.queryForObject("select product_id from plm_product where parent_product_id=? and product_type='model_variant'",Long.class,project);
         long sku=fixture.jdbc.queryForObject("select product_id from plm_product where parent_product_id=? and product_type='sku'",Long.class,variant);
         var before=identities();long engineer=useScopedEngineer();
-        fixture.jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",engineer,variant);
+        include(fixture.jdbc,engineer,"product",variant);
         assertThatCode(()->fixture.access.requireProduct(variant)).doesNotThrowAnyException();
         assertThatThrownBy(()->fixture.access.requireProduct(sku)).hasMessageContaining("未获授权");
         assertThatThrownBy(()->productCoding.provision(project,fixture.phoneModel,fixture.id(row),"QA 受限续办","large","")).hasMessageContaining("未获授权");
-        assertThat(count("select count(*) from plm_pilot_scope where user_id=? and entity_type='product' and entity_id=?",engineer,sku)).isZero();
         assertThat(identities()).isEqualTo(before);noProductionFacts();
     }
 
@@ -578,11 +576,13 @@ class ResearchAutomaticCodingLocalIntegrationTest {
 
     @Test void aScopedEngineerCanReadOnlyTheGeneratedIdentitiesForTheAuthorizedProject() {
         long engineer=useScopedEngineer();
+        grant(fixture.jdbc,engineer,"internal",List.of("project:view","product:view","collaboration:view","mold-application:convert"),List.of("engineering"),false);
+        fixture.jdbc.update("insert into plm_permission_project_member(project_id,user_id) values(?,?)",project,engineer);
         var row=application(fixture.phoneModel,List.of("10","20"),"4030");agree(row);var built=sync(row);
         assertThat(built).containsEntry("projectId",project).containsEntry("provisioningStatus","ready");
         var generated=fixture.jdbc.queryForList("select product_id from plm_product where parent_product_id=? or parent_product_id in (select product_id from plm_product where parent_product_id=?) order by product_id",Long.class,project,project);
         assertThat(generated).hasSize(2);
-        for(long id:generated){assertThatCode(()->fixture.access.requireProduct(id)).doesNotThrowAnyException();assertThat(count("select count(*) from plm_pilot_scope where user_id=? and entity_type='product' and entity_id=?",engineer,id)).isEqualTo(1);}
+        for(long id:generated){assertThatCode(()->fixture.access.requireProduct(id)).doesNotThrowAnyException();}
         assertThatThrownBy(()->fixture.access.requireProduct(50L)).hasMessageContaining("未获授权");
         long otherModel=fixture.jdbc.queryForObject("select product_id from plm_product where product_type='model_variant' and parent_product_id<>? and deleted_flag=0 order by product_id limit 1",Long.class,project);
         assertThatThrownBy(()->fixture.access.requireProduct(otherModel)).hasMessageContaining("未获授权");

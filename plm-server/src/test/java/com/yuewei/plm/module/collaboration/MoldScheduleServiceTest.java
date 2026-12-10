@@ -58,11 +58,11 @@ class MoldScheduleServiceTest {
     }
     @Test void saveReusesTheSingleOriginalValueConflictAndAuditEngine() {
         var patch=new RowPatch("mold_set",7,List.of(new CellChange("forecastFactoryDate",json.nullNode(),json.valueToTree("2026-10-20"),"预测更新")));
-        var dto=new BatchSave(List.of(patch));var result=new RowResult("mold_set",7,"conflict","原值冲突",List.of(),null);when(collaboration.save(dto,null)).thenReturn(List.of(result));assertThat(service.save(dto,null)).containsExactly(result);verify(access).requireMold(7);verify(collaboration).save(dto,null);verifyNoInteractions(jdbc);
+        var dto=new BatchSave(List.of(patch));var result=new RowResult("mold_set",7,"conflict","原值冲突",List.of(),null);when(collaboration.save(dto,null,"schedule:write")).thenReturn(List.of(result));assertThat(service.save(dto,null)).containsExactly(result);verify(access).requireMold(7);verify(collaboration).save(dto,null,"schedule:write");verifyNoInteractions(jdbc);
     }
     @Test void mobileActionAllowlistRejectsWrongColumnsAndKeepsArrivalSeparateFromShipping() {
         var bad=new RowPatch("mold_set",7,List.of(new CellChange("plannedMoldDeliveryDate",json.nullNode(),json.valueToTree("2026-10-20"),null)));assertThatThrownBy(()->service.saveScopedTask("arrival",bad,null)).isInstanceOf(BusinessException.class).hasMessageContaining("未授权字段");verify(collaboration,never()).save(any(),any());
-        var good=new RowPatch("mold_set",7,List.of(new CellChange("pcSignedDate",json.nullNode(),json.valueToTree("2026-10-20"),null)));when(collaboration.save(any(),any())).thenReturn(List.of(new RowResult("mold_set",7,"saved","saved",List.of(),null)));assertThat(service.saveScopedTask("arrival",good,null).status()).isEqualTo("saved");verify(access,times(2)).requirePermission("task:arrival");
+        var good=new RowPatch("mold_set",7,List.of(new CellChange("pcSignedDate",json.nullNode(),json.valueToTree("2026-10-20"),null)));when(collaboration.save(any(),any(),eq("task:arrival"))).thenReturn(List.of(new RowResult("mold_set",7,"saved","saved",List.of(),null)));assertThat(service.saveScopedTask("arrival",good,null).status()).isEqualTo("saved");verify(access,times(2)).requirePermission("task:arrival");
         var country=new RowPatch("mold_set",7,List.of(new CellChange("actualMexicoArrivalDate",json.nullNode(),json.valueToTree("2026-10-20"),null)));
         assertThatThrownBy(()->service.saveScopedTask("ship",country,null)).isInstanceOf(BusinessException.class).hasMessageContaining("未授权字段");
     }
@@ -100,6 +100,6 @@ class MoldScheduleServiceTest {
         verify(jdbc).query(sql.capture(),any(RowMapper.class),arguments.capture());
         assertThat(sql.getValue()).contains("coalesce(t.activated,false)","s.mold_set_id=7","i.item_id=?","t.owner_id=?","t.task_group in ('logistics')","coalesce(task_platform.product_name,i.style_name) style_name","coalesce(current_phones.current_models,case","current_phones.mold_set_id=s.mold_set_id","plm_collaboration_phone_set_compatibility","来源申请，适配待确认","待核对：","task_phone.code_item_id=i.phone_model_code_item_id","task_platform.product_name,task_phone.code_name,current_phones.current_models,t.title","order by overdue desc,t.due_date asc nulls last,s.mold_set_id,t.task_key limit ? offset ?").doesNotContain("t.category=?","task_phone.status='enabled'");
         assertThat(arguments.getValue()).containsExactly(9L,"%计划%",3L,20,20L);verifyNoInteractions(repository);
-        when(collaboration.options()).thenReturn(Map.of());assertThat(service.options()).containsEntry("taskDefinitions",MoldSchedulePolicy.definitions());
+        when(collaboration.optionsFor("schedule:read")).thenReturn(Map.of());assertThat(service.options()).containsEntry("taskDefinitions",MoldSchedulePolicy.definitions());
     }
 }

@@ -55,7 +55,7 @@ class ProductStageReadinessTest {
         when(access.actor()).thenReturn(new com.yuewei.plm.common.security.CurrentUser(7L,"developer","工程师",false));
         service.confirmStage(42L,"LAUNCH_DRAWING",3L);
         assertThat(DevelopmentWorkflowStore.map(state.get("stage2Basis"))).containsEntry("references",List.of()).containsEntry("phoneModelIds",List.of(10L));
-        verify(store).check(state,3L);verify(store).save(42L,state);verify(access).requirePermission("documents:write");
+        verify(store).check(state,3L);verify(store).save(42L,state);verify(access).requirePermission("project:write");
     }
     @Test void absentDrawingDoesNotHideMissingPrototypeReceiptOrTurnItIntoAPassedGate()throws Exception{
         var state=state(3,false);doReturn(List.of()).when(service).allRounds(42L);

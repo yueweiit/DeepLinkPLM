@@ -46,10 +46,12 @@ class ProductServiceImplTest {
 
     private record ResearchIdentityFixture(ProductServiceImpl service,ProductRepository products,Product product,
                                            OperationLogService audit,com.yuewei.plm.module.pilot.PilotAccessService access,
+                                           com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService registry,
                                            com.yuewei.plm.module.project.development.ProductDevelopmentService development) {}
     private ResearchIdentityFixture researchIdentityFixture(String code) {
         var products=mock(ProductRepository.class);var audit=mock(OperationLogService.class);
         var access=mock(com.yuewei.plm.module.pilot.PilotAccessService.class);
+        var registry=mock(com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService.class);
         var development=mock(com.yuewei.plm.module.project.development.ProductDevelopmentService.class);
         var product=new Product();product.setProductId(42L);product.setProductCode("PRD-RESEARCH-0042");
         product.setProductName("透甲2.0");product.setProductType("product_line");product.setDevelopmentMode("launch_v1");
@@ -62,8 +64,9 @@ class ProductServiceImplTest {
             mock(ProductReleaseGateValidator.class),mock(BomInheritanceService.class),mock(ProcessRouteInheritanceService.class),
             mock(ProductProductionColorDecisionRepository.class),mock(ProductVariantColorRepository.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service,"pilotAccessService",access);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"codeRegistry",registry);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"productDevelopmentService",development);
-        return new ResearchIdentityFixture(service,products,product,audit,access,development);
+        return new ResearchIdentityFixture(service,products,product,audit,access,registry,development);
     }
     private ProductUpdateDTO researchIdentityDto(String code) {
         var dto=new ProductUpdateDTO();dto.setUpdatedBy("client-claimed-updater");dto.setProductSpecificCode(code);return dto;
@@ -71,6 +74,8 @@ class ProductServiceImplTest {
 
     @Test void automaticResearchIdentityUsesTheFirstUnusedPrefixAndPreservesTheOriginalProjectAndStage() {
         var f=researchIdentityFixture(null);
+        when(f.registry().reserve(Mockito.isNull(), Mockito.eq("plm-research"), Mockito.eq("42"),
+            Mockito.eq("real-engineer"), Mockito.eq("透甲2.0"), Mockito.eq(42L))).thenReturn("AC");
         var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);
         org.springframework.test.util.ReflectionTestUtils.setField(f.service(),"masterDataJdbc",jdbc);
         when(jdbc.queryForList(Mockito.anyString(),Mockito.eq(String.class))).thenReturn(List.of("AA","AB","XY"));
@@ -102,7 +107,7 @@ class ProductServiceImplTest {
             var result=basic?f.service().updateBasicInfo(42L,researchIdentityDto("TG")):f.service().update(42L,researchIdentityDto("TG"));
             assertThat(result.getProductSpecificCode()).isEqualTo("TG");assertThat(result.getStatus()).isEqualTo("released");assertThat(result.getProductCode()).isEqualTo("PRD-RESEARCH-0042");
             assertThat(f.product().getUpdatedBy()).isEqualTo("real-engineer");assertThat(f.product().getRemark()).isEqualTo("保留研发原说明与计划");assertThat(f.product().getCurrentStepNo()).isEqualTo(4);
-            verify(f.products()).selectIdentityForUpdate(42L);verify(f.development(),never()).requireEditable(Mockito.anyLong());verify(f.access()).requirePermission("documents:write");verify(f.access()).requirePermission("product:write");verify(f.access()).requireProduct(42L);verify(f.audit()).logRequired(Mockito.any(),Mockito.eq(new CurrentUser(7L,"real-engineer","真实工程账号",false)));
+            verify(f.products()).selectIdentityForUpdate(42L);verify(f.development(),never()).requireEditable(Mockito.anyLong());verify(f.access()).requirePermission("project:write");verify(f.access()).requirePermission("product:write");verify(f.access()).requireProduct(42L);verify(f.audit()).logRequired(Mockito.any(),Mockito.eq(new CurrentUser(7L,"real-engineer","真实工程账号",false)));
         }
     }
     @Test void releasedIdentityCompletionRejectsOtherPayloadFieldsIncludingEmptyValues() {
@@ -119,7 +124,7 @@ class ProductServiceImplTest {
         var f=researchIdentityFixture("TG");f.product().setStatus("released");assertThatThrownBy(()->f.service().update(42L,researchIdentityDto("XX"))).hasMessageContaining("原编码");assertThatThrownBy(()->f.service().updateBasicInfo(42L,researchIdentityDto("TG"))).hasMessageContaining("原编码");verify(f.products(),never()).updateById(Mockito.any(Product.class));
     }
     @Test void releasedIdentityCompletionRequiresDocumentPermissionBeforeLockingOrWriting() {
-        var f=researchIdentityFixture(null);f.product().setStatus("released");Mockito.doThrow(new BusinessException(40301,"没有文档写入权限")).when(f.access()).requirePermission("documents:write");
+        var f=researchIdentityFixture(null);f.product().setStatus("released");Mockito.doThrow(new BusinessException(40301,"没有文档写入权限")).when(f.access()).requirePermission("project:write");
         assertThatThrownBy(()->f.service().update(42L,researchIdentityDto("TG"))).hasMessageContaining("文档写入权限");verify(f.products(),never()).selectIdentityForUpdate(Mockito.anyLong());verify(f.products(),never()).updateById(Mockito.any(Product.class));
     }
     @Test void releasedIdentityCompletionRechecksLifecycleAfterAcquiringTheRowLock() {
@@ -354,6 +359,11 @@ class ProductServiceImplTest {
         ProductRepository repository = mock(ProductRepository.class);
         ProductCodeGenerator generator = mock(ProductCodeGenerator.class);
         when(generator.generate("超队 4.0")).thenReturn("PRD-SUPER-0001");
+        org.mockito.Mockito.doAnswer(invocation -> {
+            Product created = invocation.getArgument(0);
+            created.setProductId(90L);
+            return 1;
+        }).when(repository).insert(org.mockito.ArgumentMatchers.any(Product.class));
         ProductServiceImpl service = new ProductServiceImpl(repository, generator, mock(OperationLogService.class),
             new JacksonConfig().objectMapper(), mock(ProductReleaseGateValidator.class), mock(BomInheritanceService.class),
             mock(ProcessRouteInheritanceService.class), mock(ProductProductionColorDecisionRepository.class),
@@ -367,6 +377,10 @@ class ProductServiceImplTest {
         dto.setCreatedBy("engineer");
 
         org.springframework.test.util.ReflectionTestUtils.setField(service,"productSalesPolicy",mock(com.yuewei.plm.module.productionmetadata.ProductSalesPolicy.class));
+        var registry=mock(com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService.class);
+        when(registry.reserve(Mockito.eq("HA"), Mockito.eq("plm_product"), Mockito.anyString(),
+            Mockito.eq("engineer"), Mockito.eq("超队 4.0"))).thenReturn("HA");
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"codeRegistry",registry);
         service.create(dto);
 
         ArgumentCaptor<Product> productCaptor = ArgumentCaptor.forClass(Product.class);

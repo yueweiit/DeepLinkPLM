@@ -67,7 +67,7 @@ const moduleGroups: MobileGroup[] = [
       { title: '研发费用', description: '查看项目研发费用记录', path: '/product-research-costs', permission: 'finance:read', icon: Money },
       { title: '渠道推广', description: '查看新品推广计划', path: '/product-research-promotions', permission: 'project:view', icon: ShoppingBag },
       { title: '预售管理', description: '查看新品预售进度', path: '/product-research-presales', permission: 'project:view', icon: DocumentChecked },
-      { title: '新建项目', description: '创建新品研发项目', path: '/products/create', permission: 'project:view', icon: CollectionTag },
+      { title: '新建项目', description: '创建新品研发项目', path: '/products/create', permission: 'project:write', icon: CollectionTag },
       { title: '产品平台与型号', description: '查询产品平台和型号资料', path: '/projects?tab=archived&archiveView=product', permission: 'product:view', icon: Box },
       { title: 'SKU 资料', description: '查询产品 SKU 资料', path: '/projects?tab=archived&archiveView=sku', permission: 'product:view', icon: PriceTag },
       { title: '需求订单', description: '查看客户订单和市场需求', path: '/orders', permission: 'order:view', icon: DocumentChecked },
@@ -96,11 +96,9 @@ const moduleGroups: MobileGroup[] = [
       { title: '模具管理', description: '查询模具身份和实物台账', path: '/molds', permission: 'collaboration:view', icon: Tools },
       { title: '共模映射', description: '查看模具与机型关系', path: '/mold-share-mappings', permission: 'collaboration:view', icon: Connection },
       { title: '累计产量', description: '查看累计生产数据', path: '/production-totals', permission: 'collaboration:view', icon: DataAnalysis },
-      { title: 'BOM 管理', description: '查询产品结构和用料', path: '/bom', permission: 'product:view', icon: Box },
+      { title: 'BOM 管理', description: '查询产品结构和用料', path: '/bom', permission: 'bom:view', icon: Box },
       { title: '工艺管理', description: '查看产品工艺资料', path: '/processes', permission: 'process:view', icon: Setting },
       { title: '物料库存', description: '查询物料库存', path: '/inventories', permission: 'inventory:view', icon: Box },
-      { title: '机台工位', description: '查看工位资料', path: '/workstations', permission: 'workstation:view', icon: Tools },
-      { title: '质量管理', description: '查看质量记录', path: '/quality', permission: 'quality:view', icon: Checked },
       { title: '图纸与 3D 文件', description: '查询已授权的工程文件', path: '/files', permission: 'file:read', icon: Files }
     ]
   },
@@ -122,12 +120,11 @@ const moduleGroups: MobileGroup[] = [
   {
     title: '系统管理',
     entries: [
-      { title: '账号与权限', description: '管理系统账号', path: '/system/users', permission: 'pilot:admin', icon: User },
-      { title: '角色管理', description: '维护系统角色', path: '/system/roles', permission: 'pilot:admin', icon: Management },
-      { title: '系统日志', description: '查看系统操作记录', path: '/system/operation-log', permissions: ['project:view', 'admin:log'], icon: Files },
-      { title: '协作职责', description: '管理协作岗位职责', path: '/system/assignments', permission: 'pilot:admin', icon: User },
-      { title: '系统对接', description: '查看外部系统连接配置', path: '/system/integrations', permission: 'pilot:admin', icon: Connection },
-      { title: '试点范围配置', description: '管理试点业务范围', path: '/system/trials', permission: 'pilot:admin', icon: Setting },
+      { title: '组织账号', description: '管理系统账号', path: '/system/users', permission: 'pilot:admin', icon: User },
+      { title: '角色权限', description: '维护系统角色', path: '/system/roles', permission: 'pilot:admin', icon: Management },
+      { title: '系统日志', description: '查看系统操作记录', path: '/system/operation-log', permission: 'admin:log', icon: Files },
+      { title: '系统对接', description: '查看外部系统连接配置', path: '/system/integrations', permission: 'integration:view', icon: Connection },
+      { title: '试点范围配置', description: '管理试点业务范围', path: '/system/trials', permission: 'trial:manage', icon: Setting },
       { title: '数据导入', description: '导入业务基础数据', path: '/system/import', permission: 'admin:import', icon: Files }
     ]
   }
@@ -167,7 +164,7 @@ function canOpen(entry: MobileEntry) {
   const localSamples = entry.path === '/samples' && canAccessLocalSamples(user)
   if (entry.path === '/samples' && !user.hasPermission('partner:view') && !localSamples) return false
   if (entry.path === '/sample-scan' && !user.hasPermission('partner:view')) return false
-  if (entry.permission && !user.hasPermission(entry.permission) && !localSamples) return false
+  if (entry.permission && !user.hasPermission(entry.permission) && !localSamples && !(entry.path === '/market-watch' && user.hasPermission('market-watch:view'))) return false
   if (entry.permissions?.some(permission => !user.hasPermission(permission))) return false
   if (entry.path === '/market-watch' && !app.phoneWatchEnabled && !app.moldApplicationEnabled) return false
   if (entry.path === '/mold-applications' && !app.moldApplicationEnabled) return false
@@ -185,7 +182,7 @@ function openAllFunctions() {
 }
 
 onMounted(() => {
-  if (user.hasPermission('collaboration:view')) void app.loadFeatureConfig()
+  if (user.hasPermission('collaboration:view') || user.hasPermission('market-watch:view')) void app.loadFeatureConfig()
 })
 
 watch(() => route.query.view, () => {

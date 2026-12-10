@@ -30,7 +30,8 @@ const expandedRiskPanels = ref<string[]>([])
 
 const isArchived = computed(() => props.productStatus === 'archived')
 const isReleased = computed(() => props.productStatus === 'released')
-const isLifecycleReadonly = computed(() => isArchived.value)
+const canManageLifecycle = computed(() => gate.value?.canManageLifecycle === true)
+const isLifecycleReadonly = computed(() => !canManageLifecycle.value || isArchived.value)
 const sopOrSipCount = computed(() => Number(gate.value?.sopFileCount || 0) + Number(gate.value?.sipFileCount || 0))
 const hasBlockingIssues = computed(() => Boolean(
   gate.value && (
@@ -278,7 +279,7 @@ watch(
       </el-collapse-item>
     </el-collapse>
 
-    <div class="release-gate-panel__actions">
+    <div v-if="canManageLifecycle" class="release-gate-panel__actions">
       <el-button
         data-test="release-gate-freeze"
         :loading="actionLoading === 'freeze'"

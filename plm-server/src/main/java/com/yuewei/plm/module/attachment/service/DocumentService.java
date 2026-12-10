@@ -349,7 +349,6 @@ public class DocumentService {
         var created=projectId==null?storage.uploadDocumentAttachment(null,file,category,version==null?"V1":version.trim(),remark,request):storage.uploadProjectAttachment(projectId,file,category,version==null?"V1":version.trim(),remark,request);
         storeReferences(created.getAttachmentId(),refs,List.of(),"首次上传关联");
         // A creator can read their own upload; referenced objects do not grant any other reader access.
-        if(!access.access().allObjects())jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'file',?) on conflict do nothing",access.actorId(),created.getAttachmentId());
         return created;
     }
     /** Only the verified disk-backed transfer path bypasses the ordinary fixed upload-size policy. */
@@ -357,7 +356,6 @@ public class DocumentService {
         access.requirePermission("documents:write");var refs=validate(references);
         var created=storage.uploadResumableDocumentAttachment(file,category,version,remark,request);
         storeReferences(created.getAttachmentId(),refs,List.of(),"分片上传完成关联");
-        if(!access.access().allObjects())jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'file',?) on conflict do nothing",access.actorId(),created.getAttachmentId());
         return created;
     }
     public List<Reference> parseReferences(String value){try{return json.readValue(value,new TypeReference<List<Reference>>(){});}catch(Exception e){throw invalid("关联对象格式无效");}}
@@ -385,7 +383,12 @@ public class DocumentService {
         var ids=jdbc.queryForList("with "+REFERENCES+" select a.attachment_id from plm_attachment a where a.deleted_flag=0 and lower(a.file_ext)='pdf' and a.attachment_id<>? and "+access.visibleSqlClause("file","a.attachment_id")+" and ((lower(a.owner_object_type) in ('product','project') and ? in ('product','project') and a.owner_object_id=?) or exists(select 1 from refs r join refs p on r.object_type=p.object_type and r.object_id=p.object_id and (r.part_type=p.part_type or r.part_type='ALL' or p.part_type='ALL') where r.family_id=? and p.family_id=coalesce(a.family_id,a.attachment_id))) order by a.created_at desc,a.attachment_id desc",Long.class,id,source.getOwnerObjectType().toLowerCase(Locale.ROOT),source.getOwnerObjectId(),root);
         return ids.isEmpty()?List.of():repository.selectBatchIds(ids).stream().filter(pdf->!"render_3d".equals(pdf.getFileCategory())).map(AttachmentVO::from).toList();
     }
-    public List<Map<String,Object>> nodes(long projectId){access.requirePermission("file:read");access.requireProduct(projectId);return jdbc.queryForList("select distinct timeline_node_key as key from plm_attachment where deleted_flag=0 and lower(owner_object_type) in ('product','project') and owner_object_id=? and timeline_node_key is not null order by timeline_node_key",projectId);}
+    public List<Map<String,Object>> nodes(long projectId){
+        access.requirePermission("file:read");
+        access.requireProduct(projectId);
+        String scope=access.usesRoleScopes()?" and ("+access.visibleSqlClauseFor("file:read","file","plm_attachment.attachment_id")+")":"";
+        return jdbc.queryForList("select distinct timeline_node_key as key from plm_attachment where deleted_flag=0 and lower(owner_object_type) in ('product','project') and owner_object_id=? and timeline_node_key is not null"+scope+" order by timeline_node_key",projectId);
+    }
     private static String validDate(String date){try{return java.time.LocalDate.parse(date).toString();}catch(Exception e){throw invalid("日期格式无效");}}
     private static boolean text(String value){return value!=null&&!value.isBlank();}
     private static BusinessException invalid(String message){return new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,message);}

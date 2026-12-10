@@ -37,6 +37,7 @@ function createGate(overrides: Record<string, unknown> = {}) {
   return {
     projectId: 7,
     productId: 7,
+    canManageLifecycle: true,
     passed: true,
     blocking: false,
     confirmRequired: true,
@@ -87,6 +88,16 @@ describe('ProjectReleaseGatePanel', () => {
     expect(wrapper.get('[data-test="release-gate-risk-content"]').text()).toContain('缺少已锁定或已冻结工艺路线')
     expect(wrapper.get('[data-test="release-gate-risk-content"]').text()).toContain('BOM：1')
     expect(wrapper.get('[data-test="release-gate-risk-content"]').text()).toContain('工艺路线：0')
+  })
+
+  it('keeps the release check visible without granting project lifecycle actions', async () => {
+    projectApi.checkProjectReleaseGate.mockResolvedValue(createGate({ canManageLifecycle: false }))
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('发布风险')
+    expect(wrapper.find('[data-test="release-gate-freeze"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="release-gate-publish"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="release-gate-archive"]').exists()).toBe(false)
   })
 
   it('publishes after confirming missing-material risks', async () => {

@@ -40,7 +40,9 @@ public class ProductCodeReservationService {
     public static boolean isManaged(Product product){return product!=null&&"reserved_v1".equals(product.getProductIdentityMode());}
     public static String normalize(String value){
         String code=Objects.toString(value,"").strip().toUpperCase(Locale.ROOT);
-        require(code.matches("N[A-Z]{2}"),"产品编码须为 N 加两位英文字母，例如 NAB");return code.substring(1);
+        require(code.matches("N[A-Z]{2}"),"产品编码须为 N 加两位英文字母，例如 NAB");
+        require(code.indexOf('O') < 0,"产品特定编码不能包含字母 O");
+        return code.substring(1);
     }
     private void lockCode(String code){jdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,"product-specific:"+code);}
     private Map<String,Object> lockProject(long id){return lockProject(id,false);}
@@ -59,13 +61,22 @@ public class ProductCodeReservationService {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
             select exists(select 1 from plm_product_code_reservation where specific_code=?
                 and state in ('proposed','confirmed','invalid_held') and product_id is distinct from ?::bigint)
+              or exists(select 1 from plm_product_specific_code_registry where specific_code=?
+                and state in ('reserved','referenced') and product_id is distinct from ?::bigint)
               or exists(select 1 from plm_product_identity_evidence where code=? and owner_id is distinct from ?::bigint)
-            """,Boolean.class,code,owner,code,owner));
+              or exists(select 1 from plm_product_code_history where specific_code=?)
+            """,Boolean.class,code,owner,code,owner,code,owner,code));
     }
     /** Legacy candidate checks must run after taking the same code lock. */
     public void requireFormalCodeAvailable(String code,Long owner){
         lockCode(code);
-        require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product_code_reservation where specific_code=? and state in ('proposed','confirmed','invalid_held') and product_id is distinct from ?::bigint)",Boolean.class,code,owner)),"产品特定编码已被拟定或正式编码占用");
+        require(!Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists(select 1 from plm_product_code_reservation where specific_code=?
+                and state in ('proposed','confirmed','invalid_held') and product_id is distinct from ?::bigint)
+              or exists(select 1 from plm_product_specific_code_registry where specific_code=?
+                and state in ('reserved','referenced') and product_id is distinct from ?::bigint)
+              or exists(select 1 from plm_product_code_history where specific_code=?)
+            """,Boolean.class,code,owner,code,owner,code)),"产品特定编码已被拟定或正式编码占用");
     }
     public Map<String,Object> availability(long id,String input){
         access.requireDomesticView();access.requirePermission("project:view");access.requireProduct(id);

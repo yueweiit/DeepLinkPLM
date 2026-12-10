@@ -91,7 +91,8 @@ class MoldApplicationFormsTest {
         assertThat(form.get("remark")).isEqualTo("新品项目：韧甲（PRD-42）请优先制作样板");
     }
     @Test void configuredFlowsStayDistinctAndForeignTemplatesAreNotAccepted(){
-        var props=new MoldApplicationProperties();assertThat(props.processCodes()).containsExactly("PROC-89949932-19DE-48EB-A20B-2595CB0F804D","PROC-82114D4B-5F22-4FE9-913A-9A73852DA323");
+        var props=new MoldApplicationProperties();assertThat(props.processCodes()).containsExactly("PROC-89949932-19DE-48EB-A20B-2595CB0F804D","PROC-82114D4B-5F22-4FE9-913A-9A73852DA323","PROC-3C7897B6-E01C-4C22-9DE8-7042EBAF47FD");
+        assertThat(props.supports("PROC-3C7897B6-E01C-4C22-9DE8-7042EBAF47FD")).isTrue();
         assertThat(props.supports("PROC-BD65F530-F66F-46B9-8F72-0567DD68F60C")).isFalse();
         assertThat(MoldApplicationMedia.researchCategory("image/png")).isEqualTo("key_photo");assertThat(MoldApplicationMedia.researchCategory("application/pdf")).isEqualTo("attachment");
     }

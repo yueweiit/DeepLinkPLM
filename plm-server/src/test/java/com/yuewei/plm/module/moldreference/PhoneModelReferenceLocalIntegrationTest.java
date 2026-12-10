@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.moldreference;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.yuewei.plm.common.exception.BusinessException;
@@ -153,8 +154,8 @@ class PhoneModelReferenceLocalIntegrationTest {
     long ordinary(String group,String role) {
         Long id=jdbc.queryForObject("select max(user_id)+100 from sys_user",Long.class);
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",id,"ref-"+id,"真实工程账号","ref-"+id,"ref-"+id,"真实工程账号");
-        if(group!=null)jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values(?,?)",group,id);
-        if(role!=null)jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,?,?::jsonb,false,'it','it')",id,role,"[\"collaboration:view\"]");
+        grant(jdbc,id,"supplier".equals(role)?"supplier":"internal",List.of("collaboration:view"),group==null?List.of():List.of(group),role==null);
+        if("supplier".equals(role))jdbc.update("insert into plm_pilot_account(user_id,role_code,created_by,updated_by) values(?,'supplier','it','it')",id);
         CurrentUserContext.set(new CurrentUser(id,"forged-admin","客户端伪造管理员",true));return id;
     }
 
@@ -471,7 +472,7 @@ class PhoneModelReferenceLocalIntegrationTest {
     }
     @Test void engineeringPermissionUsesRealIdentityAndProductScopeFailureRollsBackWholeBatch() {
         long first=product(null,"product_line"),second=product(null,"product_line"),c=code("phone_model");long user=ordinary("engineering","domestic");var p=production();assertThat(p.options()).containsEntry("canMaintain",true);p.phone(c,patch("productionStatus","unknown","active"),null);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",user,first);
+        include(jdbc,user,"product",first);
         var batch=new com.yuewei.plm.module.productionmetadata.ProductionMetadataService.Batch(List.of(item(first,"unknown","active"),item(second,"unknown","active")),"工程核对");assertThatThrownBy(()->nested(()->p.productBatch(batch,null))).hasMessageContaining("未获授权");assertThat(productionState("plm_product","product_id",first)).isEqualTo("unknown");
         ordinary("market",null);assertThat(p.options()).containsEntry("canMaintain",false);assertThatThrownBy(()->nested(()->p.phone(c,patch("productionStatus","active","discontinued"),null))).hasMessageContaining("工程职责");
     }

@@ -35,10 +35,8 @@ public class CollaborationController {
     @GetMapping("/items/{id}/references") public ResponseVO<?> references(@PathVariable @Positive long id,HttpServletRequest request) {return ok(service.references(id),request);}
     @GetMapping("/project-options") public ResponseVO<?> projects(@RequestParam(required=false) Long productLineId,@RequestParam(required=false) @Size(max=128) String keyword,HttpServletRequest request) {return ok(service.projectOptions(productLineId,keyword),request);}
     @GetMapping("/mold-code-options") public ResponseVO<?> molds(@RequestParam(required=false) Long itemId,@RequestParam(required=false) @Size(max=128) String keyword,HttpServletRequest request) {return ok(service.moldCodes(itemId,keyword),request);}
-    @GetMapping("/assignments") public ResponseVO<?> assignments(HttpServletRequest request) {return ok(service.assignments(),request);}
     @GetMapping("/accounts") public ResponseVO<?> accounts(HttpServletRequest request) {return ok(service.accounts(),request);}
     @PostMapping("/brands/initialise") public ResponseVO<?> brands(HttpServletRequest request) {return ok(service.initialiseExplicitBrands(request),request);}
-    @PutMapping("/assignments") public ResponseVO<?> assignments(@Valid @RequestBody Assignments dto,HttpServletRequest request) {return ok(service.saveAssignments(dto,request),request);}
     @PostMapping("/imports/{kind}/preview") public ResponseVO<?> preview(@PathVariable String kind,@RequestParam("file") MultipartFile file,HttpServletRequest request) {return ok(imports.preview(kind,file),request);}
     @PostMapping("/imports/{token}/commit") public ResponseVO<?> commit(@PathVariable String token,@Valid @RequestBody ImportCommit dto,HttpServletRequest request) {return ok(imports.commit(token,dto,request),request);}
     @GetMapping("/templates/{kind}") public ResponseEntity<byte[]> template(@PathVariable String kind,@Valid Query query,@RequestParam(defaultValue="true") boolean blank) {

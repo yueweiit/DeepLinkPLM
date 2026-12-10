@@ -18,6 +18,7 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.*;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -27,7 +28,7 @@ import org.springframework.web.multipart.MultipartFile;
 import static com.yuewei.plm.module.moldapplication.MoldApplicationForms.*;
 import static com.yuewei.plm.common.util.ManufacturingHole.holeLabel;
 
-@Service @RequiredArgsConstructor
+@Service @RequiredArgsConstructor @Slf4j
 public class MoldApplicationService implements ApplicationRunner {
     @Autowired private com.yuewei.plm.module.product.identity.ProductCodeReservationService identities;
     private final MoldApplicationRepository repo;private final MoldApplicationProperties props;
@@ -142,8 +143,8 @@ public class MoldApplicationService implements ApplicationRunner {
     void feature(){if(!props.isEnabled())throw new BusinessException(40401,"开模申请暂未启用");}
     void read(){feature();access.requirePermission("collaboration:view");}
     void createPermission(){read();if(access.isExternal())throw new BusinessException(40103,"国内账号才可发起开模申请");access.requirePermission("mold-application:create");}
-    public void convertPermission(){read();access.requirePermission("mold-application:convert");if(!access.actor().allPermissions()&&repo.jdbc().queryForObject("select count(*) from plm_collaboration_assignment where user_id=? and field_group='engineering'",Integer.class,access.actorId())==0)throw new BusinessException(40103,"仅工程职责组和管理员可转入项目");}
-    private void admin(){read();access.requireAdministrator();}
+    public void convertPermission(){read();access.requirePermission("mold-application:convert");if(!access.fieldGroups().contains("engineering"))throw new BusinessException(40103,"仅工程职责组和管理员可转入项目");}
+    private void integrationWrite(){read();access.requirePermission("integration:write");}
     private TransactionTemplate tx(){return new TransactionTemplate(transactions);}
     String visible(){var a=access.access();String original=a.allObjects()?"true":"(a.applicant_id="+a.actor().userId()+" or (a.item_id is not null and "+access.visibleSqlClause("item","a.item_id")+"))";
         String research=access.hasPermission("project:view")?"exists(select 1 from plm_product rp where rp.product_id=(a.source_snapshot_json->'research'->>'projectId')::bigint and rp.deleted_flag=0 and "+access.visibleSqlClause("product","rp.product_id")+")":"false";
@@ -215,7 +216,12 @@ public class MoldApplicationService implements ApplicationRunner {
         }
         result.put("productLines",productLines);
         result.put("canCreate",!access.isExternal()&&access.hasPermission("mold-application:create"));
-        result.put("canConvert",access.hasPermission("mold-application:convert")&&(a.allPermissions()||repo.jdbc().queryForObject("select count(*) from plm_collaboration_assignment where field_group='engineering' and user_id=?",Integer.class,a.userId())>0));
+        result.put("canConvert",access.hasPermission("mold-application:convert")&&access.fieldGroups().contains("engineering"));
+        boolean integrationWriter=access.hasPermission("integration:write");
+        boolean globalIntegration=integrationWriter&&access.canUseUnscoped("collaboration:view");
+        result.put("canConfigure",globalIntegration);
+        result.put("canSync",integrationWriter&&props.isReadSyncEnabled());
+        result.put("canSyncAll",globalIntegration&&props.isReadSyncEnabled());
         result.put("administrator",a.allPermissions());result.put("writeEnabled",props.isWriteEnabled());result.put("centralCodeEnabled",props.isCentralCodeEnabled());
         boolean allowed=props.isWriteEnabled()&&props.getAllowedSubmitters().contains(a.userId());
         String reason=!props.isWriteEnabled()?"钉钉写入开关关闭":!allowed?"此账号不在允许发起白名单中":null;
@@ -381,7 +387,7 @@ public class MoldApplicationService implements ApplicationRunner {
         }
         if("blocked".equals(row.get("provisioningStatus")))return "工程核对建档："+Objects.toString(row.get("provisioningError"),"目标资料待核对");
         if(row.get("moldSetId")!=null)return "pending".equals(row.get("scheduleStatus"))?"确认逐套计划并登记开工":"按逐套排程更新实际进度";
-        if(Boolean.TRUE.equals(row.get("approvalGranted")))return "plm".equals(row.get("sourceSystem"))?"自动建档待处理":"工程核对历史项目及模具关联";
+        if(Boolean.TRUE.equals(row.get("approvalGranted")))return "plm".equals(row.get("sourceSystem"))||Boolean.TRUE.equals(row.get("dingtalkAutoProvision"))?"自动建档待处理":"工程核对历史项目及模具关联";
         if(row.get("authorization") instanceof JsonNode proof&&"operation".equals(proof.path("evidenceSource").asText()))return "已有历史同意依据；补拉完整任务证据后建档";
         return switch(Objects.toString(row.get("businessStatus"),"")){case "draft"->"完善申请后提交";case "rejected","withdrawn","terminated"->"审批已结束；保留记录，确需重开请明确新增套与原因";case "awaiting_approval"->"等待周汉琴同意；可查看当前处理任务";default->"同步核对审批状态";};
     }
@@ -707,10 +713,10 @@ public class MoldApplicationService implements ApplicationRunner {
             String executionReason=text(draft.executionReason()),requestId=text(draft.draftRequestId());
             validateExecutionRequest(intent,executionReason,explicit,requestId,id==null);
             if(id==null){var retried=requestDraft(requestId,phoneId,draft.productLineId());if(retried!=null){sameEngineeringReplay(retried,engineeringPlan);return sourceResult(retried,null,true,request);}}
-            if(MoldEngineeringPlan.present(engineeringPlan)&&!explicit) {
+            if(MoldEngineeringPlan.present(engineeringPlan)&&!explicit&&(!research||MoldEngineeringPlan.hasCompleteScope(engineeringPlan))) {
                 var same=engineeringApplications(draft.productLineId(),engineeringPlan,id);
                 if(!same.isEmpty()) {
-                    var prior=repo.view(same.get(0));if(id==null&&Objects.equals(MoldEngineeringPlan.normalize(json,MoldEngineeringPlan.from(prior)),engineeringPlan))return sourceResult(prior,null,true,request);
+                    var prior=same.get(0);if(id==null&&Objects.equals(MoldEngineeringPlan.normalize(json,MoldEngineeringPlan.from(prior)),engineeringPlan))return sourceResult(prior,null,true,request);
                     throw new BusinessException(40901,"该款式及规格已有重叠开模申请，请查看原申请；不能自动合并或重复新建");
                 }
             }
@@ -746,11 +752,20 @@ public class MoldApplicationService implements ApplicationRunner {
         if(line==null)return List.of();var args=new ArrayList<Object>();args.add(line);
         String where=" where a.deleted_flag=0 and a.product_line_id=? and ("+MoldApplicationBusinessStatus.SQL+") not in ('rejected','withdrawn','terminated')";
         if(exclude!=null){where+=" and a.application_id<>?";args.add(exclude);}
-        var matches=repo.jdbc().queryForList(MoldApplicationRepository.SELECT+where+" order by a.application_id",args.toArray()).stream().filter(raw->MoldEngineeringPlan.overlaps(plan,repo.view(new LinkedHashMap<>(raw)))).toList();
+        var matches=repo.jdbc().queryForList(MoldApplicationRepository.SELECT+where+" order by a.application_id",args.toArray()).stream()
+            .map(repo::view)
+            .filter(application->!incompleteResearchDraft(application)&&MoldEngineeringPlan.overlaps(plan,application))
+            .toList();
         if(matches.isEmpty())return matches;
         var ids=matches.stream().map(raw->((Number)raw.get("applicationId")).longValue()).toArray(Long[]::new);
         if(repo.jdbc().queryForObject("select count(*) from plm_mold_application a where a.application_id=any(?::bigint[]) and not ("+visible()+")",Long.class,(Object)ids)>0)throw new BusinessException(40901,"已有相关规格申请未获授权，请工程核对");
         return matches;
+    }
+    private boolean incompleteResearchDraft(Map<String,Object> application) {
+        if(!"draft".equals(application.get("status"))||!(application.get("sourceSnapshot") instanceof JsonNode source)
+            ||!source.path("research").isObject())return false;
+        var plan=MoldEngineeringPlan.from(application);
+        return MoldEngineeringPlan.present(plan)&&!MoldEngineeringPlan.hasCompleteScope(plan);
     }
     private void requireReferencedTargets(Map<String,Object> row,JsonNode plan) {
         if(!MoldEngineeringPlan.present(plan)||!"new_set".equals(plan.path("handling").asText()))return;
@@ -819,7 +834,7 @@ public class MoldApplicationService implements ApplicationRunner {
     public Map<String,Object> selectFiles(long id,List<MoldApplicationMedia.Selection> selections,HttpServletRequest request){createPermission();if(selections==null||selections.isEmpty()||selections.size()>50)throw invalid("每次请选择1至50个文件");var actor=access.actor();return tx().execute(tx->{lockEditableDraft(id);for(var s:selections)media.select(id,s,actor.username());repo.jdbc().update("update plm_mold_application set version_no=version_no+1 where application_id=?",id);audit("MOLD_APPLICATION_FILE_SELECTION",id,selections,request,actor);return detail(id);});}
     public Map<String,Object> discardSelection(long id,long attachment,HttpServletRequest request){createPermission();var actor=access.actor();return tx().execute(tx->{lockEditableDraft(id);media.discardSelection(id,attachment);repo.jdbc().update("update plm_mold_application set version_no=version_no+1 where application_id=?",id);audit("MOLD_APPLICATION_SELECTION_DISCARD",id,Map.of("attachmentId",attachment),request,actor);return detail(id);});}
     public byte[] download(long id,long attachment){var row=require(id,false);requireApplicationProducts(row);access.requireFile(attachment);media.requireResearchFileAccess(id,attachment,access);return media.bytes(id,attachment);}
-    public void saveConfig(String tipo,long line,String prefix,List<Map<String,String>> materials,Long version,HttpServletRequest request){admin();if(controls(repo.schema(props.getProcessCode()),json).stream().filter(c->"tipo".equals(c.get("key"))).noneMatch(c->((List<?>)c.get("options")).contains(tipo)))throw invalid("Tipo 不在当前钉钉模板中");var actor=access.actor();tx().executeWithoutResult(tx->{codes.saveConfig(tipo,line,prefix,materials,version,actor.username());audit("MOLD_APPLICATION_CONFIG_SAVE",0,Map.of("tipo",tipo,"productLineId",line,"productSpecificCode",prefix,"materials",materials),request,actor);});}
+    public void saveConfig(String tipo,long line,String prefix,List<Map<String,String>> materials,Long version,HttpServletRequest request){integrationWrite();access.requireUnscoped("collaboration:view");if(controls(repo.schema(props.getProcessCode()),json).stream().filter(c->"tipo".equals(c.get("key"))).noneMatch(c->((List<?>)c.get("options")).contains(tipo)))throw invalid("Tipo 不在当前钉钉模板中");var actor=access.actor();tx().executeWithoutResult(tx->{codes.saveConfig(tipo,line,prefix,materials,version,actor.username());audit("MOLD_APPLICATION_CONFIG_SAVE",0,Map.of("tipo",tipo,"productLineId",line,"productSpecificCode",prefix,"materials",materials),request,actor);});}
     public Map<String,Object> submit(long id,Submit input,HttpServletRequest request){
         createPermission();var actor=access.actor();if(!props.isWriteEnabled()||!props.getAllowedSubmitters().contains(actor.userId()))throw new BusinessException(40103,"该账号尚未启用钉钉提交");
         if(!input.confirmFormal())throw invalid("请确认将提交到正式钉钉审批");
@@ -942,11 +957,11 @@ public class MoldApplicationService implements ApplicationRunner {
             requireApplicationProducts(row);
             for(var file:media.list(((Number)row.get("applicationId")).longValue()))try{access.requireFile(((Number)file.get("attachmentId")).longValue());if("draft".equals(row.get("status"))&&props.getResearchProcessCode().equals(effectiveProcess(row))&&file.get("sourceAttachmentId")!=null)file.put("category",MoldApplicationMedia.researchCategory(Objects.toString(file.get("contentType"),"")));files.add(file);}catch(BusinessException denied){authorized=false;}
         }catch(BusinessException denied){authorized=false;files.clear();}
-        row.put("files",files);row.put("canArchiveFiles",access.actor().allPermissions()&&authorized&&props.isReadSyncEnabled()&&row.get("instanceId")!=null);
+        row.put("files",files);row.put("canArchiveFiles",access.hasPermission("integration:write")&&authorized&&props.isReadSyncEnabled()&&row.get("instanceId")!=null);
     }
     /** Archive only the existing instance's files; do not ingest approval state, convert, or change its draft/version. */
     public Map<String,Object> archiveFiles(long id,HttpServletRequest request) {
-        admin();access.requirePermission("file:read");var row=require(id,false);requireApplicationProducts(row);
+        integrationWrite();access.requirePermission("file:read");var row=require(id,false);requireApplicationProducts(row);
         if(!props.isReadSyncEnabled())throw invalid("钉钉读取同步未启用");
         String instance=text(row.get("instanceId"));if(instance==null)throw invalid("此申请尚未取得钉钉实例ID");
         for(var file:media.list(id))access.requireFile(((Number)file.get("attachmentId")).longValue());
@@ -958,8 +973,8 @@ public class MoldApplicationService implements ApplicationRunner {
             return detail(id);
         });
     }
-    public Map<String,Object> syncOne(long id){admin();var row=require(id,false);if(row.get("instanceId")==null)throw invalid("此申请尚未取得钉钉实例ID");syncInternal(row.get("instanceId").toString());return detail(id);}
-    public Map<String,Object> syncRange(LocalDate from,LocalDate until){admin();return sync(from.atStartOfDay(ZONE).toInstant(),until.plusDays(1).atStartOfDay(ZONE).toInstant());}
+    public Map<String,Object> syncOne(long id){integrationWrite();var row=require(id,false);if(row.get("instanceId")==null)throw invalid("此申请尚未取得钉钉实例ID");syncInternal(row.get("instanceId").toString());return detail(id);}
+    public Map<String,Object> syncRange(LocalDate from,LocalDate until){integrationWrite();access.requireUnscoped("collaboration:view");return sync(from.atStartOfDay(ZONE).toInstant(),until.plusDays(1).atStartOfDay(ZONE).toInstant());}
     private Map<String,Object> sync(Instant from,Instant until){
         feature();if(!props.isReadSyncEnabled())throw invalid("钉钉读取同步未启用");if(!syncing.compareAndSet(false,true))throw invalid("已有同步任务正在运行");
         try{client.warmup();int done=0;List<String> failed=new ArrayList<>();
@@ -981,11 +996,28 @@ public class MoldApplicationService implements ApplicationRunner {
         var d=client.instance(id);var created=date(text(d.path("create_time")));
         boolean known=repo.jdbc().queryForObject("select exists(select 1 from plm_mold_application where process_code=? and external_instance_id=?)",Boolean.class,process,id);
         if(!known){if(created==null||!client.ids(process,created.toInstant().minus(Duration.ofHours(12)),created.toInstant().plus(Duration.ofHours(12))).contains(id))throw invalid("此实例不属于开模正式流程，未导入");}
+        var operationNames = readOperationNames(id, d);
         var normalized=normalize(d);String remark=Objects.toString(normalized.get("remark"),"");
         // Unknown creates reconcile the original marker within the same process; never send create twice.
         var marker=java.util.regex.Pattern.compile("\\[PLM-ID:([a-f0-9-]{36})\\]").matcher(remark);String key=null;while(marker.find())key=marker.group(1);
         if(key!=null)repo.jdbc().update("update plm_mold_application set external_instance_id=? where submission_key=? and process_code=? and originator_user_id=? and external_instance_id is null and status in ('submitting','submission_unknown')",id,key,process,text(d.path("originator_userid")));
-        var empty=json.createObjectNode();long result=repo.ingest(process,id,d,repo.schema(process),empty,empty);media.archiveRemote(result,d);autoProvision(result);return result;
+        var empty = json.createObjectNode();
+        long result = repo.ingest(process, id, d, repo.schema(process), empty, empty, operationNames);
+        media.archiveRemote(result, d);
+        autoProvision(result);
+        return result;
+    }
+
+    private Map<JsonNode, String> readOperationNames(String id, JsonNode legacy) {
+        if (legacy.path("operation_records").isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return MoldApplicationTimeline.operationNames(legacy, client.instanceWithOperationNames(id));
+        } catch (MoldDingTalkClient.RemoteFailure failure) {
+            log.debug("DingTalk approval node names unavailable: {}", failure.getMessage());
+            return Map.of();
+        }
     }
     public Map<String,Object> callback(String instance,String processCode,boolean approved){feature();if(!props.supports(processCode))throw invalid("非开模正式流程");if(text(instance)==null)throw invalid("缺少实例ID");long id=syncInternal(instance,processCode);return Map.of("applicationId",id,"processingStatus",repo.row(id,false).get("provisioningStatus"));}
     public Map<String,Object> correctTargets(long id,TargetCorrection input,HttpServletRequest request){
@@ -1008,7 +1040,7 @@ public class MoldApplicationService implements ApplicationRunner {
             repo.jdbc().update("update plm_mold_application set execution_intent=?,target_item_id=?,target_project_id=?,provisioning_status='pending',provisioning_error=null,version_no=version_no+1,updated_at=now() where application_id=?",input.executionIntent(),input.targetItemId(),input.targetProjectId(),id);audit("MOLD_APPLICATION_TARGETS_CORRECT",id,input,request,actor);
         });autoProvision(id,false);return detail(id);
     }
-    public Map<String,Object> retryProvision(long id,long version,HttpServletRequest request){convertPermission();var row=require(id,false);if(!researchSubmission(row))requireModelExecution(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");if(!Boolean.TRUE.equals(row.get("approvalGranted")))throw invalid("尚未取得周汉琴同意");if(!"plm".equals(row.get("sourceSystem")))throw invalid("历史申请请先确认目标后转入，不能自动批量创建");autoProvision(id,false);return detail(id);}
+    public Map<String,Object> retryProvision(long id,long version,HttpServletRequest request){convertPermission();var row=require(id,false);if(!researchSubmission(row))requireModelExecution(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");if(!Boolean.TRUE.equals(row.get("approvalGranted")))throw invalid("钉钉审批尚未确认通过");boolean directDingTalk="dingtalk".equals(row.get("sourceSystem"))&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"));if(!"plm".equals(row.get("sourceSystem"))&&!directDingTalk)throw invalid("历史申请请先确认目标后转入，不能自动批量创建");autoProvision(id,!directDingTalk);return detail(id);}
     private void enrichResearchCoding(Map<String,Object> row){
         if(!(row.get("sourceSnapshot") instanceof JsonNode source)||!source.path("research").isObject())return;
         var coding=row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("researchCoding").isObject()?resolution.path("researchCoding").deepCopy():repo.node("{}");
@@ -1024,7 +1056,7 @@ public class MoldApplicationService implements ApplicationRunner {
         object.set("operationOptions",repo.node(repo.json(writable&&productCoding!=null?productCoding.operationOptions():List.of())));row.put("researchCoding",object);
     }
     private boolean canMaintainResearchCoding(Map<String,Object> row){
-        if(!(row.get("sourceSnapshot") instanceof JsonNode source)||!source.path("research").isObject()||!access.hasPermission("mold-application:create")||!access.hasPermission("documents:write")||!access.canMaintainEngineeringData()||Set.of("paused","terminated").contains(Objects.toString(row.get("executionStatus"),""))||Set.of("rejected","withdrawn","terminated").contains(Objects.toString(row.get("businessStatus"),""))||"TERMINATED".equals(row.get("remoteStatus")))return false;
+        if(!(row.get("sourceSnapshot") instanceof JsonNode source)||!source.path("research").isObject()||!access.hasPermission("mold-application:create")||!access.hasPermission("project:write")||!access.canMaintainEngineeringData()||Set.of("paused","terminated").contains(Objects.toString(row.get("executionStatus"),""))||Set.of("rejected","withdrawn","terminated").contains(Objects.toString(row.get("businessStatus"),""))||"TERMINATED".equals(row.get("remoteStatus")))return false;
         Long project=(Long)row.get("productLineId");if(project==null||productDevelopment!=null&&!productDevelopment.canEditResearchMoldDraft(project))return false;
         var matches=repo.jdbc().queryForList("select p.product_id from plm_product p left join plm_product_development_state s on s.product_id=p.product_id where p.product_id=? and p.development_mode='launch_v1' and p.deleted_flag=0 and p.lock_status not in ('frozen','abandoned') and p.status<>'archived' and coalesce((s.data->'revision'->>'stage')::int,p.current_step_no)=5",project);
         return matches.size()==1;
@@ -1084,9 +1116,22 @@ public class MoldApplicationService implements ApplicationRunner {
         catch(Exception failure){if(afterCommit)fresh.executeWithoutResult(status->recordProvisioningFailure(id,failure));else recordProvisioningFailure(id,failure);}
     }
     private void provisionAsActor(long id,boolean applicantContext){
-        var rows=repo.jdbc().queryForList("select applicant_id from plm_mold_application where application_id=? and source_system='plm' and approval_granted and authorization_json->>'evidenceSource'='task' and nullif(authorization_json->>'taskId','') is not null and coalesce(source_snapshot_json->'engineeringPlan'->>'handling','')<>'shared_existing' and (mold_set_id is null or source_snapshot_json->'researchSubmission'->>'mode'='research') and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending') and execution_status not in ('paused','terminated')",id);if(rows.isEmpty()||conversion==null)return;
+        var rows=repo.jdbc().queryForList("""
+            select applicant_id,source_system from plm_mold_application
+             where application_id=? and approval_granted
+               and ((source_system='plm' and authorization_json->>'evidenceSource'='task' and nullif(authorization_json->>'taskId','') is not null)
+                 or (source_system='dingtalk' and dingtalk_auto_provision and dingtalk_code_request_id is not null
+                     and authorization_json->>'evidenceSource' in ('task','operation')
+                     and (nullif(authorization_json->>'taskId','') is not null or nullif(authorization_json->>'operationKey','') is not null)))
+               and coalesce(source_snapshot_json->'engineeringPlan'->>'handling','')<>'shared_existing'
+               and (mold_set_id is null or source_snapshot_json->'researchSubmission'->>'mode'='research')
+               and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending')
+               and execution_status not in ('paused','terminated')
+            """,id);if(rows.isEmpty()||conversion==null)return;
         var previous=CurrentUserContext.get();try{
-            if(applicantContext){var actorRows=repo.jdbc().queryForList("select user_id,username,display_name,all_permissions from sys_user where user_id=? and status='active' and deleted_flag=0",rows.get(0).get("applicant_id"));if(actorRows.size()!=1)throw invalid("申请人的真实账号已停用，请工程核对");var who=actorRows.get(0);CurrentUserContext.set(new CurrentUser(((Number)who.get("user_id")).longValue(),who.get("username").toString(),who.get("display_name").toString(),Boolean.TRUE.equals(who.get("all_permissions"))));}
+            boolean dingtalk="dingtalk".equals(rows.get(0).get("source_system"));
+            if(dingtalk){var actorRows=repo.jdbc().queryForList("select user_id,username,display_name from sys_user where all_permissions=true and status='active' and deleted_flag=0 order by user_id limit 1");if(actorRows.size()!=1)throw invalid("没有可用的系统工程账号，钉钉审批无法自动建档");var who=actorRows.get(0);CurrentUserContext.set(new CurrentUser(((Number)who.get("user_id")).longValue(),who.get("username").toString(),who.get("display_name").toString(),true));}
+            else if(applicantContext){var actorRows=repo.jdbc().queryForList("select user_id,username,display_name,all_permissions from sys_user where user_id=? and status='active' and deleted_flag=0",rows.get(0).get("applicant_id"));if(actorRows.size()!=1)throw invalid("申请人的真实账号已停用，请工程核对");var who=actorRows.get(0);CurrentUserContext.set(new CurrentUser(((Number)who.get("user_id")).longValue(),who.get("username").toString(),who.get("display_name").toString(),Boolean.TRUE.equals(who.get("all_permissions"))));}
             conversion.convertAutomatically(id);
         }
         finally{if(previous.isPresent())CurrentUserContext.set(previous.get());else CurrentUserContext.clear();}
@@ -1096,7 +1141,7 @@ public class MoldApplicationService implements ApplicationRunner {
         convertPermission();if(text(input.reason())==null)throw invalid("请填写工程处理原因");if(!Set.of("resume","terminate").contains(input.action()))throw invalid("处理方式无效");var actor=access.actor();return tx().execute(tx->{var row=require(id,true);if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已更新，请刷新");if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("historicalAssociation").path("associationOnly").asBoolean())throw invalid("此申请仅补历史关联，不授予执行；新增执行须通过PLM申请");if(!"paused".equals(row.get("executionStatus")))throw invalid("只可处理暂停的申请");var proof=Map.of("action",input.action(),"reason",input.reason(),"actorId",actor.userId(),"actorName",actor.displayName(),"resolvedAt",OffsetDateTime.now().toString(),"approvalState",row.get("executionException") instanceof JsonNode exception?exception.path("key").asText():"");repo.jdbc().update("update plm_mold_application set execution_status=?,execution_resolution_json=coalesce(execution_resolution_json,'{}'::jsonb)||?::jsonb,version_no=version_no+1,updated_at=now() where application_id=?","resume".equals(input.action())?"active":"terminated",repo.json(proof),id);audit("MOLD_APPLICATION_EXECUTION_RESOLVE",id,proof,request,actor);if("resume".equals(input.action())&&row.get("moldSetId") instanceof Number moldSetId&&crmScheduleSync!=null)crmScheduleSync.enqueueCurrent(moldSetId.longValue(),"approval-execution-resumed");return detail(id);});
     }
     @Scheduled(fixedDelayString="${app.mold-application.sync-interval-ms:900000}",initialDelayString="${app.mold-application.sync-initial-delay-ms:900000}")
-    public void scheduled(){if(props.isEnabled()&&props.isReadSyncEnabled()){try{sync(Instant.now().minus(Duration.ofDays(3)),Instant.now());}catch(Exception ignored){}for(Long id:repo.jdbc().queryForList("select application_id from plm_mold_application where source_system='plm' and source_snapshot_json->'researchSubmission'->>'mode'='research' and approval_granted and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending') and execution_status not in ('paused','terminated') and deleted_flag=0 order by application_id",Long.class))autoProvision(id);}}
+    public void scheduled(){if(props.isEnabled()&&props.isReadSyncEnabled()){try{sync(Instant.now().minus(Duration.ofDays(3)),Instant.now());}catch(Exception ignored){}for(Long id:repo.jdbc().queryForList("select application_id from plm_mold_application where ((source_system='plm' and source_snapshot_json->'researchSubmission'->>'mode'='research') or (source_system='dingtalk' and dingtalk_auto_provision)) and approval_granted and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending') and execution_status not in ('paused','terminated') and deleted_flag=0 order by application_id",Long.class))autoProvision(id);}}
     @Override public void run(ApplicationArguments args)throws Exception{
         if(!props.isEnabled()||props.getImportDirectory().isBlank())return;
         backupImport.run(Path.of(props.getImportDirectory()),props.getProcessCode());

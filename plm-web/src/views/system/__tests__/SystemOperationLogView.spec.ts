@@ -5,7 +5,7 @@ import ElementPlus, { ElDatePicker, ElPagination, ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUserStore } from '@/stores/user'
 import type { OperationLogItem } from '@/api/modules/system'
-const api=vi.hoisted(()=>({getOperationLogs:vi.fn(),getSystemUsers:vi.fn()}))
+const api=vi.hoisted(()=>({getOperationLogs:vi.fn(),getOperationLogOperators:vi.fn()}))
 vi.mock('@/api/modules/system',()=>api)
 vi.mock('@/components/FixedTableViewport/index.vue',()=>({default:{props:{fill:Boolean},template:'<div><slot :table-height="480" /></div>'}}))
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
@@ -13,13 +13,13 @@ import SystemOperationLogView from '../SystemOperationLogView.vue'
 const accounts=['newman','young','Tony','Tony Granillo','Tiffany'].map((displayName,index)=>({userId:101+index,displayName,username:displayName.toLowerCase().replace(' ','.'),status:'active',roleCode:'administrator'}))
 const log=(id=1):OperationLogItem=>({logId:id,operatorUserId:103,operatorUserName:'Tony',action:'PILOT_USER_GRANTS_SAVE',businessType:'PILOT_USER',businessId:'105',businessCode:'tiffany',businessName:'Tiffany',result:'success',requestId:`real-request-${id}`,createdAt:'2026-10-12T12:30:45',detailJson:null})
 let wrapper:VueWrapper|undefined,pinia:Pinia
-beforeEach(()=>{vi.clearAllMocks();localStorage.clear();pinia=createPinia();setActivePinia(pinia);useUserStore().token='test';useUserStore().permissions=['*'];api.getSystemUsers.mockResolvedValue(accounts);api.getOperationLogs.mockResolvedValue({content:[log()],page:1,size:50,totalElements:101,totalPages:3})})
+beforeEach(()=>{vi.clearAllMocks();localStorage.clear();pinia=createPinia();setActivePinia(pinia);useUserStore().token='test';useUserStore().permissions=['*'];api.getOperationLogOperators.mockResolvedValue(accounts);api.getOperationLogs.mockResolvedValue({content:[log()],page:1,size:50,totalElements:101,totalPages:3})})
 afterEach(()=>{wrapper?.unmount();wrapper=undefined;disposePinia(pinia);vi.useRealTimers();vi.restoreAllMocks()})
 async function start(path='/system/operation-log'){const router=createRouter({history:createMemoryHistory(),routes:[{path:'/system/operation-log',component:SystemOperationLogView}]});await router.push(path);await router.isReady();wrapper=mount(SystemOperationLogView,{global:{plugins:[pinia,router,ElementPlus]}});await flushPromises();return wrapper}
 describe('existing server operation log viewer',()=>{
   it('loads fifty server records with separate real accounts and displays stored actor and time without fake audit statistics',async()=>{
     api.getOperationLogs.mockResolvedValue({content:Array.from({length:50},(_,i)=>log(i+1)),page:1,size:50,totalElements:101,totalPages:3})
-    const view=await start();expect(api.getOperationLogs).toHaveBeenCalledWith(expect.objectContaining({page:1,size:50}));expect(api.getSystemUsers).toHaveBeenCalledTimes(1)
+    const view=await start();expect(api.getOperationLogs).toHaveBeenCalledWith(expect.objectContaining({page:1,size:50}));expect(api.getOperationLogOperators).toHaveBeenCalledTimes(1)
     expect(view.findComponent(FixedTableViewport).props('fill')).toBe(true)
     expect(view.findAll('.el-table__body tbody tr')).toHaveLength(50);expect(view.findComponent(ElPagination).props('pageSizes')).toEqual([20,50,100])
     expect(view.text()).toContain('Tony');expect(view.text()).toContain('2026-10-12 12:30:45');expect(view.text()).toContain('系统日志')
@@ -63,7 +63,7 @@ describe('existing server operation log viewer',()=>{
   it('opens only the authorized project log without loading global account choices and shows supplier before/after evidence',async()=>{
     useUserStore().permissions=['project:view'];api.getOperationLogs.mockResolvedValue({content:[{...log(),action:'supplier_change',businessType:'PRODUCT_RESEARCH',businessId:'42',businessName:'透甲2.0',detailJson:JSON.stringify({reason:'原供方无法实现结构',before:{supplierCode:'SUP-A'},after:{supplierCode:'SUP-B'}})}],page:1,size:50,totalElements:1,totalPages:1});
     const view=await start('/system/operation-log?projectId=42');
-    expect(api.getOperationLogs).toHaveBeenCalledWith(expect.objectContaining({projectId:42,page:1,size:50}));expect(api.getSystemUsers).not.toHaveBeenCalled();expect(view.find('[aria-label="操作账号"]').exists()).toBe(false);expect(view.text()).toContain('系统日志 · 本项目');
+    expect(api.getOperationLogs).toHaveBeenCalledWith(expect.objectContaining({projectId:42,page:1,size:50}));expect(api.getOperationLogOperators).not.toHaveBeenCalled();expect(view.find('[aria-label="操作账号"]').exists()).toBe(false);expect(view.text()).toContain('系统日志 · 本项目');
     await view.findAll('button').find(b=>b.text()==='查看详情')!.trigger('click');await flushPromises();const detail=view.get('[data-test="operation-log-detail"]');
     for(const value of ['SUP-A','SUP-B','原供方无法实现结构'])expect(detail.text()).toContain(value);
   })

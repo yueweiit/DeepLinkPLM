@@ -3,6 +3,7 @@ import { t as uiText } from '@/locales'
 
 import { computed, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useUserStore } from '@/stores/user'
 import { Bottom, Check, CopyDocument, Delete, Plus, Top } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
@@ -28,6 +29,8 @@ type ApprovalView = 'tasks' | 'workflow'
 
 const route = useRoute()
 const router = useRouter()
+const user = useUserStore()
+const canWrite = computed(() => user.hasPermission('approval:write'))
 
 const taskRows = ref<ApprovalTask[]>([])
 const workflowRows = ref<WorkflowTemplate[]>([])
@@ -291,7 +294,7 @@ watch(activeView, (view) => {
           { label: '审批任务', value: 'tasks' }
         ]"
       />
-      <el-button v-if="activeView === 'workflow'" type="primary" :icon="Plus" @click="openCreateWorkflow()">{{ uiText(" 新增流程 ") }}</el-button>
+      <el-button v-if="activeView === 'workflow' && canWrite" type="primary" :icon="Plus" @click="openCreateWorkflow()">{{ uiText(" 新增流程 ") }}</el-button>
     </template>
 
     <template v-if="activeView === 'workflow'">
@@ -331,9 +334,9 @@ watch(activeView, (view) => {
           <el-table-column prop="description" :label='uiText("说明")' min-width="220" show-overflow-tooltip />
           <el-table-column :label='uiText("操作")' width="260" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" @click.stop="openEditWorkflow(row)">{{ uiText("编辑") }}</el-button>
-              <el-button link :icon="CopyDocument" @click="copyTemplate(row)">{{ uiText("复制") }}</el-button>
-              <el-button v-if="!row.activeFlag" link type="success" :icon="Check" @click="activateTemplate(row)">{{ uiText(" 启用 ") }}</el-button>
+              <el-button link type="primary" @click.stop="openEditWorkflow(row)">{{ uiText(canWrite ? '编辑' : '查看') }}</el-button>
+              <el-button v-if="canWrite" link :icon="CopyDocument" @click="copyTemplate(row)">{{ uiText("复制") }}</el-button>
+              <el-button v-if="canWrite && !row.activeFlag" link type="success" :icon="Check" @click="activateTemplate(row)">{{ uiText(" 启用 ") }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -350,9 +353,9 @@ watch(activeView, (view) => {
           <p>{{ row.description || uiText('暂无说明') }}</p>
           <small>{{ uiText("节点 ") }}{{ row.nodes?.length || 0 }}</small>
           <footer>
-            <el-button link type="primary" @click="openEditWorkflow(row)">{{ uiText("编辑") }}</el-button>
-            <el-button link :icon="CopyDocument" @click="copyTemplate(row)">{{ uiText("复制") }}</el-button>
-            <el-button v-if="!row.activeFlag" link type="success" :icon="Check" @click="activateTemplate(row)">{{ uiText("启用") }}</el-button>
+            <el-button link type="primary" @click="openEditWorkflow(row)">{{ uiText(canWrite ? '编辑' : '查看') }}</el-button>
+            <el-button v-if="canWrite" link :icon="CopyDocument" @click="copyTemplate(row)">{{ uiText("复制") }}</el-button>
+            <el-button v-if="canWrite && !row.activeFlag" link type="success" :icon="Check" @click="activateTemplate(row)">{{ uiText("启用") }}</el-button>
           </footer>
         </article>
         <el-empty v-if="!loading && !workflowRows.length" :description="uiText('暂无流程模板')" />
@@ -415,7 +418,7 @@ watch(activeView, (view) => {
     </template>
 
     <el-drawer v-model="drawerVisible" :title='uiText("流程模板配置")' size="86%">
-      <div class="drawer-stack">
+      <el-form class="drawer-stack" :disabled="!canWrite">
         <section class="template-form-grid">
           <el-input v-model="workflowForm.templateName" :placeholder='uiText("模板名称，例如：新产品线标准流程")' />
           <el-select v-model="workflowForm.flowType" :placeholder='uiText("流程线")' :disabled="Boolean(editingTemplateId)">
@@ -469,10 +472,10 @@ watch(activeView, (view) => {
           </article>
         </section>
 
-        <div class="drawer-actions">
-          <el-button @click="drawerVisible = false">{{ uiText("取消") }}</el-button>
-          <el-button type="primary" :loading="saving" @click="saveWorkflow">{{ uiText("保存流程") }}</el-button>
-        </div>
+      </el-form>
+      <div class="drawer-actions">
+        <el-button @click="drawerVisible = false">{{ uiText(canWrite ? '取消' : '关闭') }}</el-button>
+        <el-button v-if="canWrite" type="primary" :loading="saving" @click="saveWorkflow">{{ uiText("保存流程") }}</el-button>
       </div>
     </el-drawer>
   </PageContainer>

@@ -34,7 +34,7 @@ export interface ResearchCoding {
 export interface MoldApplication {
   engineeringPlan?:EngineeringPlan
   terminal?:boolean;isOwnDraft?:boolean;refusal?:{reason:string|null;actorId:string|null;actorName:string|null;occurredAt:string|null}|null
-  applicationId:number; version:number; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; instanceId:string|null; approvalNo:string|null; title:string|null
+  applicationId:number; version:number; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; dingtalkCodeRequestId?:string|null; dingtalkAutoProvision?:boolean; instanceId:string|null; approvalNo:string|null; title:string|null
   model:string|null; tipo:string|null; generatedCodes:string|null; form:Record<string,string|null>; status:string; remoteStatus:string|null
   businessStatus?:MoldBusinessStatus; remoteResult?:string|null
   scheduleStatus?:string|null;assetNumber?:string|null
@@ -63,7 +63,7 @@ export interface MoldConfig { tipo:string; productLineId:number; productSpecific
 export interface MoldApplicationEligibility {eligible:boolean;kind:'catalog'|'research'|'blocked';reason:string|null}
 export interface MoldOptions {
   controls:MoldControl[]; configs:MoldConfig[]; productLines:{productIdentity?:import('./productResearch').ProductIdentity;productId:number;productName:string;productSpecificCode:string|null;canMaintainProductIdentity?:boolean;researchStepNo?:number;salesStatus:import('./productionMetadata').SalesProduct['salesStatus'];moldApplicationEligibility:MoldApplicationEligibility;submissionPolicy?:MoldSubmissionPolicy}[]
-  canCreate:boolean; canConvert:boolean; administrator:boolean; writeEnabled:boolean; centralCodeEnabled:boolean; canSubmit:boolean
+  canCreate:boolean; canConvert:boolean; administrator:boolean; canConfigure:boolean; canSync:boolean; canSyncAll:boolean; writeEnabled:boolean; centralCodeEnabled:boolean; canSubmit:boolean
   originators:{id:string;name:string}[]; processCode:string;processName?:string; syncRunning:boolean
   submitter?:{name:string;dingtalkUserId:string|null;departments:{id:number;name:string}[]};submissionBlockReason?:string|null
 }

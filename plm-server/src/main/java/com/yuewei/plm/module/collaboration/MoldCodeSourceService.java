@@ -21,6 +21,7 @@ public class MoldCodeSourceService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final CollaborationService collaboration;
+    private final com.yuewei.plm.module.pilot.PilotAccessService access;
 
     public record Identity(String styleCode,String phoneCode,String part) {}
     public static Identity identity(String code) {
@@ -34,7 +35,7 @@ public class MoldCodeSourceService {
     @Transactional
     public Map<String,Object> previewErp(ErpPreview dto) {
         CurrentUser actor=collaboration.actor();
-        if(!actor.allPermissions()) throw new BusinessException(40103,"仅管理员可载入 ERP 来源核对资料");
+        access.requirePermission("admin:import");
         var duplicates=new HashSet<String>();
         for(var row:dto.rows()) if(!duplicates.add(row.itemCode())) throw CollaborationFields.invalid("同一快照包含重复原编码："+row.itemCode());
         lock("erp-preview:"+dto.snapshotId());

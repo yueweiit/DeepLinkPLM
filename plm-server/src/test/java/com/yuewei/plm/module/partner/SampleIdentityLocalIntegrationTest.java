@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.partner;
 
+import com.yuewei.plm.module.pilot.RoleTestAssignments;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
@@ -408,7 +409,9 @@ class SampleIdentityLocalIntegrationTest {
  }
 
  @Test void oneSchemaReceiptPartialMoveDispatchPartialArrivalLocalMoveAndScanKeepChinaUnchanged(){
-  jdbc.execute("alter table sys_user add column display_name text,add column status text default 'active',add column deleted_flag int default 0;create table plm_pilot_account(user_id bigint primary key,role_code text,permissions jsonb);insert into plm_pilot_account values(2,'mexico','[\"task:arrival\"]');update sys_user set display_name='墨西哥接收人' where user_id=2");
+  jdbc.execute("alter table sys_user add column display_name text,add column status text default 'active',add column deleted_flag int default 0;create table plm_pilot_account(user_id bigint primary key,role_code text);insert into plm_pilot_account values(2,'mexico');update sys_user set display_name='墨西哥接收人' where user_id=2");
+  RoleTestAssignments.createTables(jdbc);
+  RoleTestAssignments.grant(jdbc,2L,"mexico",List.of("task:arrival"),List.of(),false);
   String date=java.time.LocalDate.now().toString();var locations=new SampleLocationService(store);var cnA=tx.execute(t->locations.create(Map.of("site","CN","name","流程中国原柜","requestId","flow-cn-a")));var cnB=tx.execute(t->locations.create(Map.of("site","CN","name","流程中国移入柜","requestId","flow-cn-b")));var mxA=tx.execute(t->locations.create(Map.of("site","MX","name","流程墨西哥签收柜","requestId","flow-mx-a")));var mxB=tx.execute(t->locations.create(Map.of("site","MX","name","流程墨西哥移入柜","requestId","flow-mx-b")));
   var receipt=input(10,"flow-receipt");receipt.put("locationId",cnA.get("id"));receipt.put("location",cnA.get("name"));var received=tx.execute(t->samples.create(receipt));long batch=number(received.get("id")),identity=number(received.get("sampleIdentityId"));String sampleCode=text(received.get("sampleCode"));assertThat(count("sample")).isEqualTo(2);assertThat(count("sample_identity")).isEqualTo(1);
   var partial=tx.execute(t->samples.action(batch,"move",Map.of("site","CN","version",received.get("version"),"requestId","flow-partial-move","date",date,"qty",4,"locationId",cnA.get("id"),"toLocationId",cnB.get("id"))));var cnPositions=maps(map(partial.get("balances")).get("positions"));assertThat(cnPositions).anySatisfy(p->assertThat(p).containsEntry("locationId",cnA.get("id")).containsEntry("onhand",6L));assertThat(cnPositions).anySatisfy(p->assertThat(p).containsEntry("locationId",cnB.get("id")).containsEntry("onhand",4L));
@@ -453,7 +456,9 @@ class SampleIdentityLocalIntegrationTest {
  }
 
  @Test void mixedWarehouseBatchDoesNotGiveMexicoReceiptCorrectionOrVoidedCountAccess(){
-  jdbc.execute("alter table sys_user add column display_name text,add column status text default 'active',add column deleted_flag int default 0;create table plm_pilot_account(user_id bigint primary key,role_code text,permissions jsonb);insert into plm_pilot_account values(2,'mexico','[\"task:arrival\"]');update sys_user set display_name='交集墨西哥接收人' where user_id=2");
+  jdbc.execute("alter table sys_user add column display_name text,add column status text default 'active',add column deleted_flag int default 0;create table plm_pilot_account(user_id bigint primary key,role_code text);insert into plm_pilot_account values(2,'mexico');update sys_user set display_name='交集墨西哥接收人' where user_id=2");
+  RoleTestAssignments.createTables(jdbc);
+  RoleTestAssignments.grant(jdbc,2L,"mexico",List.of("task:arrival"),List.of(),false);
   String date=java.time.LocalDate.now().toString();var locations=new SampleLocationService(store);
   var cn=tx.execute(t->locations.create(Map.of("site","CN","name","不可公开国内交集柜","requestId","intersection-private-cn")));
   var mx=tx.execute(t->locations.create(Map.of("site","MX","name","墨西哥交集柜","requestId","intersection-local-mx")));

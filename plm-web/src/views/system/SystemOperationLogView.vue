@@ -5,8 +5,7 @@ import { useRoute } from 'vue-router'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { Filter, Search } from '@element-plus/icons-vue'
-import { getOperationLogs, getSystemUsers, type OperationLogItem, type OperationLogQuery } from '@/api/modules/system'
-import type { PilotUser } from '@/types/pilot'
+import { getOperationLogs, getOperationLogOperators, type OperationLogItem, type OperationLogOperator, type OperationLogQuery } from '@/api/modules/system'
 import { useUserStore } from '@/stores/user'
 import { useCachedRequest } from '@/composables/useCachedRequest'
 import PageContainer from '@/components/PageContainer/index.vue'
@@ -14,7 +13,7 @@ import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
 
 const route=useRoute()||{query:{}};
 const projectId=computed(()=>Number(route.query.projectId)||undefined);
-const user = useUserStore(), accounts = ref<PilotUser[]>([]), operatorUserId = ref<number>(), action = ref('')
+const user = useUserStore(), accounts = ref<OperationLogOperator[]>([]), operatorUserId = ref<number>(), action = ref('')
 const timeRange = ref<[string,string] | null>(null), page = ref(1), size = ref(50), error = ref(''), selected = ref<OperationLogItem>(), detailVisible = ref(false)
 const request = useCachedRequest(getOperationLogs)
 const compact = useMediaQuery('(max-width: 680px)')
@@ -49,7 +48,7 @@ onMounted(async()=>{
   const ticket=++generation,token=user.token
   void load()
   if(projectId.value)return
-  try { const result=await getSystemUsers();if(ticket===generation && token===user.token)accounts.value=result }
+  try { const result=await getOperationLogOperators();if(ticket===generation && token===user.token)accounts.value=result }
   catch { if(ticket===generation)error.value='真实账号列表加载失败，可重试或继续查看已有日志。' }
 })
 onBeforeUnmount(()=>{generation++;clearTimeout(timer)})

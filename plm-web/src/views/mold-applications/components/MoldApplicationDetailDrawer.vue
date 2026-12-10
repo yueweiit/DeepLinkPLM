@@ -29,6 +29,39 @@ const researchProjectId=(row:api.MoldApplication)=>row.sourceSnapshot?.research?
 const controls=computed(()=>(detail.value?.submissionControls?.length?detail.value.submissionControls:options.value?.controls)?.filter(c=>!['DDPhotoField','DDAttachment'].includes(c.type)&&!['generatedCodes','informationComplete'].includes(c.key))||[])
 const statusNames:Record<string,string>={draft:'草稿',submitting:'提交中',submission_unknown:'提交待核对',submitted:'审批中',withdrawing:'撤回中',withdrawal_unknown:'撤回待核对',terminated:'已终止',completed:'流程已结束',converted:'已转项目',RUNNING:'运行中',COMPLETED:'流程已结束',TERMINATED:'已终止'}
 function chinaTime(value:string|null|undefined,dateOnly=false){if(!value)return '';const d=new Date(value);if(Number.isNaN(d.getTime()))return value;return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',...(dateOnly?{}:{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}).format(d)}
+const operationTitles = new Map([
+  ['START_PROCESS_INSTANCE', '发起审批'],
+  ['EXECUTE_TASK_NORMAL', '处理审批'],
+  ['EXECUTE_TASK_AGENT', '处理审批'],
+  ['PROCESS_CC', '抄送'],
+  ['CONNECTOR', '执行连接器'],
+  ['REDIRECT_TASK', '转交审批'],
+  ['APPEND_TASK_BEFORE', '加签'],
+  ['APPEND_TASK_AFTER', '加签'],
+  ['ADD_REMARK', '添加评论'],
+  ['FINISH_PROCESS_INSTANCE', '审批结束'],
+  ['TERMINATE_PROCESS_INSTANCE', '终止流程'],
+])
+const operationResults = new Map([
+  ['AGREE', '同意'],
+  ['APPROVE', '同意'],
+  ['REFUSE', '拒绝'],
+  ['REDIRECTED', '已转交'],
+])
+const approvalTimeline = computed(() => detail.value?.activities
+  ?.filter(activity => activity.type !== 'task')
+  .map(activity => {
+    const type = activity.payload.operation_type || activity.type
+    const result = activity.payload.operation_result?.toUpperCase()
+    return {
+      id: activity.activityId,
+      title: activity.payload.node_name?.trim() || uiText(operationTitles.get(type) ?? '审批操作'),
+      result: result && result !== 'NONE' ? uiText(operationResults.get(result) ?? result) : '',
+      timestamp: chinaTime(activity.occurredAt),
+      actor: uiText(moldHandlerName({ name: activity.actorName, userId: activity.actorId, taskId: activity.taskId })),
+      remark: activity.payload.remark,
+    }
+  }))
 function sourceRecords(row?:api.MoldApplication):Record<string,unknown>[] {const sources=row?.sourceSnapshot?.sources;return Array.isArray(sources)?sources as Record<string,unknown>[]:[]}
 function sourceUrl(source:Record<string,unknown>){const raw=source.source_url||source.sourceUrl;try{const value=new URL(String(raw||''));return ['http:','https:'].includes(value.protocol)?value.href:undefined}catch{return undefined}}
 function current(epoch:number,auth:string){return drawer.value&&epoch===detailEpoch&&auth===user.token}
@@ -59,7 +92,7 @@ async function removeDraft(row:api.MoldApplication){
  try{await ElMessageBox.confirm(uiText('确定删除“{value0}”的开模申请草稿？删除后将从列表移除，手机型号及已有模具资料保留。',{value0:currentPhoneName(row)}),uiText('删除草稿'),{type:'warning',confirmButtonText:uiText('确认删除'),cancelButtonText:uiText('保留草稿'),confirmButtonClass:'el-button--danger'});if(auth!==user.token||epoch!==detailEpoch)return;await api.deleteMoldDraft(row.applicationId,row.version);if(auth!==user.token||epoch!==detailEpoch)return;if(detail.value?.applicationId===row.applicationId)close();workspace.changed();emit('deleted',row.applicationId);ElMessage.success(uiText('草稿已删除'))}
  catch(e){if(auth===user.token&&epoch===detailEpoch&&e!=='cancel'&&e!=='close'){error.value=e instanceof Error?e.message:'删除失败，请刷新后重试';emit('error',error.value);ElMessage.error(uiText(error.value))}}finally{if(auth===user.token)deletingId.value=null}
 }
-async function syncOne(){if(options.value?.administrator)await write(row=>api.syncMoldApplication(row.applicationId))}
+async function syncOne(){if(options.value?.canSync)await write(row=>api.syncMoldApplication(row.applicationId))}
 async function archiveFiles(){if(detail.value?.canArchiveFiles)await write(row=>api.archiveMoldFiles(row.applicationId))}
 async function retryProvision(){if(options.value?.canConvert&&detail.value?.approvalGranted)await write(row=>api.retryMoldProvision(row.applicationId,row.version))}
 async function resolveExecution(action:'resume'|'terminate'){if(!detail.value||!options.value?.canConvert||busy.value)return;const auth=user.token,epoch=detailEpoch;const response=await ElMessageBox.prompt(uiText('请填写工程处理原因，原始审批与已发生进度将保留。'),action==='resume'?uiText('继续开模'):uiText('终止开模'),{inputType:'textarea',inputValidator:value=>!!value?.trim()||uiText('请填写原因')});if(!current(epoch,auth))return;await write(row=>api.resolveMoldExecution(row.applicationId,{version:row.version,action,reason:response.value}))}
@@ -100,7 +133,7 @@ defineExpose({open,close,removeDraft})
       <template v-if="detail"><h2>{{ currentPhoneName(detail) }} · {{ detail.tipo }}</h2><p>{{ detail.approvalNo||uiText('申请 #{value0}',{value0:(detail.applicationId)}) }} · {{ uiText(label(detail)) }} · {{ detail.originatorName||uiText('PLM草稿') }}</p><el-alert v-if="detail.lastError" :title="detail.lastError" type="warning" :closable="false"/>
         <p v-if="detail.refusal" class="refusal"><strong>{{uiText('已拒绝')}} · {{currentPhoneName(detail)}}</strong> · {{detail.refusal.reason||uiText('审批意见未提供')}}<span v-if="detail.refusal.actorName"> · {{detail.refusal.actorName}}</span></p>
         <div v-if="researchProjectId(detail)&&['rejected','withdrawn','terminated'].includes(detail.businessStatus||detail.status)" class="tools"><span>{{uiText('本型号申请已结束，原审批记录保留')}}</span><el-button v-if="options?.canCreate" link type="primary" @click="emit('other-phone',researchProjectId(detail)!)">{{uiText('办理其他模具需求')}}</el-button></div>
-        <div class="tools"><el-button v-if="detail.canDeleteDraft" type="danger" plain :loading="deletingId===detail.applicationId" :disabled="deletingId!==null" @click="removeDraft(detail)">{{ uiText("删除草稿") }}</el-button><el-button v-if="detail.status==='draft'&&options?.canCreate" @click="edit(detail)">{{ uiText("继续草稿") }}</el-button><el-button v-if="options?.administrator&&detail.instanceId" @click="attempt(syncOne)">{{ uiText("同步此流程") }}</el-button><el-button v-if="options?.canSubmit&&detail.status==='submitted'&&!detail.projectId" @click="attempt(withdraw)">{{ uiText("撤回并修订") }}</el-button><el-button v-if="options?.canConvert&&detail.sourceSystem==='dingtalk'" type="primary" @click="attempt(openHistoricalAssociation)">{{hasHistoricalAssociation(detail)?uiText('更正历史关联'):uiText('核对并关联已有资料')}}</el-button></div>
+        <div class="tools"><el-button v-if="detail.canDeleteDraft" type="danger" plain :loading="deletingId===detail.applicationId" :disabled="deletingId!==null" @click="removeDraft(detail)">{{ uiText("删除草稿") }}</el-button><el-button v-if="detail.status==='draft'&&options?.canCreate" @click="edit(detail)">{{ uiText("继续草稿") }}</el-button><el-button v-if="options?.canSync&&detail.instanceId" @click="attempt(syncOne)">{{ uiText("同步此流程") }}</el-button><el-button v-if="options?.canSubmit&&detail.status==='submitted'&&!detail.projectId" @click="attempt(withdraw)">{{ uiText("撤回并修订") }}</el-button><el-button v-if="options?.canConvert&&detail.sourceSystem==='dingtalk'&&!detail.dingtalkAutoProvision" type="primary" @click="attempt(openHistoricalAssociation)">{{hasHistoricalAssociation(detail)?uiText('更正历史关联'):uiText('核对并关联已有资料')}}</el-button></div>
         <section v-if="detail.executionIntent==='shared_existing'" aria-label="共模映射结果"><h3>{{uiText('共模映射与实体主码')}}</h3><p v-if="!detail.executionResolution?.sharedMoldMappings?.length">{{detail.approvalGranted?uiText('审批已通过，等待工程确认'):uiText('审批和工程确认完成后才可用于生产流转')}}</p><p v-for="mapping in detail.executionResolution?.sharedMoldMappings||[]" :key="mapping.mappingCode">{{uiText('机型映射码')}} {{mapping.mappingCode}} → {{uiText('实体主码')}} {{mapping.primaryCode}} · {{uiText('实物套')}} #{{mapping.moldSetId}} · {{mapping.materialCode==='10'?'TPU':'PC'}}</p></section>
         <el-alert v-if="detail.historicalAssociation" :title='uiText("历史关系已关联，适配待确认")' type="info" :closable="false"><p>{{detail.historicalAssociation.reason}} · {{detail.historicalAssociation.actorName}} · {{chinaTime(detail.historicalAssociation.associatedAt)}}</p><p>{{ uiText("本次只补已有资料关联；审批原文与刻码保留，不授予执行或共模适配。") }}</p></el-alert>
         <el-alert v-if="detail.provisioningError" :title="detail.provisioningError" type="warning" :closable="false"><el-button v-if="options?.canConvert&&detail.approvalGranted" size="small" @click="attempt(retryProvision)">{{ uiText("重试自动建档") }}</el-button><el-button v-if="options?.canConvert&&detail.approvalGranted&&!researchProjectId(detail)" size="small" @click="attempt(openTargetCorrection)">{{ uiText("核对建档目标") }}</el-button></el-alert>
@@ -112,7 +145,16 @@ defineExpose({open,close,removeDraft})
         <section v-if="detail.moldSharingSnapshots?.length" :aria-label="uiText('共模采用快照')"><h3>{{uiText('共模采用快照')}}</h3><p>{{uiText('成品继续使用自身手机码；仅模具引用下列基准码。采用时核对全部实物部件。')}}</p><template v-for="snapshot in detail.moldSharingSnapshots" :key="snapshot.relationId"><p>{{uiText('实物套')}} #{{snapshot.moldSetId}}</p><p v-for="mapping in snapshot.mappingSnapshots" :key="mapping.id">{{uiText('自身机型')}}：{{mapping.sourcePhoneName}} · {{mapping.sourcePhoneCode}} / {{uiText('共模基准机型')}}：{{mapping.referencePhoneName}} · {{mapping.referencePhoneCode}} / {{uiText(holeTypeNames[mapping.holeType])}} / {{mapping.moldCode}} / V{{mapping.version}} / {{mapping.evidence}}</p></template></section>
         <el-collapse v-if="detail.sourceSnapshot"><el-collapse-item :title='uiText("市场机型来源快照")' name="sources"><p>{{ uiText("采集快照 ") }}{{ chinaTime(String(detail.sourceSnapshot.capturedAt||'')) }}</p><div v-for="(source,index) in sourceRecords(detail)" :key="index" class="source-record"><span>{{ source.country||source.source_country||uiText('市场待核对') }} · {{ source.source_name||uiText('来源待核对') }} · {{ source.brand }} {{ source.model }}</span><span>{{ source.price_display||source.price_raw||uiText('采集价格未提供') }}</span><a v-if="sourceUrl(source)" :href="sourceUrl(source)" target="_blank" rel="noopener noreferrer">{{ uiText("查看来源") }}</a></div></el-collapse-item></el-collapse>
         <div class="tools"><h3>{{ uiText("图片与附件") }}</h3><el-button v-if="detail.canArchiveFiles&&detail.files?.some(f=>f.downloadStatus!=='downloaded'&&f.downloadStatus!=='pending_upload')" :disabled="busy" @click="attempt(archiveFiles)">{{detail.files.some(f=>f.downloadStatus==='download_failed')?uiText('重试归档原附件'):uiText('归档原审批附件')}}</el-button></div><div class="photo-grid"><MoldApplicationFile v-for="f in detail.files" :key="`${detail.applicationId}:${f.attachmentId}`" :application-id="detail.applicationId" :file="f" :active="drawer" compact/></div>
-        <h3>{{ uiText("审批时间线") }}</h3><el-timeline><el-timeline-item v-for="activity in detail.activities?.filter(a=>a.type!=='task')" :key="activity.activityId" :timestamp="chinaTime(activity.occurredAt)"><span>{{ activity.payload.operation_type==='START_PROCESS_INSTANCE'?uiText('发起审批'):activity.payload.operation_type==='EXECUTE_TASK_NORMAL'?uiText('处理审批'):activity.payload.operation_type==='TERMINATE_PROCESS_INSTANCE'?uiText('终止流程'):activity.type }}</span><el-tag size="small" v-if="activity.payload.operation_result&&activity.payload.operation_result!=='NONE'">{{ activity.payload.operation_result==='AGREE'?uiText('同意'):activity.payload.operation_result }}</el-tag><p>{{ uiText(moldHandlerName({name:activity.actorName,userId:activity.actorId,taskId:activity.taskId})) }} {{ activity.payload.remark }}</p></el-timeline-item></el-timeline>
+        <h3>{{ uiText("审批时间线") }}</h3>
+        <el-timeline>
+          <el-timeline-item v-for="event in approvalTimeline" :key="event.id" :timestamp="event.timestamp">
+            <div class="approval-event-title">
+              <strong>{{ event.title }}</strong>
+              <el-tag v-if="event.result" size="small">{{ event.result }}</el-tag>
+            </div>
+            <p>{{ event.actor }} <span v-if="event.remark">{{ event.remark }}</span></p>
+          </el-timeline-item>
+        </el-timeline>
         <h3>{{ uiText("当前任务") }}</h3><template v-if="detail.currentHandlers!==undefined"><p v-for="(handler,index) in detail.currentHandlers" :key="handler.taskId||index" class="handler-evidence">{{moldHandlerName(handler)}}{{ uiText(" · 原账号 ") }}{{handler.userId||uiText('未提供')}}{{ uiText(" · 任务 ") }}{{handler.taskId||uiText('待核对')}}</p></template><template v-else-if="detail.remoteStatus==='RUNNING'&&!detail.terminal&&!['rejected','withdrawn','terminated'].includes(detail.businessStatus||detail.status)"><p v-for="task in detail.activities?.filter(a=>a.type==='task'&&a.payload.task_status==='RUNNING')" :key="task.activityId">{{ uiText("处理人 ") }}{{ uiText(moldHandlerName({name:task.actorName,userId:task.actorId,taskId:task.taskId})) }}{{ uiText(" · 任务 ") }}{{ task.taskId }}</p></template>
       </template></div>
     </el-drawer>
@@ -137,5 +179,12 @@ defineExpose({open,close,removeDraft})
     </el-dialog>
 </template>
 <style scoped>
+.approval-event-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
 .tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0}.tools .el-button+.el-button{margin-left:0}.source-record{display:flex;flex-wrap:wrap;gap:4px 12px;padding:4px 0;overflow-wrap:anywhere}.photo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px}.el-descriptions{margin-top:12px}.el-descriptions :deep(.el-descriptions__table){table-layout:fixed}.el-descriptions :deep(.el-descriptions__cell){overflow-wrap:anywhere}.refusal{color:var(--el-color-danger);overflow-wrap:anywhere}h3{margin:18px 0 10px;font-size:13px}
 </style>

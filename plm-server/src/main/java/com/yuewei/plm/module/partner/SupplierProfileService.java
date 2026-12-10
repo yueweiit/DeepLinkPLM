@@ -65,7 +65,7 @@ public class SupplierProfileService {
   require(rows.size()==1,"供应商不存在或未获授权");return rows.get(0);
  }
  private Map<String,Object> lifecycleView(Map<String,Object> row,Map<String,Object> usage){
-  boolean writable=store.access.hasPermission("partner:write"),deleted=number(row.get("deleted_flag"))!=0;String status=text(row.get("status"));
+  boolean writable=store.access.hasPermission("supplier:write"),deleted=number(row.get("deleted_flag"))!=0;String status=text(row.get("status"));
   var out=new LinkedHashMap<String,Object>();for(String key:List.of("supplierId","supplierCode","supplierName"))out.put(key,row.get(switch(key){case "supplierId"->"supplier_id";case "supplierCode"->"supplier_code";default->"supplier_name";}));
   out.put("status",status);out.put("version",row.get("version"));out.put("deleted",deleted);
   out.put("canDelete",writable&&!deleted&&!Boolean.TRUE.equals(usage.get("used")));out.put("canDeactivate",writable&&!deleted&&!status.equals("inactive"));
@@ -84,7 +84,7 @@ public class SupplierProfileService {
   store.audit.logRequired(OperationLogCreateCommand.builder().action("SUPPLIER_"+action.toUpperCase(Locale.ROOT)).businessType("SUPPLIER").businessId(code).detailJson(encode(store.json,data)).build(),store.access.actor());
  }
  @Transactional public Map<String,Object> lifecycle(String code,String action,Map<String,Object> input){
-  store.access.requireDomesticView();store.access.requirePermission("supplier:view");store.access.requirePermission("partner:write");
+  store.access.requireDomesticView();store.access.requirePermission("supplier:view");store.access.requirePermission("supplier:write");
   require(Set.of("delete","deactivate","activate").contains(action),"供应商操作无效");String request=required(input.get("requestId"),"提交标识");require(request.length()<=80,"提交标识过长");String reason=lifecycleReason(input.get("reason"));
   var row=profile(code,true);String signature=signature(store.json,Map.of("action",action,"version",number(input.get("version")),"reason",reason));
   var repeats=store.jdbc.queryForList("select action,data::text from plm_partner_event where supplier_code=? and actor_id=? and request_id=? order by event_id",code,store.access.actorId(),request);
@@ -104,7 +104,7 @@ public class SupplierProfileService {
   return store.jdbc.queryForList("select original_short_code from plm_supplier_short_code_reservation where supplier_code=? order by created_at,short_code",String.class,code);
  }
  @Transactional public String save(String code,SupplierSupplySideSaveDTO dto){
-  store.access.requireDomesticView();store.access.requirePermission("partner:write");
+  store.access.requireDomesticView();store.access.requirePermission("supplier:write");
   var actor=store.access.actor();String request=text(dto.getRequestId());
   if(code==null&&!request.isEmpty()){Long repeated=store.created("supplier",request);if(repeated!=null){var previous=store.jdbc.queryForList("select supplier_code,deleted_flag from plm_supplier_profile where supplier_id=?",repeated);require(previous.size()==1&&number(previous.get(0).get("deleted_flag"))==0,"原新建请求的供应商已删除，不能复活；如需新建请使用新请求");return text(previous.get(0).get("supplier_code"));}}
   var old=code==null?List.<Map<String,Object>>of():store.jdbc.queryForList("select * from plm_supplier_profile where supplier_code=? for update",code);
@@ -128,7 +128,6 @@ public class SupplierProfileService {
   if(!old.isEmpty()&&!text(old.get(0).get("status")).equals(status)&&(status.equals("inactive")||"inactive".equals(old.get(0).get("status"))))lifecycleEvent(code,status.equals("inactive")?"deactivate":"activate",request,text(dto.getChangeReason()),old.get(0),profile(code,false),signature(store.json,Map.of("status",status,"version",dto.getVersion(),"reason",text(dto.getChangeReason()))));
   long sid=store.jdbc.queryForObject("select supplier_id from plm_supplier_profile where supplier_code=?",Long.class,code);
   if(creating&&!request.isEmpty())store.remember("supplier",request,sid);
-  if(store.access.isPilot())store.jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'supplier_profile',?) on conflict do nothing",actor.userId(),sid);
   store.jdbc.update("insert into plm_partner_event(supplier_code,action,data,created_by,actor_id) values(?,'supplier_save',?::jsonb,?,?)",code,encode(store.json,Map.of("before",old,"after",data)),actor.displayName(),actor.userId());
   return code;
  }

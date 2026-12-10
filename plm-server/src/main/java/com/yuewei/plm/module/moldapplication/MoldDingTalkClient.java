@@ -53,6 +53,10 @@ public class MoldDingTalkClient {
         return List.copyOf(ids);
     }
     public JsonNode instance(String id){return old("/topapi/processinstance/get",Map.of("process_instance_id",id)).path("process_instance");}
+    public JsonNode instanceWithOperationNames(String id) {
+        return modern("/v1.0/workflow/processInstances?processInstanceId=" + URLEncoder.encode(id, StandardCharsets.UTF_8), null)
+            .path("result");
+    }
     public JsonNode user(String id){return old("/topapi/v2/user/get",Map.of("userid",id)).path("result");}
     public JsonNode department(long id){return old("/topapi/v2/department/get",Map.of("dept_id",id)).path("result");}
     public String submit(Map<String,Object> payload){var result=call("https://api.dingtalk.com/v1.0/workflow/processInstances",payload,false,true);String id=result.path("instanceId").asText();if(id.isBlank())throw new RemoteFailure(true,"钉钉未返回实例编号，请先对账");return id;}

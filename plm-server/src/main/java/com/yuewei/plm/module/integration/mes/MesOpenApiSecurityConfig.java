@@ -74,10 +74,19 @@ public class MesOpenApiSecurityConfig {
             select exists (
                 select 1 from sys_user u join plm_pilot_account a on a.user_id=u.user_id
                  where u.user_id=? and u.status='active' and u.deleted_flag=0 and not u.all_permissions
-                   and a.role_code='domestic' and a.all_objects and a.dingtalk_user_id is null
-                   and a.permissions @> '["product:view","collaboration:view"]'::jsonb
-                   and a.permissions <@ '["product:view","collaboration:view"]'::jsonb
-                   and not exists(select 1 from plm_collaboration_assignment g where g.user_id=u.user_id)
+                   and a.role_code='domestic' and a.dingtalk_user_id is null
+                   and exists (
+                       select 1 from plm_permission_role_member m join plm_permission_role r using(role_id)
+                       where m.user_id=u.user_id and r.account_type='internal'
+                         and r.permissions @> '["product:view","collaboration:view"]'::jsonb
+                         and r.data_scope->>'mode'='all' and r.module_scopes='{}'::jsonb and m.data_scope is null
+                   )
+                   and not exists (
+                       select 1 from plm_permission_role_member m join plm_permission_role r using(role_id)
+                       where m.user_id=u.user_id and r.account_type='internal'
+                         and (not (r.permissions <@ '["product:view","collaboration:view"]'::jsonb)
+                              or r.responsibilities <> '[]'::jsonb)
+                   )
             )
             """;
         private final MesOpenApiProperties properties;

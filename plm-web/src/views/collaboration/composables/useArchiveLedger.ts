@@ -24,7 +24,7 @@ export function useArchiveLedger(kind: 'market'|'production', keys: readonly str
   const scope=computed(()=>({entity:'item' as const,fields:moduleFields.value}))
   const patches=computed(()=>drafts.patches(scope.value)), dirtyCells=computed(()=>patches.value.reduce((n,p)=>n+p.changes.length,0))
   const draftRows=computed(()=>patches.value.map(p=>({key:`item:${p.id}`,patch:p,draft:drafts.rows.get(`item:${p.id}`)!})))
-  const editable=(field:PlanField)=>collaborationFieldEditable(field,options.value?.writableGroups)
+  const editable=(field:PlanField)=>user.hasPermission('mold:write')&&collaborationFieldEditable(field,options.value?.writableGroups)
   const value=(row:CollaborationRow,key:string)=>drafts.value(row,key)
   const dirty=(row:CollaborationRow,key:string)=>!!drafts.rows.get(rowKey(row))?.changes.has(key)
   let timer:ReturnType<typeof setTimeout>|undefined, mounted=false, active=true, generation=0, brandGeneration=0, routeScope=''

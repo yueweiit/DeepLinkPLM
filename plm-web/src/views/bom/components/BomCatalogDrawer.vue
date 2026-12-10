@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { t } from '@/locales'
 import { useRouter } from 'vue-router'
-import { getCurrentSku, type BomCatalogColor, type CurrentSkuDetail } from '@/api/modules/masterData'
+import { getCurrentBomDetails, type BomCatalogColor, type CurrentSkuDetail } from '@/api/modules/masterData'
 import { useProductionMetadataStore } from '@/stores/productionMetadata'
 import { useUserStore } from '@/stores/user'
 import { productColorSwatches } from '@/utils/productColorSwatches'
@@ -19,6 +19,7 @@ const confirming=ref(false),editing=ref(false),edited=ref(false),scrollArea=ref<
 const user=useUserStore(),permissions=useProductionMetadataStore(),router=useRouter()
 const recipe=computed(()=>detail.value?.manufacturing.find(r=>r.bomRouteId===routeId.value))
 const available=computed(()=>detail.value?.manufacturing ?? [])
+const canEditRecipe=computed(()=>permissions.canMaintain && user.hasPermission('bom:write'))
 const canConfirm=computed(()=>permissions.canMaintain && user.hasPermission('bom:publish') && recipe.value?.engineeringState==='pending' && !!recipe.value.items.length)
 const versions=computed(()=>available.value.map(r=>{
   let label='BOM '+versionLabel(r)
@@ -32,7 +33,7 @@ async function open(color:BomCatalogColor,keepRoute?:number) {
   if(scrollArea.value) scrollArea.value.scrollTop=0
   const ticket=++generation
   try {
-    const result=await getCurrentSku(color.sourceId,true)
+    const result=await getCurrentBomDetails(color.sourceId)
     if(ticket!==generation) return
     const recipes=result.manufacturing
     const wanted=recipes.find(r=>r.bomRouteId===keepRoute)
@@ -50,7 +51,7 @@ function archive() {
   const r=row.value
   void router.push(r.objectType==='partner'?{path:'/partner-products',query:{id:r.objectId}}:{path:'/projects',query:{tab:'archived',archiveView:'product',productId:r.objectId,history:'1'}})
 }
-function edit(){edited.value=false;editing.value=true}
+function edit(){if(!canEditRecipe.value)return;edited.value=false;editing.value=true}
 function closeEditor(){if(edited.value)changed()}
 onMounted(()=>{void permissions.ensure();void open(props.initial)})
 onUnmounted(()=>{generation++})
@@ -84,7 +85,7 @@ onUnmounted(()=>{generation++})
           <details v-if="recipe?.graph.nodes.length"><summary>{{t('工艺节点与依赖')}}</summary><ol><li v-for="node in recipe.graph.nodes" :key="node.id">{{node.name}} · {{node.nodeCode}}</li></ol><div v-for="edge in recipe.graph.edges" :key="edge.id">{{recipe.graph.nodes.find(n=>n.id===edge.fromNodeId)?.name}} → {{recipe.graph.nodes.find(n=>n.id===edge.toNodeId)?.name}} {{edge.label}}</div></details>
           <details><summary>{{t('来源资料')}}</summary><dl><template v-for="(v,k) in detail.source" :key="k"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template></dl></details>
           <el-button size="small" @click="archive">{{row.objectType==='partner'?t('打开合作产品'):t('产品档案')}}</el-button>
-          <el-button v-if="recipe && permissions.canMaintain" size="small" @click="edit">{{t('配方维护')}}</el-button>
+          <el-button v-if="recipe && canEditRecipe" size="small" @click="edit">{{t('配方维护')}}</el-button>
           <ProductProductionControl v-if="row.objectType==='product'" :product-id="row.objectId" :model-value="row.productionStatus" @changed="emit('changed')"/>
         </details>
       </template>

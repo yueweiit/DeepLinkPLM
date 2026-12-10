@@ -68,7 +68,8 @@ public class SampleIdentityRegistry {
  public Map<String,Object> ledgerDetail(long id){return detail(id,fullLedger());}
  private boolean fullLedger(){
   var viewer=store.access.access();
-  return viewer!=null&&!viewer.allObjects()&&"domestic".equals(viewer.role())&&viewer.permissions().contains("samples:view-all");
+  return viewer!=null&&!viewer.allObjects()&&"domestic".equals(viewer.role())&&viewer.permissions().contains("samples:view-all")
+    &&(!store.access.usesRoleScopes()||store.access.canUseUnscoped("samples:view-all"));
  }
  private Map<String,Object> detail(long id,boolean full){
   if(full){

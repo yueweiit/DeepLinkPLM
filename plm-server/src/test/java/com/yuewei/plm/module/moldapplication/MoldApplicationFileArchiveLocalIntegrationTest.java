@@ -73,9 +73,9 @@ class MoldApplicationFileArchiveLocalIntegrationTest {
         when(client.approvalFileDownloadUrl(anyString(),anyString())).thenThrow(new MoldDingTalkClient.RemoteFailure(false,"钉钉拒绝请求（noPermission），请检查应用权限和表单配置"));
         service.archiveFiles(application,null);assertThat(media.list(application)).hasSize(6).allSatisfy(f->assertThat(f).containsEntry("downloadStatus","download_failed").satisfies(x->assertThat(x.get("archiveError").toString()).contains("noPermission").doesNotContain("Signature")));verifyNoInteractions(http);
     }
-    @Test void deniedAdministratorApplicationOrOneFileNeverReachesOfficialDownloadOrDisk() {
-        doThrow(new BusinessException(40103,"非管理员")).when(access).requireAdministrator();assertThatThrownBy(()->service.archiveFiles(application,null)).hasMessageContaining("非管理员");verifyNoInteractions(client,http);
-        doNothing().when(access).requireAdministrator();doThrow(new BusinessException(40103,"无原申请权限")).when(service).require(application,false);assertThatThrownBy(()->service.archiveFiles(application,null)).hasMessageContaining("无原申请权限");verifyNoInteractions(client,http);
+    @Test void deniedIntegrationPermissionApplicationOrOneFileNeverReachesOfficialDownloadOrDisk() {
+        doThrow(new BusinessException(40103,"没有系统对接权限")).when(access).requirePermission("integration:write");assertThatThrownBy(()->service.archiveFiles(application,null)).hasMessageContaining("没有系统对接权限");verifyNoInteractions(client,http);
+        doNothing().when(access).requirePermission("integration:write");doThrow(new BusinessException(40103,"无原申请权限")).when(service).require(application,false);assertThatThrownBy(()->service.archiveFiles(application,null)).hasMessageContaining("无原申请权限");verifyNoInteractions(client,http);
         doReturn(new LinkedHashMap<>(original)).when(service).require(application,false);media.archiveRemote(application,remote);long denied=((Number)media.list(application).get(1).get("attachmentId")).longValue();doThrow(new BusinessException(40103,"无原文件权限")).when(access).requireFile(denied);
         assertThatThrownBy(()->service.archiveFiles(application,null)).hasMessageContaining("无原文件权限");verifyNoInteractions(client,http);assertThat(jdbc.queryForObject("select count(*) from plm_attachment where storage_type='local'",Integer.class)).isZero();
     }

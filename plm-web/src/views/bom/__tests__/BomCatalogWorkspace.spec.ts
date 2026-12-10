@@ -11,7 +11,7 @@ import {decimalLabel,materialLabel} from '../catalogPresentation'
 import {setLanguage} from '@/locales'
 
 const api=vi.hoisted(()=>({products:vi.fn(),groups:vi.fn(),detail:vi.fn(),scope:vi.fn(),publish:vi.fn(),options:vi.fn()}))
-vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentSku:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options}))
+vi.mock('@/api/modules/masterData',async original=>({...await original<object>(),getCurrentBomProducts:api.products,getCurrentBomGroups:api.groups,getCurrentBomDetails:api.detail,getBomConfirmationScope:api.scope,getCurrentCatalogOptions:api.options}))
 vi.mock('@/api/modules/bom',async original=>({...await original<object>(),confirmCurrentBomVersion:api.publish}))
 vi.mock('@/stores/productionMetadata',()=>({useProductionMetadataStore:()=>({ensure:async()=>{},canMaintain:true})}))
 const plum:BomCatalogColor={sourceId:'purple',objectId:9,objectType:'product',itemCode:'SKU01',seriesCode:'SER',seriesName:'亮甲 2.0',modelName:'POCO X8 Pro',modelCode:'1297',colorNameZh:'紫色',colorShortCode:'01',recipes:[{bomId:201,bomRouteId:301,version:'V2',state:'pending',routeCode:'PACK'}]}
@@ -45,12 +45,12 @@ describe('BOM color catalog',()=>{
     await enterProduct();expect(wrapper.findAll('.model-list tbody tr')).toHaveLength(2)
     expect(api.groups.mock.calls[0][0].productKey).toBe('series-1');expect(wrapper.findAll('.chip')).toHaveLength(3)
     await wrapper.findAll('.model-list tbody tr')[1].trigger('click');await flushPromises()
-    expect(api.detail).toHaveBeenCalledWith('other-member',true);expect(document.querySelector('.identity')?.textContent).toContain(twin.modelName)
+    expect(api.detail).toHaveBeenCalledWith('other-member');expect(document.querySelector('.identity')?.textContent).toContain(twin.modelName)
     expect(api.options).not.toHaveBeenCalled()
   })
   it('opens the clicked color directly and restores both list levels on return',async()=>{
     await start();await enterProduct();await wrapper.findAll('.chip')[1].trigger('click');await flushPromises()
-    expect(api.detail).toHaveBeenCalledWith('black',true)
+    expect(api.detail).toHaveBeenCalledWith('black')
     wrapper.getComponent(BomCatalogDrawer).vm.$emit('close');await flushPromises()
     expect(wrapper.find('.model-list').exists()).toBe(true);expect(wrapper.findComponent(BomCatalogDrawer).exists()).toBe(false)
     await wrapper.get('.path button').trigger('click');await flushPromises()

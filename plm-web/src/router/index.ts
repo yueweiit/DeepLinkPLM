@@ -66,9 +66,10 @@ const routes: RouteRecordRaw[] = [
       { path:'mold-schedules',name:'MoldSchedules',component:()=>import('@/views/schedule/MoldScheduleView.vue'),meta:{title:'开模时间管控',permission:'schedule:read',breadcrumb:['型号研发','开模时间管控']} satisfies RouteMetaConfig },
       { path:'development-budgets',name:'DevelopmentBudgets',component:()=>import('@/views/development/DevelopmentBudgetView.vue'),meta:{title:'模具成本预算',permission:'finance:read',breadcrumb:['费用管理','模具成本预算']} satisfies RouteMetaConfig },
       { path:'development-expenses',name:'DevelopmentExpenses',component:()=>import('@/views/development/DevelopmentExpenseView.vue'),meta:{title:'开发费用归集',permission:'finance:read',breadcrumb:['费用管理','开发费用归集']} satisfies RouteMetaConfig },
-      { path:'system/assignments',name:'CollaborationAssignments',component:()=>import('@/views/collaboration/components/CollaborationAssignments.vue'),props:{pageMode:true},meta:{title:'协作职责',permission:'pilot:admin',breadcrumb:['系统管理','协作职责']} satisfies RouteMetaConfig },
-      { path:'system/integrations',name:'PilotIntegrations',component:()=>import('@/views/pilotdelivery/PilotIntegrationView.vue'),meta:{title:'系统对接',permission:'pilot:admin',breadcrumb:['系统管理','系统对接']} satisfies RouteMetaConfig },
-      { path:'system/trials',name:'PilotTrials',component:()=>import('@/views/pilotdelivery/PilotTrialView.vue'),meta:{title:'试点范围配置',permission:'pilot:admin',breadcrumb:['系统管理','试点范围配置']} satisfies RouteMetaConfig },
+      { path:'system/assignments',redirect:'/system/roles' },
+      { path:'system/integrations',name:'PilotIntegrations',component:()=>import('@/views/pilotdelivery/PilotIntegrationView.vue'),meta:{title:'系统对接',permission:'integration:view',breadcrumb:['系统管理','系统对接']} satisfies RouteMetaConfig },
+      { path:'system/integrations/erp-catalog',name:'ErpCatalogSync',component:()=>import('@/views/pilotdelivery/ErpCatalogSyncView.vue'),meta:{title:'ERP 主数据同步',permission:'integration:view',breadcrumb:['系统管理','系统对接','ERP 主数据同步']} satisfies RouteMetaConfig },
+      { path:'system/trials',name:'PilotTrials',component:()=>import('@/views/pilotdelivery/PilotTrialView.vue'),meta:{title:'试点范围配置',permission:'trial:manage',breadcrumb:['系统管理','试点范围配置']} satisfies RouteMetaConfig },
       {
         path: 'molds', name: 'Molds', component: () => import('@/views/mold/MoldManagementView.vue'),
         meta: { title: '模具管理', permission: 'collaboration:view', breadcrumb: ['基础资料', '模具管理'] } satisfies RouteMetaConfig
@@ -104,7 +105,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/product/ProductEdit.vue'),
         meta: {
           title: '新项目',
-          permission: 'project:view',
+          permission: 'project:write',
           breadcrumb: ['型号研发', '进行中']
         } satisfies RouteMetaConfig
       },
@@ -114,7 +115,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/product/ProductEdit.vue'),
         meta: {
           title: '归档产品',
-          permission: 'project:view',
+          permission: 'project:write',
           breadcrumb: ['型号研发', '已归档', '产品管理']
         } satisfies RouteMetaConfig
       },
@@ -154,7 +155,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/bom/BomCenterView.vue'),
         meta: {
           title: 'BOM 管理',
-          permission: 'product:view',
+          permission: 'bom:view',
           breadcrumb: ['工程资料', 'BOM 管理']
         } satisfies RouteMetaConfig
       },
@@ -173,6 +174,12 @@ const routes: RouteRecordRaw[] = [
         name: 'PhoneModelCodes',
         component: () => import('@/views/code/PhoneModelCodeView.vue'),
         meta: { title: '手机编码', permission: 'collaboration:view', breadcrumb: ['基础资料', '手机编码'] } satisfies RouteMetaConfig
+      },
+      {
+        path: 'product-code-ledger',
+        name: 'ProductCodeLedger',
+        component: () => import('@/views/product/ProductCodeLedgerView.vue'),
+        meta: { title: '产品编码台账', permission: 'product:view', breadcrumb: ['基础资料', '产品编码台账'] } satisfies RouteMetaConfig
       },
       {
         path: 'customers',
@@ -291,6 +298,7 @@ const routes: RouteRecordRaw[] = [
         meta: {
           title: '机台工位',
           permission: 'workstation:view',
+          available: false,
           moduleKey: 'workstation',
           breadcrumb: ['基础资料', '机台工位']
         } satisfies RouteMetaConfig
@@ -302,6 +310,7 @@ const routes: RouteRecordRaw[] = [
         meta: {
           title: '质量管理',
           permission: 'quality:view',
+          available: false,
           moduleKey: 'quality',
           breadcrumb: ['基础资料', '质量管理']
         } satisfies RouteMetaConfig
@@ -342,10 +351,10 @@ const routes: RouteRecordRaw[] = [
         name: 'SystemUsers',
         component: () => import('@/views/system/SystemUserManagementView.vue'),
         meta: {
-          title: '账号与权限',
+          title: '组织账号',
           permission: 'pilot:admin',
           moduleKey: 'system-user',
-          breadcrumb: ['系统管理', '账号与权限']
+          breadcrumb: ['系统管理', '组织账号']
         } satisfies RouteMetaConfig
       },
       {
@@ -353,10 +362,10 @@ const routes: RouteRecordRaw[] = [
         name: 'SystemRoles',
         component: () => import('@/views/system/SystemRoleManagementView.vue'),
         meta: {
-          title: '角色管理',
+          title: '角色权限',
           permission: 'pilot:admin',
           moduleKey: 'system-role',
-          breadcrumb: ['系统管理', '角色管理']
+          breadcrumb: ['系统管理', '角色权限']
         } satisfies RouteMetaConfig
       },
       {
@@ -381,7 +390,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/system/SystemOperationLogView.vue'),
         meta: {
           title: '系统日志',
-          permission: 'project:view',
+          permission: 'admin:log',
           breadcrumb: ['系统管理', '操作日志']
         } satisfies RouteMetaConfig
       },
@@ -426,7 +435,32 @@ const router = createRouter({
 let restored = false
 
 export function defaultHome(userStore: ReturnType<typeof useUserStore>) {
-  return userStore.hasPermission('dashboard:view') ? '/dashboard' : userStore.hasPermission('pilot:tasks') ? '/pilot/tasks' : userStore.hasPermission('collaboration:view') ? '/market-watch' : '/403'
+  const landingPages = [
+    ['dashboard:view', '/dashboard'],
+    ['pilot:tasks', '/pilot/tasks'],
+    ['collaboration:view', '/market-watch'],
+    ['market-watch:view', '/market-watch'],
+    ['project:view', '/projects'],
+    ['partner:view', '/partner-products'],
+    ['schedule:read', '/mold-schedules'],
+    ['finance:read', '/development-expenses'],
+    ['file:read', '/files'],
+    ['inventory:view', '/inventories'],
+    ['supplier:view', '/suppliers'],
+    ['customer:view', '/customers'],
+    ['order:view', '/orders'],
+    ['process:view', '/processes'],
+    ['bom:view', '/bom'],
+    ['product:view', '/projects?tab=archived&archiveView=product'],
+    ['report:view', '/reports'],
+    ['pilot:admin', '/system/users'],
+    ['admin:log', '/system/operation-log'],
+    ['approval:view', '/approval-tasks'],
+    ['admin:import', '/system/import'],
+    ['integration:view', '/system/integrations'],
+    ['trial:manage', '/system/trials'],
+  ] as const
+  return landingPages.find(([permission]) => userStore.hasPermission(permission))?.[1] ?? '/403'
 }
 
 router.beforeEach(async (to) => {
@@ -455,15 +489,18 @@ router.beforeEach(async (to) => {
 
   if (to.path === '/dashboard' && !userStore.hasPermission('dashboard:view')) return defaultHome(userStore)
   if (to.path === '/my-tasks' && ['supplier','mexico'].includes(userStore.profile?.roleCode || '')) return '/pilot/tasks'
-  if (to.path === '/my-tasks' && !userStore.hasPermission('schedule:read')) return '/403'
+  if (to.path === '/my-tasks' && !userStore.hasPermission('schedule:read') && !userStore.hasPermission('partner:view')) return '/403'
   if (to.meta.available === false) return '/403'
   if (to.path === '/reports' && !to.query.view && to.query.report) return {path:'/reports',query:{view:to.query.report==='cost'?'finance':'schedule'}}
   if (['supplier','mexico'].includes(userStore.profile?.roleCode || '') && ['/mold-schedules','/mold-delivery-tasks','/market-data','/production-totals'].includes(to.path)) return '/pilot/tasks'
 
   const permission = to.path === '/reports' && to.query.view === 'finance' ? 'finance:read'
     : to.path === '/projects' && ['product','sku'].includes(String(to.query.archiveView || '')) ? 'product:view'
+    : to.path === '/system/operation-log' && Number(to.query.projectId) ? 'project:view'
     : to.meta.permission as string | undefined
-  if (permission && !userStore.hasPermission(permission) && !(to.path === '/samples' && canAccessLocalSamples(userStore))) {
+  const hasAlternateAccess = to.path === '/samples' && canAccessLocalSamples(userStore)
+    || to.path === '/market-watch' && userStore.hasPermission('market-watch:view')
+  if (permission && !userStore.hasPermission(permission) && !hasAlternateAccess) {
     return '/403'
   }
 

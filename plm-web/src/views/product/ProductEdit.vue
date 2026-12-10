@@ -10,6 +10,7 @@ import { getCollaborationItem, linkCollaborationProjects } from '@/api/modules/c
 import { useUserStore } from '@/stores/user'
 import { useCollaborationWorkspace } from '@/stores/collaborationWorkspace'
 import { getSalesCatalog } from '@/api/modules/productionMetadata'
+import { getProductSpecificCodeStatus } from '@/api/modules/productIdentity'
 import PageContainer from '@/components/PageContainer/index.vue'
 import type { MoldAction } from '@/types/common'
 import type { ProcessTemplateOption } from '@/types/process'
@@ -61,6 +62,8 @@ const salesLabels = ref<Record<number,string>>({})
 let optionRequest=0
 const detailStatus = ref<ProductSummary['status'] | null>(null)
 const originalProductSpecificCode = ref('')
+const productSpecificCodeEditable = ref(false)
+const productSpecificCodeStatusReason = ref('')
 const identitySaving = ref(false)
 
 const productId = computed(() => Number(route.params.id || 0))
@@ -336,6 +339,16 @@ async function loadDetail() {
     form.importShortCode = detail.basicInfo.importShortCode
     form.seriesName = detail.basicInfo.seriesName
     form.productType = detail.basicInfo.productFlowMode === 'new_model_variant' ? 'model_variant' : 'product_line'
+    if (form.productType === 'product_line') {
+      try {
+        const codeStatus = await getProductSpecificCodeStatus(productId.value)
+        productSpecificCodeEditable.value = codeStatus.editable
+        productSpecificCodeStatusReason.value = codeStatus.reason
+      } catch {
+        productSpecificCodeEditable.value = false
+        productSpecificCodeStatusReason.value = uiText('产品编码状态读取失败，请刷新后重试')
+      }
+    }
     form.ownerUserName = detail.basicInfo.ownerUserName
     form.versionNo = detail.basicInfo.versionNo
     form.material = detail.basicInfo.material
@@ -468,7 +481,7 @@ async function handleSubmit() {
 }
 
 async function saveProductIdentity() {
-  if (!isEdit.value || !isProductLine.value || originalProductSpecificCode.value || identitySaving.value) return
+  if (!isEdit.value || !isProductLine.value || !productSpecificCodeEditable.value || identitySaving.value) return
   const code = form.productSpecificCode?.trim() || ''
   if (!/^[A-Z]{2}$/.test(code)) { ElMessage.warning(uiText('请填写两位大写英文字母的产品特定编码')); return }
   identitySaving.value = true
@@ -476,8 +489,9 @@ async function saveProductIdentity() {
     // Reuse the product writer without applying legacy stage/cost defaults to a research project.
     await updateProduct(productId.value, { productSpecificCode: code })
     originalProductSpecificCode.value = code
+    form.productSpecificCode = code
     workspace.changed()
-    ElMessage.success(uiText('产品特定编码已保存，研发及开模申请同步使用'))
+    ElMessage.success(uiText('产品特定编码已保存，尚未被业务引用前可以调整'))
     if (route.query.source === 'research') {
       const step = launchStage(route.query.step ?? legacyResearchStep(route.query.stage))
       await router.push({ path: '/product-research', query: { productId: String(productId.value), step: step.key } })
@@ -601,9 +615,9 @@ onMounted(async () => {
               <el-input v-model="form.productCode" :disabled="isEdit" :placeholder='uiText("例如 PRD-SC30-0001")' />
             </el-form-item>
             <el-form-item v-if="isEdit&&isProductLine" :label='uiText("两位产品特定编码")'>
-              <el-input v-model="form.productSpecificCode" :aria-label='uiText("两位产品特定编码")' :readonly="!!originalProductSpecificCode" :disabled="identitySaving" maxlength="2" :placeholder='uiText("例如 BA，请按已确认编码填写")'/>
-              <p class="page-panel-desc">{{originalProductSpecificCode?uiText('已有编码只读；引用它的产品、BOM、工艺及开模资料共用同一身份。'):uiText('仅补填原来缺失的编码，不生成 SKU 或改动研发阶段；系统不猜码。')}}</p>
-              <el-button v-if="!originalProductSpecificCode" type="primary" :loading="identitySaving" :disabled="submitting" @click="saveProductIdentity">{{ uiText("保存产品特定编码") }}</el-button>
+              <el-input v-model="form.productSpecificCode" :aria-label='uiText("两位产品特定编码")' :readonly="!productSpecificCodeEditable" :disabled="identitySaving" maxlength="2" :placeholder='uiText("例如 BA")'/>
+              <p class="page-panel-desc">{{productSpecificCodeEditable?(originalProductSpecificCode?uiText('该编码尚未被业务引用，可以调整。首次用于模具、SKU、审批或其他业务后将锁定。'):uiText('产品线尚未登记产品特定编码，可以补填。首次用于业务后将锁定。')):productSpecificCodeStatusReason}}</p>
+              <el-button v-if="productSpecificCodeEditable" type="primary" :loading="identitySaving" :disabled="submitting" @click="saveProductIdentity">{{ uiText("保存产品特定编码") }}</el-button>
             </el-form-item>
             <template v-if="!identityOnly"><el-form-item :label='uiText("产品名称")' prop="productName">
               <el-input v-model="form.productName" />

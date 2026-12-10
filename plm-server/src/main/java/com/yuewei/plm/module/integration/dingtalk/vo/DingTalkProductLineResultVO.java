@@ -9,6 +9,8 @@ public class DingTalkProductLineResultVO {
     private Long integrationRecordId;
     private Long projectId;
     private String productCode;
+    private String productSpecificCode;
+    private String moldCodePrefix;
     private String productName;
     private String productType;
     private String dingTalkApprovalNo;

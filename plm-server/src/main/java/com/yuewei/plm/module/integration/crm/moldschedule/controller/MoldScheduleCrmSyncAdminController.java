@@ -29,7 +29,7 @@ public class MoldScheduleCrmSyncAdminController {
     @GetMapping("/status")
     public ResponseVO<?> status(HttpServletRequest request) {
         access.requireDomesticView();
-        access.requireAdministrator();
+        access.requirePermission("integration:view");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("enabled", properties.isEnabled());
         result.put("configurationReady", properties.isConfigured());
@@ -41,7 +41,7 @@ public class MoldScheduleCrmSyncAdminController {
     @PostMapping("/full-sync")
     public ResponseVO<?> fullSync(HttpServletRequest request) {
         access.requireDomesticView();
-        access.requireAdministrator();
+        access.requirePermission("integration:write");
         int queued = sync.enqueueAllActive("admin-full-sync", "initial");
         return ResponseVO.success(Map.of("queued", queued), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }
@@ -49,7 +49,7 @@ public class MoldScheduleCrmSyncAdminController {
     @PostMapping("/retry-failed")
     public ResponseVO<?> retryFailed(HttpServletRequest request) {
         access.requireDomesticView();
-        access.requireAdministrator();
+        access.requirePermission("integration:write");
         int queued = sync.retryFailed(null);
         return ResponseVO.success(Map.of("retried", queued), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }
@@ -57,7 +57,7 @@ public class MoldScheduleCrmSyncAdminController {
     @PostMapping("/{moldSetId}/retry-failed")
     public ResponseVO<?> retryRecord(@PathVariable long moldSetId, HttpServletRequest request) {
         access.requireDomesticView();
-        access.requireAdministrator();
+        access.requirePermission("integration:write");
         int queued = sync.retryFailed(moldSetId);
         return ResponseVO.success(Map.of("retried", queued), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }

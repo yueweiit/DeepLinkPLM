@@ -163,9 +163,17 @@ public class MoldApplicationConversion {
     @SuppressWarnings("unchecked")
     public Map<String,Object> convertAutomatically(long id){
         var row=service.require(id,false);if(MoldApplicationService.researchSubmission(row))return provisionResearch(id);service.requireModelExecution(row);String intent=Objects.toString(row.get("executionIntent"),"new");
-        if(!(row.get("authorization") instanceof JsonNode proof)||!"task".equals(proof.path("evidenceSource").asText())||text(proof.path("taskId"))==null||date(text(proof.path("approvedAt")))==null)throw invalid("周汉琴任务同意证据未完整核实，请补拉任务ID及同意时间");
+        if(!automaticApprovalEvidence(row))throw invalid("钉钉审批同意证据未完整核实，请补拉有效审批任务或操作记录");
         if(row.get("phoneModelId")==null)throw invalid("标准手机身份未确认，请工程核对");
         return convert(id,new Convert(((Number)row.get("version")).longValue(),row.get("targetProjectId")==null?"create":"link",(Long)row.get("targetProjectId"),(Long)row.get("targetItemId"),"reuse".equals(intent)?(Long)row.get("targetMoldSetId"):null,true,(Long)row.get("phoneModelId"),"reuse".equals(intent),"reuse".equals(intent)?Objects.toString(((Map<?,?>)codes.reservedCompatibility(id,text(row.get("generatedCodes")))).get("compatibilityDigest"),null):null),null,true);
+    }
+    private boolean automaticApprovalEvidence(Map<String,Object> row){
+        if(!(row.get("authorization") instanceof JsonNode proof)||date(text(proof.path("approvedAt")))==null)return false;
+        String source=Objects.toString(row.get("sourceSystem"),"");String evidence=proof.path("evidenceSource").asText();
+        if("plm".equals(source))return "task".equals(evidence)&&text(proof.path("taskId"))!=null;
+        return "dingtalk".equals(source)&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"))
+            &&Set.of("task","operation").contains(evidence)
+            &&(text(proof.path("taskId"))!=null||text(proof.path("operationKey"))!=null);
     }
     public Map<String,Object> convert(long id,Convert input,HttpServletRequest request){var row=service.require(id,false);if(MoldApplicationService.researchSubmission(row)){service.convertPermission();if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已被更新，请刷新预览");return provisionResearch(id);}if("dingtalk".equals(row.get("sourceSystem")))throw invalid("历史申请请使用核对并关联已有资料，不创建新的项目或实物套");return convert(id,input,request,false);}
     private Map<String,Object> convert(long id,Convert input,HttpServletRequest request,boolean automatic){
@@ -237,7 +245,6 @@ public class MoldApplicationConversion {
             if(!input.reuseExisting()&&"new_set".equals(row.get("executionIntent"))&&sourceSet!=null)repo.jdbc().update("update plm_collaboration_mold_set set source_mold_set_id=? where mold_set_id=?",sourceSet,set);
             var resolution=row.get("executionResolution") instanceof JsonNode node?node.deepCopy():repo.node("{}");if(newSet){((com.fasterxml.jackson.databind.node.ObjectNode)resolution).set("manufacturingSnapshots",repo.node(repo.json(adopted)));((com.fasterxml.jackson.databind.node.ObjectNode)resolution).set("manufacturingCoding",repo.node(repo.json(adoptedProducts)));}
             repo.jdbc().update("update plm_mold_application set project_id=?,item_id=?,mold_set_id=?,phone_model_id=?,execution_intent=?,execution_resolution_json=?::jsonb,status='converted',provisioning_status='ready',provisioning_error=null,execution_status='active',version_no=version_no+1,updated_at=now(),updated_by=? where application_id=?",project,item,set,standardPhoneId,input.reuseExisting()?"reuse":row.get("executionIntent"),repo.json(resolution),actor.username(),id);
-            if(!access.access().allObjects())for(var scope:List.of(Map.entry("product",project),Map.entry("item",item),Map.entry("mold",set)))repo.jdbc().update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,?,?) on conflict do nothing",actor.userId(),scope.getKey(),scope.getValue());
             if(newSet)declareRequestedPhones(engineeringPlan,Map.of("itemId",item,"moldSetId",set),id);
             var audit=new LinkedHashMap<String,Object>();audit.put("projectId",project);audit.put("itemId",item);audit.put("moldSetId",set);audit.put("mode",input.mode());audit.put("reuseExisting",input.reuseExisting());audit.put("originalApprovalCodes",row.get("generatedCodes"));audit.put("actualMoldCodes",moldCodes);if(reused!=null)audit.put("compatibility",reused);
             if(newSet)audit.put("manufacturingSnapshots",adopted);
@@ -379,7 +386,6 @@ public class MoldApplicationConversion {
         boolean hasSets=repo.jdbc().queryForObject("select exists(select 1 from plm_collaboration_mold_set where item_id=? and deleted_flag=0)",Boolean.class,item);
         set=ensureMoldSet(item,set,"new_set".equals(intent),hasSets,text(row.get("approvalNo")),access.actor().username());
         if(compatible==null)ensureMoldParts(project,set,Map.of("materials",repo.node(repo.json(materials.stream().map(code->Map.of("code",code,"partType",com.yuewei.plm.common.util.ProductBusinessCodeGenerator.moldPartType(code))).toList()))),values,productName+" "+text(row.get("model")),access.actor().username());
-        if(!access.access().allObjects())for(var scope:List.of(Map.entry("item",item),Map.entry("mold",set)))repo.jdbc().update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,?,?) on conflict do nothing",access.actorId(),scope.getKey(),scope.getValue());
         return Map.of("status","ready","codes",values,"itemId",item,"moldSetId",set,"materialCodes",materials,"reuseExisting",compatible!=null,"missingFields",List.of(),"missingMessages",List.of());
     }
     private Map<String,Object> pendingCoding(String field,String message){return Map.of("status","pending","missingFields",List.of(field),"missingMessages",List.of(message),"codes",List.of());}

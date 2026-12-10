@@ -50,7 +50,6 @@ public class AttachmentVersionService {
             ? attachments.uploadDocumentAttachment(root,upload,old.getFileCategory(),version.trim(),reason,request)
             : attachments.uploadProjectAttachment(old.getOwnerObjectId(),upload,old.getFileCategory(),version.trim(),reason,request);
         jdbc.update("update plm_attachment set family_id=?,change_reason=?,collaboration_item_id=?,mold_set_id=? where attachment_id=?",root,reason.trim(),old.getCollaborationItemId(),old.getMoldSetId(),created.getAttachmentId());
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) select user_id,'file',? from plm_pilot_scope where entity_type='file' and entity_id=? on conflict do nothing",created.getAttachmentId(),previous);
         jdbc.update("insert into plm_partner_file(record_id,attachment_id,purpose) select record_id,?,purpose from plm_partner_file where attachment_id=? on conflict do nothing",created.getAttachmentId(),previous);
         return AttachmentVO.from(repository.selectById(created.getAttachmentId()));
     }

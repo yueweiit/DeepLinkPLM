@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.collaboration;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.common.security.CurrentUserContext;
@@ -49,8 +50,7 @@ class MoldMasterLocalIntegrationTest {
     long account(List<String> permissions,String group,boolean allObjects) {
         long id=jdbc.queryForObject("select max(user_id)+100 from sys_user",Long.class);
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",id,"it-"+id,"基础资料测试","it-"+id,"master-real-"+id,"测试人员");
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic',?::jsonb,?,'it','it')",id,json.valueToTree(permissions).toString(),allObjects);
-        if(group!=null)jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values(?,?)",group,id);
+        grant(jdbc,id,"internal",permissions,group==null?List.of():List.of(group),allObjects);
         CurrentUserContext.set(new CurrentUser(id,"forged-admin","forged",true));return id;
     }
     @Test void physicalStockIsConfirmedPerPartNotRegisteredSetsToolingOrProduction() {
@@ -100,7 +100,7 @@ class MoldMasterLocalIntegrationTest {
         assertThatThrownBy(()->masters.detail(item,"false","true")).hasMessageContaining("模具档案不存在");
         long user=account(List.of("collaboration:view"),"engineering",false);
         assertThatThrownBy(()->service.master(item,1,50)).hasMessageContaining("对象不存在或未获授权");
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'item',?)",user,item);
+        include(jdbc,user,"item",item);
         assertThat((Map<String,Object>)service.master(item,1,50).get("master")).containsEntry("itemId",item);
         CurrentUserContext.set(admin);jdbc.update("update plm_collaboration_item set deleted_flag=1 where item_id=?",item);
         assertThatThrownBy(()->masters.detail(item,"true","true")).hasMessageContaining("模具档案不存在");
@@ -271,7 +271,7 @@ class MoldMasterLocalIntegrationTest {
     @Test void objectScopeLimitsSummarySetsAndCompatibilityApplicabilityWithoutPartialReplacement() {
         long item=archive(),visible=set(item),hidden=set(item),visibleBrand=brand(),hiddenBrand=brand(),phone=member(visibleBrand,"Scoped phone",null),hiddenPhone=member(hiddenBrand,"Hidden phone",null);
         save(patch("item",item,Map.of("compatiblePhones",List.of(relation(phone,List.of(visible),"可见套适配"),relation(hiddenPhone,List.of(hidden),"其他套适配"))),"逐手机确认" ));quote(hidden,"999","CNY",true);
-        long user=account(List.of("collaboration:view","finance:read"),"engineering",false);jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'mold',?)",user,visible);
+        long user=account(List.of("collaboration:view","finance:read"),"engineering",false);include(jdbc,user,"mold",visible);
         assertThat(summary(item)).containsEntry("registeredSets",1L).containsEntry("quotes",List.of());
         var detail=service.master(item,1,50);var rows=(List<Map<String,Object>>)detail.get("members");assertThat(rows).hasSize(1);assertThat(rows.get(0).get("setIds").toString()).isEqualTo(List.of(visible).toString());
         Query filter=new Query();filter.setView("master");filter.setItemId(item);filter.setBrandId(hiddenBrand);assertThat(service.moldPage(filter).getContent()).isEmpty();filter.setBrandId(visibleBrand);assertThat(service.moldPage(filter).getContent()).hasSize(1);

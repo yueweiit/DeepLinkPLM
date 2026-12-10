@@ -42,6 +42,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -164,18 +165,19 @@ class OperationLogServiceImplTest {
     }
 
     @Test
-    void originalEndpointsAreAdministratorOnlyAndBindIsoDates() throws Exception {
+    void logReadRequiresItsOwnPermissionAndBindsIsoDates() throws Exception {
         var service = mock(OperationLogService.class);
         var access = mock(PilotAccessService.class);
-        var mvc = MockMvcBuilders.standaloneSetup(new OperationLogController(service, new ObjectMapper(), access))
+        var mvc = MockMvcBuilders.standaloneSetup(new OperationLogController(service, new ObjectMapper(), access, mock(JdbcTemplate.class)))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
-        doThrow(new BusinessException(40103, "仅管理员可以查看日志")).when(access).requireAdministrator();
+        doThrow(new BusinessException(40103, "没有权限：admin:log")).when(access).requirePermission("admin:log");
+        doThrow(new BusinessException(40103, "仅管理员可以写入测试日志")).when(access).requireAdministrator();
         mvc.perform(get("/api/v1/operation-logs")).andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/operation-logs/test").contentType(MediaType.APPLICATION_JSON)
             .content("{\"businessType\":\"test\",\"detail\":{\"password\":\"must-not-write\"}}"))
             .andExpect(status().isForbidden());
         verifyNoInteractions(service);
-        org.mockito.Mockito.doNothing().when(access).requireAdministrator();
+        org.mockito.Mockito.doNothing().when(access).requirePermission("admin:log");
         when(service.page(any())).thenReturn(PageVO.<OperationLogVO>builder().content(List.of()).page(1).size(20).build());
         mvc.perform(get("/api/v1/operation-logs").param("createdFrom", "2026-10-12T08:00:00")
             .param("createdTo", "2026-10-12T10:00:00")).andExpect(status().isOk());

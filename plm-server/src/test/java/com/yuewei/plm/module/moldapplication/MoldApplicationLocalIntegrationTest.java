@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.moldapplication;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.*;
 import com.yuewei.plm.common.config.AppProperties;
 import com.yuewei.plm.common.exception.BusinessException;
@@ -67,7 +68,7 @@ class MoldApplicationLocalIntegrationTest {
         var r=draft();long id=id(r);byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6BuMAAAAASUVORK5CYII=");
         r=service.upload(id,"key_photo",new MockMultipartFile("file","sample.png","image/png",png),null);return service.reserve(id,version(r),null);
     }
-    void allowWrite(){props.setWriteEnabled(true);jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,dingtalk_user_id,created_by,updated_by) values(?,'administrator','[\"*\"]',true,'mold-it-user','it','it') on conflict(user_id) do update set dingtalk_user_id='mold-it-user'",actor);}
+    void allowWrite(){props.setWriteEnabled(true);jdbc.update("insert into plm_pilot_account(user_id,role_code,dingtalk_user_id,created_by,updated_by) values(?,'administrator','mold-it-user','it','it') on conflict(user_id) do update set dingtalk_user_id='mold-it-user'",actor);}
     @Test void applicationOptionsExposeCurrentSalesStateForHistoricalAndNewSelections() {
         var lines=(List<Map<String,Object>>)service.options().get("productLines");
         var onSale=lines.stream().filter(p->Objects.equals(p.get("productId"),50L)).findFirst().orElseThrow();
@@ -226,7 +227,7 @@ class MoldApplicationLocalIntegrationTest {
     @Test void permissionAndDisabledFeatureBlockReadsAndMutations() {
         props.setEnabled(false);assertThatThrownBy(()->service.summary()).isInstanceOf(BusinessException.class).hasMessageContaining("启用");props.setEnabled(true);
         long uid=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'测试只读','测试只读',false,'active') returning user_id",Long.class,"mold-read-"+UUID.randomUUID(),"mold-read-"+UUID.randomUUID(),"mold-read-"+UUID.randomUUID());
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\"]',true,'it','it')",uid);CurrentUserContext.set(new CurrentUser(uid,"test","test",true));
+        grant(jdbc,uid,"internal",List.of("collaboration:view"),List.of(),true);CurrentUserContext.set(new CurrentUser(uid,"test","test",true));
         assertThat(service.page(1,10,null,null,null,null,null,null).getContent()).hasSize(10);assertThatThrownBy(this::draft).isInstanceOf(BusinessException.class).hasMessageContaining("权限");assertThatThrownBy(()->converter().preview(2)).isInstanceOf(BusinessException.class).hasMessageContaining("权限");
     }
     private record SharedFixture(long item,long set,long member,long code,String model,String phoneCode,String digest) {}
@@ -356,7 +357,7 @@ class MoldApplicationLocalIntegrationTest {
 
     @Test void hiddenApplicationBlocksBothSourceAndDirectCreationWithoutExposingItsIdentity() {
         var existing=draft();long before=jdbc.queryForObject("select count(*) from plm_mold_application",Long.class);String user="restricted-"+UUID.randomUUID();long uid=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'受限申请人','受限申请人',false,'active') returning user_id",Long.class,user,user,user);
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\",\"mold-application:create\"]',false,'it','it')",uid);CurrentUserContext.set(new CurrentUser(uid,user,"受限申请人",false));
+        grant(jdbc,uid,"internal",List.of("collaboration:view","mold-application:create"),List.of(),false);CurrentUserContext.set(new CurrentUser(uid,user,"受限申请人",false));
         assertThatThrownBy(()->service.startFromPhone(new MoldApplicationService.SourceDraft(phoneModel,null,null,null,null,"new",null,null,null),null)).hasMessageContaining("未获授权").satisfies(error->assertThat(error.getMessage()).doesNotContain(existing.get("approvalNo")==null?"IT New Phone":existing.get("approvalNo").toString()));
         assertThatThrownBy(()->service.save(null,new MoldApplicationService.Draft(json.valueToTree(Map.of("model","IT New Phone")),null,phone,null,phoneModel,"new",null,null,null),null)).hasMessageContaining("未获授权");assertThat(jdbc.queryForObject("select count(*) from plm_mold_application",Long.class)).isEqualTo(before);verifyNoInteractions(client,files);
     }
@@ -429,8 +430,8 @@ class MoldApplicationLocalIntegrationTest {
     }
 
     @Test void historicalAssociationRequiresRealEngineeringPermissionAndVisibleApplication(){
-        var row=uncodedHistory(phoneModel,phone);var convert=converter();String user="history-view-"+UUID.randomUUID();long uid=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'普通人员','普通人员',false,'active') returning user_id",Long.class,user,user,user);jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\",\"mold-application:convert\"]',true,'it','it')",uid);CurrentUserContext.set(new CurrentUser(uid,user,"普通人员",true));
-        assertThatThrownBy(()->convert.associationPreview(id(row),new MoldApplicationConversion.AssociationPreview(null,null))).hasMessageContaining("工程职责");jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('engineering',?)",uid);jdbc.update("update plm_pilot_account set all_objects=false where user_id=?",uid);assertThatThrownBy(()->convert.associationPreview(id(row),new MoldApplicationConversion.AssociationPreview(null,null))).hasMessageContaining("未获授权");assertThat(repo.row(id(row),false)).containsEntry("projectId",null);verifyNoInteractions(client,files);
+        var row=uncodedHistory(phoneModel,phone);var convert=converter();String user="history-view-"+UUID.randomUUID();long uid=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'普通人员','普通人员',false,'active') returning user_id",Long.class,user,user,user);grant(jdbc,uid,"internal",List.of("collaboration:view","mold-application:convert"),List.of(),true);CurrentUserContext.set(new CurrentUser(uid,user,"普通人员",true));
+        assertThatThrownBy(()->convert.associationPreview(id(row),new MoldApplicationConversion.AssociationPreview(null,null))).hasMessageContaining("工程职责");grant(jdbc,uid,"internal",List.of("collaboration:view","mold-application:convert"),List.of("engineering"),false);assertThatThrownBy(()->convert.associationPreview(id(row),new MoldApplicationConversion.AssociationPreview(null,null))).hasMessageContaining("未获授权");assertThat(repo.row(id(row),false)).containsEntry("projectId",null);verifyNoInteractions(client,files);
     }
 
 
@@ -505,8 +506,8 @@ class MoldApplicationLocalIntegrationTest {
         long project=formalProject("model_variant","developing","scoped");var restricted=mock(PilotAccessService.class);when(restricted.visibleSqlClause(anyString(),anyString())).thenReturn("true");when(restricted.hasPermission(anyString())).thenReturn(false);
         var result=workbench(restricted).overview(project);assertThat(result).containsEntry("applicationCount",null).containsEntry("archiveCount",null).containsEntry("moldSetCount",null).containsEntry("physicalSetCount",null);assertThat((List<?>)result.get("applications")).isEmpty();assertThat(result).doesNotContainKeys("directFinance","relatedExpenseCount","documentCount","bomCount");verify(restricted).requireProduct(project);
         String name="workbench-reader-"+UUID.randomUUID();long uid=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'项目读者','项目读者',false,'active') returning user_id",Long.class,name,name,name);
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"project:view\"]',false,'it','it')",uid);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",uid,project);
+        grant(jdbc,uid,"internal",List.of("project:view"),List.of(),false);
+        include(jdbc,uid,"product",project);
         CurrentUserContext.set(new CurrentUser(uid,name,"项目读者",false));var realScope=workbench(access);var query=new com.yuewei.plm.module.project.ProjectWorkbenchService.Query();var visible=realScope.page(query);assertThat(visible).containsEntry("totalElements",1L).doesNotContainKey("unlinkedApplications");assertThat(realScope.overview(project)).containsEntry("applicationCount",null).containsEntry("moldSetCount",null);assertThatThrownBy(()->realScope.overview(50)).hasMessageContaining("授权");
         doThrow(new BusinessException(40103,"未获授权")).when(restricted).requireProduct(50L);assertThatThrownBy(()->workbench(restricted).overview(50)).hasMessageContaining("未获授权");
     }
@@ -778,10 +779,10 @@ class MoldApplicationLocalIntegrationTest {
     @Test void visibleOtherApplicantsResearchDraftIsContinuedReadOnlyWithoutChangingEvidence()throws Exception {
         researchFixture(false);var created=service.startFromResearch(researchInput("it-research-original-owner-12345678"),null);
         String name="research-reader-"+UUID.randomUUID();long reader=jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'研发工程员','研发工程员',false,'active') returning user_id",Long.class,name,name,name);
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\",\"mold-application:create\",\"documents:write\",\"project:view\",\"file:read\"]',true,'it','it')",reader);CurrentUserContext.set(new CurrentUser(reader,name,"研发工程员",false));
+        grant(jdbc,reader,"internal",List.of("collaboration:view","mold-application:create","documents:write","project:view","file:read"),List.of(),true);CurrentUserContext.set(new CurrentUser(reader,name,"研发工程员",false));
         var continued=service.startFromResearch(researchInput("it-research-different-owner-12345678"),null);assertThat(id(continued)).isEqualTo(id(created));assertThat(continued).containsEntry("canEditDraft",false).containsEntry("alreadyExists",true);assertThat(version(continued)).isEqualTo(version(created));assertThat(service.researchApplications(researchProject).get(0)).containsEntry("canEditDraft",false);
         assertThatThrownBy(()->service.save(id(created),new MoldApplicationService.Draft((JsonNode)created.get("form"),researchProject,phone,version(created),phoneModel,"new",null,null,null),null)).hasMessageContaining("只能编辑本人申请");
-        jdbc.update("update plm_pilot_account set all_objects=false where user_id=?",reader);jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?) on conflict do nothing",reader,researchProject);
+        include(jdbc,reader,"product",researchProject);
         var preview=service.researchContext(researchProject,null,((Number)researchStore.load(researchProject).get("version")).longValue());assertThat((List<?>)preview.get("existingApplications")).isEmpty();assertThat(preview).doesNotContainKey("existingApplication");assertThat(preview).containsKey("existingApplicationNotice");assertThat(preview.get("existingApplicationNotice").toString()).doesNotContain(Long.toString(id(created)));
         assertThatThrownBy(()->service.startFromResearch(researchInput("it-research-hidden-existing-12345678"),null)).hasMessageContaining("申请不存在或未获授权");verifyNoInteractions(client,files);
     }
@@ -852,6 +853,46 @@ class MoldApplicationLocalIntegrationTest {
         assertThat(reopened).containsEntry("applicationId",id(created)).containsEntry("alreadyExists",true).containsEntry("version",created.get("version"));
         assertThatThrownBy(()->service.save(null,scopedDraft(engineeringScope("new","large",List.of(other)),"it-scope-overlap-"+UUID.randomUUID()),null)).hasMessageContaining("重叠开模申请");
         assertThat(jdbc.queryForObject("select count(*) from plm_mold_application",Long.class)).isEqualTo(applications+1);assertThat(json.readTree(MoldEngineeringPlan.from(repo.row(id(created),false)).toString())).isEqualTo(json.readTree(MoldEngineeringPlan.normalize(json,plan).toString()));verifyNoInteractions(client,files);
+    }
+    @Test void anotherResearchDemandCanArchiveFilesBeforeItsScopeIsKnown() throws Exception {
+        researchFixture(false);
+        var existingScope=engineeringScope("pending","large",List.of(phoneModel));
+        var prior=service.save(null,scopedDraft(existingScope,"it-running-"+UUID.randomUUID()),null);
+        long priorId=id(prior);
+        jdbc.update("update plm_mold_application set status='submitted',remote_status='RUNNING',external_instance_id=? where application_id=?",
+            "it-running-"+UUID.randomUUID(),priorId);
+        var original=repo.row(priorId,false);
+        long workflowVersion=((Number)researchStore.load(researchProject).get("version")).longValue();
+
+        String requestId="it-other-demand-"+UUID.randomUUID();
+        var pending=engineeringScope("pending","",List.of());
+        var input=new MoldApplicationService.ResearchDraft(researchProject,null,requestId,workflowVersion,scopedDraft(pending,requestId));
+        var newDraft=service.startFromResearch(input,null);
+        long draftId=id(newDraft);
+        assertThat(draftId).isNotEqualTo(priorId);
+        assertThat(newDraft).containsEntry("status","draft").containsEntry("phoneModelId",null);
+        assertThat(service.startFromResearch(input,null)).containsEntry("applicationId",draftId);
+
+        var file=new MockMultipartFile("file","structure.pdf","application/pdf","%PDF-1.4\nnew structure".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String selectionId=UUID.randomUUID().toString();
+        service.selectFiles(draftId,List.of(new MoldApplicationMedia.Selection(selectionId,"attachment",file.getOriginalFilename(),file.getSize(),file.getContentType())),null);
+        var uploaded=service.upload(draftId,"attachment",file,selectionId,null);
+        assertThat(media.list(draftId)).singleElement().satisfies(saved->
+            assertThat(saved).containsEntry("fileName","structure.pdf").containsEntry("downloadStatus","downloaded"));
+        assertThat(media.list(priorId)).isEmpty();
+
+        String distinctRequest="it-distinct-scope-"+UUID.randomUUID();
+        var distinctScope=engineeringScope("pending","precision",List.of(phoneModel));
+        var distinct=service.startFromResearch(new MoldApplicationService.ResearchDraft(researchProject,null,distinctRequest,
+            workflowVersion,scopedDraft(distinctScope,distinctRequest)),null);
+        assertThat(id(distinct)).isNotIn(priorId,draftId);
+
+        var overlapping=new MoldApplicationService.Draft((JsonNode)uploaded.get("form"),researchProject,null,
+            version(uploaded),null,"new",null,null,null,null,requestId,false,existingScope);
+        assertThatThrownBy(()->service.save(draftId,overlapping,null)).hasMessageContaining("重叠开模申请");
+        assertThat(repo.row(draftId,false)).containsEntry("status","draft").containsEntry("version",version(uploaded));
+        assertThat(repo.row(priorId,false)).isEqualTo(original);
+        verifyNoInteractions(client,files);
     }
     @Test void anUnspecifiedHoleCanBeSavedButCannotCallAnyExternalSubmissionService()throws Exception {
         researchFixture(false);var created=service.save(null,scopedDraft(engineeringScope("pending","",List.of(phoneModel)),"it-hole-pending-"+UUID.randomUUID()),null);allowWrite();var original=repo.row(id(created),false);

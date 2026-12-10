@@ -4,6 +4,7 @@ import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.module.operationlog.service.OperationLogCreateCommand;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.pilot.RolePermissionService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -18,6 +19,8 @@ public class UserLanguageService {
     private final JdbcTemplate jdbc;
     private final PilotAccessService access;
     private final OperationLogService logs;
+    @org.springframework.beans.factory.annotation.Autowired
+    private RolePermissionService roles;
 
     public record Input(
         @NotNull @Pattern(regexp = "zh-CN|es") String language,
@@ -28,7 +31,10 @@ public class UserLanguageService {
     public Result save(Long requestedUserId, Input input, HttpServletRequest request) {
         var actor = access.actor();
         long id = requestedUserId == null ? actor.userId() : requestedUserId;
-        if (requestedUserId != null) access.requireAdministrator();
+        if (requestedUserId != null) {
+            if (roles == null) access.requireAdministrator();
+            else roles.requireManagedAccount(id);
+        }
         var rows = jdbc.queryForList(
             "select preferred_language from sys_user where user_id=? and deleted_flag=0 for update", id);
         if (rows.isEmpty()) throw new BusinessException(40401, "账号不存在");

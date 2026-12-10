@@ -7,5 +7,8 @@ import java.util.Set;
 final class PilotSupplierCostPolicy {
  private PilotSupplierCostPolicy(){}
  private static final Set<Class<?>> CONTROLLERS=Set.of(PartnerOperationsController.class,PartnerSelectionController.class,PartnerSelectionImportController.class,PartnerQuoteLinesController.class,PartnerCatalogController.class);
- static boolean engineeringController(Class<?> type,PilotAccessService access){return CONTROLLERS.contains(type)&&access.hasPermission("partner:write")&&access.canMaintainEngineeringData();}
+ static boolean engineeringController(Class<?> type,PilotAccessService access){
+  return CONTROLLERS.contains(type)&&access.hasPermission("partner:write")&&access.canMaintainEngineeringData()
+    && (!access.usesRoleScopes()||access.canUseUnscoped("partner:write")&&access.canFillUnscoped("engineering"));
+ }
 }

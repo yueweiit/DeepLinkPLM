@@ -19,7 +19,7 @@ class ResearchLaunchServiceTest {
     Map<String,Object> identity(String prefix,long count){return Map.of("productId",42L,"productCode","PRD-42","productSpecificCode",prefix,"salesStatus","unconfirmed","codeCount",count);}
     void identity(Map<String,Object> row){when(jdbc.queryForList(anyString(),eq(42L))).thenReturn(List.of(row));}
     @Test void firstAdmissionReusesTheCatalogWriterWithTheSameProductAndRelease(){
-        identity(identity("ZZ",1));service.admitFirstLaunch(42L,8L);verify(catalog).admitResearchProduct(42L,8L,null);verify(access).requireEngineeringMaintenance();verify(access).requirePermission("documents:publish");
+        identity(identity("ZZ",1));service.admitFirstLaunch(42L,8L);verify(catalog).admitResearchProduct(42L,8L,null);verify(access).requireEngineeringMaintenance();verify(access).requirePermission("project:publish");
     }
     @Test void missingFormalIdentityIsReturnedAsAnActionableGapAndCannotAdmit(){
         var row=new HashMap<>(identity("",0));row.put("productCode","");identity(row);var detail=new HashMap<String,Object>();detail.put("workflow",Map.of());service.enrich(42L,detail);
@@ -30,9 +30,9 @@ class ResearchLaunchServiceTest {
         identity(identity("ZZ",2));assertThatThrownBy(()->service.admitFirstLaunch(42L,8L)).hasMessageContaining("编码存在冲突");verifyNoInteractions(catalog);
     }
     @Test void aPermissionFailureStopsBeforeReadingOrChangingTheCatalog(){
-        doThrow(new BusinessException(40103,"没有发布权限")).when(access).requirePermission("documents:publish");
+        doThrow(new BusinessException(40103,"没有发布权限")).when(access).requirePermission("project:publish");
         assertThatThrownBy(()->service.admitFirstLaunch(42L,8L)).hasMessageContaining("发布权限");verifyNoInteractions(jdbc,catalog);
-        when(access.hasPermission("documents:publish")).thenReturn(false);assertThat(service.canLaunch()).isFalse();
+        when(access.hasPermission("project:publish")).thenReturn(false);assertThat(service.canLaunch()).isFalse();
     }
     @Test void anExistingLaunchCanAdjustItsFactsWithoutDemandingAnotherCatalogAdmission(){
         identity(identity("",0));var detail=new HashMap<String,Object>();detail.put("workflow",Map.of("launched",Map.of("actualDate","2026-10-22")));service.enrich(42L,detail);

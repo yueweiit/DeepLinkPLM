@@ -29,7 +29,15 @@ public class DingTalkModelVariantReceiveDTO {
     private String manufacturingLocation;
     private String moldMarking;
     private String productSpecificCode;
+    private Long phoneModelMemberId;
+    private String phoneBrandName;
     private String phoneModelCode;
+    private Boolean isNewModel;
+    private Integer codeRuleVersion;
+    private String moldIntent;
+    private String structureDescription;
+    private Long relationId;
+    private Long relationVersion;
     private List<String> materialCodes;
     private String moldCodes;
     private String referenceUrl;

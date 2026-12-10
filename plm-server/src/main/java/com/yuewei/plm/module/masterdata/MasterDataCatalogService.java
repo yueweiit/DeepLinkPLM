@@ -87,7 +87,7 @@ public class MasterDataCatalogService {
         return Map.of("routes",routes,"operations",operations);
     }
     private void checkBomPage(Query q) {
-        read();
+        readBom();
         require(q.page >= 1 && q.page <= 100000 && q.size >= 1 && q.size <= 100, "分页范围无效");
     }
     private String visibleBomRows(Query q,List<Object> args) {
@@ -149,26 +149,35 @@ public class MasterDataCatalogService {
 
     private Map<String,List<Map<String,Object>>> lookup(List<Map<String,Object>> rows) {
         if (rows.isEmpty()) return Map.of();
-        return BomCatalogRecipes.find(jdbc,json,rows,access.visibleSqlClause("product","b.product_id"));
+        return BomCatalogRecipes.find(jdbc,json,rows,access.visibleSqlClauseFor("bom:view","product","b.product_id"));
     }
 
     private Map<String,Object> sourceSku(String sourceId) {
-        read();
-        var rows=jdbc.queryForList("select s.source_data::text as data,s.object_type as type,s.object_id as id,s.source_code as article"+from()+filter(new Query(),new ArrayList<>())+" and s.source_id=?",sourceId);
+        return sourceSku(sourceId,false);
+    }
+
+    private Map<String,Object> sourceSku(String sourceId,boolean bom) {
+        if(bom)readBom();else read();
+        var rows=jdbc.queryForList("select s.source_data::text as data,s.object_type as type,s.object_id as id,s.source_code as article"+from()+filter(new Query(),new ArrayList<>(),bom)+" and s.source_id=?",sourceId);
         require(rows.size()==1,"当前 SKU 不存在或未获授权");
         return rows.get(0);
     }
 
     public Map<String,Object> sku(String sourceId) { return sku(sourceId,false); }
     public Map<String,Object> sku(String sourceId,boolean versions) {
-        var source=sourceSku(sourceId);
+        return skuView(sourceId,sourceSku(sourceId),versions);
+    }
+    public Map<String,Object> bomDetails(String sourceId) {
+        return skuView(sourceId,sourceSku(sourceId,true),true);
+    }
+    private Map<String,Object> skuView(String sourceId,Map<String,Object> source,boolean versions) {
         var data=parse(source.get("data"));
         if(!access.hasPermission("finance:read")) ((com.fasterxml.jackson.databind.node.ObjectNode)data).remove("basePrice");
         return Map.of("source",data,"objectType",source.get("type"),"objectId",source.get("id"),
-            "manufacturing",materials(sourceId,source,data,versions));
+            "manufacturing",access.hasPermission("bom:view")?materials(sourceId,source,data,versions):List.of());
     }
     public List<Map<String,Object>> manufacturing(String sourceId) {
-        var source=sourceSku(sourceId);
+        var source=sourceSku(sourceId,true);
         return materials(sourceId,source,parse(source.get("data")),false);
     }
     private List<Map<String,Object>> recipesFor(String sourceId, Map<String,Object> source, JsonNode data, boolean versions) {
@@ -231,7 +240,7 @@ public class MasterDataCatalogService {
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> confirmationScope(String sourceId,long bomId,long routeId) {
-        var source=sourceSku(sourceId);
+        var source=sourceSku(sourceId,true);
         var target=recipesFor(sourceId,source,parse(source.get("data")),true).stream()
             .filter(r -> ((Number)r.get("bomId")).longValue()==bomId && ((Number)r.get("bomRouteId")).longValue()==routeId
                 && "pending".equals(r.get("engineeringState"))).findFirst();
@@ -267,7 +276,8 @@ public class MasterDataCatalogService {
     private String from(){return " from plm_master_data_source s left join plm_product p on s.object_type='product' and p.product_id=s.object_id and p.deleted_flag=0 left join plm_phone_model_member pm on pm.id=s.phone_model_id left join plm_code_item c on c.code_item_id=pm.code_item_id left join plm_master_data_source ps on ps.source_system='crm' and ps.source_kind='product_series' and ps.organization_id=s.organization_id and ps.source_id=s.source_data->>'productSeriesId'";}
     private String filter(Query q,List<Object> args){return filter(q,args,false);}
     private String filter(Query q,List<Object> args,boolean bom){
-        String where=" where s.source_system='crm' and s.source_kind='product_sku' and s.batch_hash="+CURRENT_BATCH+" and ((s.object_type='product' and p.product_id is not null and "+access.visibleSqlClause("product","s.object_id")+") or (s.object_type='partner' and "+access.visibleSqlClause("partner","s.object_id")+"))";
+        String productScope=bom?access.visibleSqlClauseFor("bom:view","product","s.object_id"):access.visibleSqlClause("product","s.object_id");
+        String where=" where s.source_system='crm' and s.source_kind='product_sku' and s.batch_hash="+CURRENT_BATCH+" and ((s.object_type='product' and p.product_id is not null and "+productScope+") or (s.object_type='partner' and "+access.visibleSqlClause("partner","s.object_id")+"))";
         if(!bom)where+=" and "+keyword(q,args,false);
         if(q.seriesCode!=null&&!q.seriesCode.isBlank()){where+=" and s.source_data->>'seriesCode'=?";args.add(q.seriesCode);}
         if(q.brandId!=null&&!q.brandId.isBlank()){where+=" and s.source_data->>'phoneBrandId'=?";args.add(q.brandId);}
@@ -287,4 +297,5 @@ public class MasterDataCatalogService {
     }
     private JsonNode parse(Object raw){try{return json.readTree(raw.toString());}catch(Exception e){throw new IllegalStateException("来源资料解析失败",e);}}
     private void read(){store.requireEnabled();access.requireDomesticView();if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");}
+    private void readBom(){store.requireEnabled();access.requireDomesticView();access.requirePermission("bom:view");}
 }

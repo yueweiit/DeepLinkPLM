@@ -59,7 +59,7 @@ public class MoldShareMappingRegistryService {
         String keyword=text(query.get("keyword"));if(!keyword.isEmpty()){where+=" and concat_ws(' ',p.product_name,source.model_name,sc.code_value,ref.model_name,rc.code_value,mc.mold_code) ilike ?";args.add("%"+keyword+"%");}
         long page=positive(query.getOrDefault("page","1")),size=positive(query.getOrDefault("size","20"));require(size<=100,"每页最多100条");
         long total=jdbc.queryForObject("select count(*) from ("+SELECT+where+") counted",Long.class,args.toArray());args.add(size);args.add(Math.multiplyExact(page-1,size));
-        return Map.of("content",jdbc.queryForList(SELECT+where+" order by m.mapping_id desc limit ? offset ?",args.toArray()),"totalElements",total,"number",page-1,"size",size,"canWrite",access.canMaintainEngineeringData());
+        return Map.of("content",jdbc.queryForList(SELECT+where+" order by m.mapping_id desc limit ? offset ?",args.toArray()),"totalElements",total,"number",page-1,"size",size,"canWrite",access.hasPermission("mold:write")&&access.canMaintainEngineeringData());
     }
     @Transactional public Map<String,Object> save(Long id,WriteInput input,HttpServletRequest request){
         var actor=access.requireEngineeringMaintenance();require(input!=null,"请填写共模映射");

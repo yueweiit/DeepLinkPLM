@@ -232,6 +232,7 @@ export interface ProductReleaseGateMissingItemVO {
 }
 
 export interface ProductReleaseGateCheckVO {
+  canManageLifecycle?: boolean
   projectId: number
   productId: number
   passed: boolean

@@ -46,13 +46,13 @@ public class MoldSalesService {
     private static String text(Object v){return Objects.toString(v,"");}
     private Map<String,Object> latest(){var r=jdbc.queryForList("select snapshot_id as \"id\",source_hash as \"sourceHash\",source_file as \"sourceFile\",captured_at as \"capturedAt\",row_count as \"sourceRows\",costs::text,source_summary::text as summary from plm_mold_sales_snapshot order by (snapshot_id=(select snapshot_id from plm_mold_sales_line limit 1)) desc nulls last,created_at desc,snapshot_id desc limit 1");return r.isEmpty()?null:r.get(0);}
     public Map<String,Object> recalculate() throws Exception {
-        read();access.requireAdministrator();require(!root.isBlank(),"CRM 本地来源尚未配置");var current=latest();require(current!=null,"尚无 CRM 来源");String filename=text(current.get("sourceFile"));require(filename.matches("crm-sales-[A-Za-z0-9-]+\\.jsonl\\.gz"),"来源文件名无效");return importSnapshot(Path.of(root).resolve("snapshots").resolve(filename),Path.of(root).resolve("cost-baseline.json"),access.actor());
+        read();access.requirePermission("sales-archive:manage");require(!root.isBlank(),"CRM 本地来源尚未配置");var current=latest();require(current!=null,"尚无 CRM 来源");String filename=text(current.get("sourceFile"));require(filename.matches("crm-sales-[A-Za-z0-9-]+\\.jsonl\\.gz"),"来源文件名无效");return importSnapshot(Path.of(root).resolve("snapshots").resolve(filename),Path.of(root).resolve("cost-baseline.json"),access.actor());
     }
     public Map<String,Object> status(){
         read();var review=MoldSalesReconciliation.load(jdbc,json);return status(new MoldSalesHistoricalProjection(jdbc,json,access,groups(review),finishedProfiles(),review.ignoredKeys()));
     }
     private Map<String,Object> status(MoldSalesHistoricalProjection historical){
-        var s=latest();boolean admin=access.actor().allPermissions();var history=archive.metadata();var out=new LinkedHashMap<String,Object>();
+        var s=latest();boolean admin=access.hasPermission("sales-archive:manage");var history=archive.metadata();var out=new LinkedHashMap<String,Object>();
         out.put("connected",s!=null||Boolean.TRUE.equals(history.get("imported")));out.put("canSync",admin&&!root.isBlank()&&!exporter.isBlank());out.put("canRecalculate",admin&&!root.isBlank()&&s!=null&&text(s.get("sourceFile")).matches("crm-sales-[A-Za-z0-9-]+\\.jsonl\\.gz")&&Files.isRegularFile(Path.of(root).resolve("snapshots").resolve(text(s.get("sourceFile"))))&&Files.isRegularFile(Path.of(root).resolve("cost-baseline.json")));out.put("canImportArchive",admin&&!root.isBlank());out.put("canReadCost",access.hasPermission("finance:read"));out.put("canWriteCost",access.hasPermission("finance:read")&&access.hasPermission("finance:write"));out.put("capturedAt",s==null?null:s.get("capturedAt"));out.put("sourceHash",s==null?null:s.get("sourceHash"));
         String start=s==null?null:node(s.get("summary")).path("periodStart").asText();String end=s==null?null:node(s.get("summary")).path("periodEnd").asText();
         // Ordinary object-scoped users are not given global archive quantities or dates.
@@ -61,18 +61,18 @@ public class MoldSalesService {
         out.put("periodStart",start);out.put("periodEnd",end);out.put("archive",admin?history:archive.status(false));
         if(admin){if(historical!=null)out.put("historyReview",historical.metadata(historyReview.metadata()));out.put("canReadHistoryReview",true);out.put("sourceRows",s==null?null:s.get("sourceRows"));out.put("sourceSummary",s==null?null:node(s.get("summary")));out.put("job",job);}return out;
     }
-    public List<Map<String,Object>> archiveSources(){read();access.requireAdministrator();return archive.sources(root);}
-    public Map<String,Object> archiveStatus(){read();return archive.status(access.actor().allPermissions());}
+    public List<Map<String,Object>> archiveSources(){read();access.requirePermission("sales-archive:manage");return archive.sources(root);}
+    public Map<String,Object> archiveStatus(){read();return archive.status(access.hasPermission("sales-archive:manage"));}
     public synchronized Map<String,Object> importArchive(MoldSalesArchiveStore.ImportRequest request){
-        read();access.requireAdministrator();
+        read();access.requirePermission("sales-archive:manage");
         try{MoldSalesArchiveStore.source(root,request);}catch(IOException failure){throw new BusinessException(40001,"历史订单来源文件不可用，请核对预备资料");}
         if("running".equals(job.get("status"))){require("archive".equals(job.get("kind"))&&request.sha256().equals(job.get("sourceHash")),"已有订单任务正在处理，请等待完成后再导入");return job;}
         var actor=access.actor();String id=UUID.randomUUID().toString();job=Map.of("id",id,"status","running","kind","archive","sourceHash",request.sha256(),"message","正在导入历史销售订单，完成前原统计保留");
-        executor.submit(()->{CurrentUserContext.set(actor);try{read();access.requireAdministrator();var result=archive.importSource(root,request,actor,finishedProfiles());job=Map.of("id",id,"status","completed","kind","archive","sourceHash",request.sha256(),"message","历史销售订单已导入","result",result);}
+        executor.submit(()->{CurrentUserContext.set(actor);try{read();access.requirePermission("sales-archive:manage");var result=archive.importSource(root,request,actor,finishedProfiles());job=Map.of("id",id,"status","completed","kind","archive","sourceHash",request.sha256(),"message","历史销售订单已导入","result",result);}
             catch(Exception failure){boolean unknown=!(failure instanceof BusinessException);String message=unknown?"历史订单导入结果尚未确认，请刷新历史来源状态核对；不要重复追加":failure.getMessage();job=Map.of("id",id,"status","failed","kind","archive","sourceHash",request.sha256(),"resultUnknown",unknown,"message",message);org.slf4j.LoggerFactory.getLogger(getClass()).warn("Mold sales archive import failed: {}",failure.getClass().getSimpleName());}
             finally{CurrentUserContext.clear();}});return job;
     }
-    private void historyRead(){read();access.requireAdministrator();}
+    private void historyRead(){read();access.requirePermission("sales-archive:manage");}
     public List<Map<String,Object>> historyReviewSources(){historyRead();return historyReview.sources(root);}
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> previewHistoryReview(MoldSalesHistoryReviewStore.SourceRequest request){historyRead();return historyReview.preview(root,request,finishedProfiles());}
@@ -87,11 +87,11 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
         var actor=access.actor();String id=UUID.randomUUID().toString();job=Map.of("id",id,"status","running","kind","historyReview","sourceHash",request.sha256(),"message","正在保存已确认的历史分类和型号对照，原单及成本保留");
         executor.submit(()->{CurrentUserContext.set(actor);try{historyRead();var result=historyReview.apply(root,request,finishedProfiles(),actor);job=Map.of("id",id,"status","completed","kind","historyReview","sourceHash",request.sha256(),"message","历史分类和型号对照已保存，实物模具与成本未合并","result",result);}catch(Exception failure){boolean unknown=!(failure instanceof BusinessException);job=Map.of("id",id,"status","failed","kind","historyReview","sourceHash",request.sha256(),"resultUnknown",unknown,"message",unknown?"历史处理结果尚未确认，请刷新处理状态核对，不要重复追加":failure.getMessage());org.slf4j.LoggerFactory.getLogger(getClass()).warn("Historical sales classification failed: {}",failure.getClass().getSimpleName());}finally{CurrentUserContext.clear();}});return job;
     }
-    public synchronized Map<String,Object> sync(){read();access.requireAdministrator();require(!root.isBlank()&&!exporter.isBlank(),"CRM 只读连接尚未配置");if("running".equals(job.get("status")))return job;
+    public synchronized Map<String,Object> sync(){read();access.requirePermission("sales-archive:manage");require(!root.isBlank()&&!exporter.isBlank(),"CRM 只读连接尚未配置");if("running".equals(job.get("status")))return job;
         var actor=access.actor();String id=UUID.randomUUID().toString();job=Map.of("id",id,"status","running","message","正在读取 CRM 有效订单与历史明细");
         executor.submit(()->{CurrentUserContext.set(actor);try{var imported=fetchAndImport(actor);job=Map.of("id",id,"status","completed","message","CRM 订单已更新","result",imported);}catch(Exception e){job=Map.of("id",id,"status","failed","message","更新未完成，原数据保留。请核对服务器连接或来源数据后重试。");org.slf4j.LoggerFactory.getLogger(getClass()).warn("Mold sales read/import failed: {}",e.getClass().getSimpleName());}finally{CurrentUserContext.clear();}});return job;
     }
-    public Map<String,Object> job(){read();access.requireAdministrator();return job;}
+    public Map<String,Object> job(){read();access.requirePermission("sales-archive:manage");return job;}
     private Map<String,Object> fetchAndImport(CurrentUser actor)throws Exception{
         Path folder=Path.of(root).toAbsolutePath().normalize();Files.createDirectories(folder.resolve("snapshots"));
         var args=new ArrayList<>(List.of("python3",Path.of(exporter).toAbsolutePath().toString(),"--output",folder.resolve("snapshots").toString(),"--host",sshHost));
@@ -336,7 +336,7 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
         var data=salesData(view,key);var all=records(data.data().get("content"));var group=all.stream().filter(g->key.equals(g.get("sourceGroupKey"))).findFirst().orElseThrow(()->new BusinessException(40103,"历史销量组不存在或未获授权"));catalog().enrich(List.of(group));
         var result=data.historical().orders(key,page,size);result.put("group",group);result.put("status",data.data().get("status"));result.put("phoneSales",List.of(Map.of("phoneCode",strings(group.get("phoneCodes")).iterator().next(),"modelName",String.join(" / ",strings(group.get("modelNames"))),"quantity",group.get("salesQuantity"))));return result;
     }
-    public List<Map<String,Object>> history(){read();access.requireFinanceRead();access.requireAdministrator();return jdbc.queryForList("select snapshot_id as \"id\",captured_at as \"capturedAt\",row_count as \"sourceRows\",source_hash as \"sourceHash\",costs::text from plm_mold_sales_snapshot order by created_at desc limit 20").stream().peek(r->r.put("costs",node(r.get("costs")))).toList();}
+    public List<Map<String,Object>> history(){read();access.requireUnscoped("finance:read");access.requirePermission("sales-archive:manage");return jdbc.queryForList("select snapshot_id as \"id\",captured_at as \"capturedAt\",row_count as \"sourceRows\",source_hash as \"sourceHash\",costs::text from plm_mold_sales_snapshot order by created_at desc limit 20").stream().peek(r->r.put("costs",node(r.get("costs")))).toList();}
     /** Three batch reads for the unresolved list; source IDs are evidence, never a fuzzy match. */
     private List<Map<String,Object>> repairEvidence(List<Map<String,Object>> rows){
         if(rows.isEmpty())return rows;
@@ -371,6 +371,6 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public List<Map<String,Object>> unmatched(String view){
-        read();checkView(view);access.requireAdministrator();var review=MoldSalesReconciliation.load(jdbc,json);var projection=new MoldSalesHistoricalProjection(jdbc,json,access,groups(review),finishedProfiles(),review.ignoredKeys());return repairEvidence(projection.pendingRows());
+        read();checkView(view);access.requirePermission("sales-archive:manage");var review=MoldSalesReconciliation.load(jdbc,json);var projection=new MoldSalesHistoricalProjection(jdbc,json,access,groups(review),finishedProfiles(),review.ignoredKeys());return repairEvidence(projection.pendingRows());
     }
 }

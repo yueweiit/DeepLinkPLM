@@ -5,7 +5,7 @@ import ElementPlus, { ElCheckbox, ElDialog, ElFormItem, ElMessageBox, ElOption, 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollaborationOptions, CollaborationRow, PlanField, RowPatch } from '@/types/collaboration'
 
-const api = vi.hoisted(() => ({ getCollaborationOptions: vi.fn(), getCollaborationPage: vi.fn(), saveCollaborationRows: vi.fn(), getCollaborationHistory: vi.fn(), getCollaborationReferences: vi.fn(), getCollaborationItem: vi.fn(), createCollaborationItem: vi.fn(), createCollaborationMold: vi.fn(), getCollaborationProjects: vi.fn(), linkCollaborationProjects: vi.fn(), getCollaborationMoldCodes: vi.fn(), getCollaborationAssignments: vi.fn(), saveCollaborationAssignments: vi.fn(), downloadCollaborationTemplate: vi.fn(), previewCollaborationImport: vi.fn(), commitCollaborationImport: vi.fn() }))
+const api = vi.hoisted(() => ({ getCollaborationOptions: vi.fn(), getCollaborationPage: vi.fn(), saveCollaborationRows: vi.fn(), getCollaborationHistory: vi.fn(), getCollaborationReferences: vi.fn(), getCollaborationItem: vi.fn(), createCollaborationItem: vi.fn(), createCollaborationMold: vi.fn(), getCollaborationProjects: vi.fn(), linkCollaborationProjects: vi.fn(), getCollaborationMoldCodes: vi.fn(), downloadCollaborationTemplate: vi.fn(), previewCollaborationImport: vi.fn(), commitCollaborationImport: vi.fn() }))
 const codes = vi.hoisted(() => ({ getCodeItems: vi.fn() }))
 const reference = vi.hoisted(() => ({ getAllPhoneBrands: vi.fn(), getPhoneSelectionBrands: vi.fn().mockResolvedValue([{id:1,brandId:1,name:"Apple",status:"enabled"}]),getPhoneModels: vi.fn(), getPhoneModelOptions: vi.fn() }))
 const canvas=vi.hoisted(()=>({width:0}))
@@ -16,7 +16,6 @@ vi.mock('@vueuse/core',async()=>({...await vi.importActual('@vueuse/core'),useEl
 vi.mock('@/components/FixedTableViewport/index.vue', () => ({ default: { template: '<div><slot :table-height="480" /></div>' } }))
 vi.mock('../components/CollaborationImportDialog.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../components/MoldSalesOverview.vue',()=>({default:{methods:{refresh(){}},template:'<div>销量与成本视图<slot name="tools"/></div>'}}))
-vi.mock('../components/CollaborationAssignments.vue', () => ({ default: { template: '<div />' } }))
 import MarketDataView from '../MarketArchivePanel.vue'
 import ProductionTotalsView from '../ProductionTotalsView.vue'
 import ArchiveLedger from '../components/ArchiveLedger.vue'

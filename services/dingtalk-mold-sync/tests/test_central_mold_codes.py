@@ -88,6 +88,19 @@ class CentralCodeTests(unittest.TestCase):
         self.assertEqual(result['phone_code'], '1218')
         self.assertNotIn('relationId', seen[0])
 
+    def test_mixed_hole_aliases_are_sent_as_the_v2_mixed_value(self):
+        seen = []
+        client = self.client(self.response('new'), seen)
+
+        client.reserve('mixed-request', '亮甲', 'iPhone 18 Pro', intent='new',
+                       product_line_id=55, phone_model_id=18, hole_type='H')
+
+        self.assertEqual(seen[0]['holeType'], 'mixed')
+        with self.assertRaises(ValueError):
+            client.reserve('other-request', '亮甲', 'iPhone 18 Pro', intent='new',
+                           product_line_id=55, phone_model_id=18, hole_type='other')
+        self.assertEqual(len(seen), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

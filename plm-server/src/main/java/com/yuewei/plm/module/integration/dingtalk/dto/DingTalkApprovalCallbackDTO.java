@@ -34,6 +34,17 @@ public class DingTalkApprovalCallbackDTO {
     private Long parentProductId;
     private String tipo;
     private String model;
+    private String networkType;
+    private String phoneBrandName;
+    private Long phoneModelMemberId;
+    private String productSpecificCode;
+    private String phoneModelCode;
+    private Integer codeRuleVersion;
+    private String moldIntent;
+    private String structureDescription;
+    private Long relationId;
+    private Long relationVersion;
+    private Boolean isNewModel;
     private String moldMarking;
     private String moldCodes;
     private String generatedCode;

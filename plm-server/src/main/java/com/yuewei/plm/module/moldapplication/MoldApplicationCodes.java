@@ -18,6 +18,8 @@ public class MoldApplicationCodes {
     @Autowired private com.yuewei.plm.module.moldsharing.MoldShareMappingService moldSharing;
     @org.springframework.beans.factory.annotation.Autowired
     private com.yuewei.plm.module.product.identity.ProductCodeReservationService identities;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService unifiedCoding;
     private final MoldApplicationRepository repo;private final MoldApplicationProperties props;
     private final ProductBusinessCodeGenerator generator;private final ObjectMapper json;
     private final PhoneModelReferenceService references;
@@ -25,8 +27,11 @@ public class MoldApplicationCodes {
     public MoldApplicationCodes(MoldApplicationRepository repo,MoldApplicationProperties props,ProductBusinessCodeGenerator generator,ObjectMapper json) {this(repo,props,generator,json,new PhoneModelReferenceService(repo.jdbc(),json,new PhoneModelReferenceRepository(repo.jdbc()),new PilotAccessService(repo.jdbc(),json),null));}
     PhoneModelReferenceService references() {return references;}
     public record Request(@com.fasterxml.jackson.annotation.JsonAlias("request_id") String requestId,String tipo,@com.fasterxml.jackson.annotation.JsonAlias("phone_model") String model,Long phoneCodeItemId,Long applicationId,
-                          Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest) {
-        public Request(String requestId,String tipo,String model,Long phoneCodeItemId,Long applicationId) {this(requestId,tipo,model,phoneCodeItemId,applicationId,null,null,null,null);}
+                          Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest,Boolean isNewModel) {
+        public Request(String requestId,String tipo,String model,Long phoneCodeItemId,Long applicationId) {this(requestId,tipo,model,phoneCodeItemId,applicationId,null,null,null,null,false);}
+        public Request(String requestId,String tipo,String model,Long phoneCodeItemId,Long applicationId,Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest) {
+            this(requestId,tipo,model,phoneCodeItemId,applicationId,phoneModelId,itemId,moldSetId,compatibilityDigest,false);
+        }
     }
     private record LegacyRequest(String requestId,String tipo,String model,Long phoneCodeItemId,Long applicationId) {}
     public Map<String,Object> config(String tipo) {
@@ -138,19 +143,16 @@ public class MoldApplicationCodes {
             saveReservation(request,hash,phoneId,result,actor);return result;
         }
         if(phoneId==null) {
-            var matches=repo.jdbc().queryForList("select code_item_id,code_value,code_name,status,deleted_flag from plm_code_item c where code_type='phone_model' and (lower(regexp_replace(btrim(code_name),'\\s+',' ','g'))=lower(regexp_replace(btrim(?),'\\s+',' ','g')) or exists(select 1 from plm_mold_model_alias a where lower(regexp_replace(a.normalized_name,'\\s+',' ','g'))=lower(regexp_replace(btrim(?),'\\s+',' ','g')) and a.phone_code=c.code_value))",request.model(),request.model());
-            if(matches.size()>1)throw invalid("型号名称匹配多个编码，请先核对主数据");
-            if(matches.size()==1){phone=matches.get(0);if(((Number)phone.get("deleted_flag")).intValue()!=0)throw invalid("原手机编码已删除，请先人工核对，不另分新编号");}
-            else {
-                if(!props.isCentralCodeEnabled())throw invalid("中央编码服务尚未启用，本地须选择已有手机型号编码");
-                if(repo.jdbc().queryForObject("select count(*) from plm_mold_model_alias where lower(regexp_replace(normalized_name,'\\s+',' ','g'))=lower(regexp_replace(btrim(?),'\\s+',' ','g'))",Integer.class,request.model())>0)throw invalid("服务器已有此型号，但本地主数据存在冲突，请管理员关联；不可另分新编号");
-                Integer highest=repo.jdbc().queryForObject("select greatest(last_value,(select coalesce(max(code_value::integer),0) from plm_code_item where code_type='phone_model' and code_value~'^[0-9]{4}$'),(select coalesce(max(phone_code::integer),0) from plm_mold_model_alias)) from plm_mold_code_sequence where sequence_key='phone_model' for update",Integer.class);
-                if(highest==null||highest>=9999)throw invalid("四位手机型号编码已用尽");
-                Integer next=highest+1;repo.jdbc().update("update plm_mold_code_sequence set last_value=? where sequence_key='phone_model'",next);
-                String value=String.format("%04d",next);
-                phoneId=repo.jdbc().queryForObject("insert into plm_code_item(code_type,code_value,code_name,status,sort_order,created_by,updated_by) values('phone_model',?,?,'enabled',0,?,?) returning code_item_id",Long.class,value,request.model().trim().replaceAll("\\s+"," "),actor,actor);
-                phone=Map.of("code_item_id",phoneId,"code_value",value,"status","enabled");
-            }
+            if(!props.isCentralCodeEnabled())throw invalid("中央编码服务尚未启用，请先选择 PLM 已登记的手机型号");
+            if(unifiedCoding==null)throw new BusinessException(50301,"PLM 统一手机编码服务暂不可用，请稍后重试");
+            var resolved=unifiedCoding.resolvePhone(new com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService.PhoneRequest(
+                request.requestId(),request.model(),null,request.isNewModel(),null,null));
+            if(!"ready".equals(resolved.get("status")))throw invalid(Objects.toString(resolved.get("reason"),"请先在 PLM 登记手机型号"));
+            if(!(resolved.get("phoneModelId") instanceof Number modelId)
+                ||!(resolved.get("codeItemId") instanceof Number codeItemId))throw invalid("PLM 手机型号缺少标准手机或四位编码");
+            phoneId=codeItemId.longValue();
+            selectedPhone=references.requireSelectedPhone(modelId.longValue(),phoneId,null,request.model());
+            phone=Map.of("code_item_id",phoneId,"code_value",Objects.toString(resolved.get("phoneModelCode")),"status","enabled");
         } else {
             var matches=repo.jdbc().queryForList("select code_item_id,code_value,code_name,status from plm_code_item where code_item_id=? and code_type='phone_model' and deleted_flag=0",phoneId);
             if(matches.size()!=1)throw invalid("请选择有效手机型号编码");phone=matches.get(0);

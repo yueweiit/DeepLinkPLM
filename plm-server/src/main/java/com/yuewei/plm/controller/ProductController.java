@@ -35,11 +35,31 @@ public class ProductController {
 
     private final ProductService productService;
     private final com.yuewei.plm.module.masterdata.ProductMoldLifecycleService masterData;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService codeRegistry;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
     public ProductController(ProductService productService){this(productService,null);}
 
 
     @GetMapping("/master-data")
-    public ResponseVO<?> masterData(@RequestParam(required=false) String keyword,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,HttpServletRequest request){return ResponseVO.success(masterData.products(keyword,page,size),RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
+    public ResponseVO<?> masterData(@RequestParam(required=false) String keyword,
+        @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,
+        @RequestParam(required=false) String group,HttpServletRequest request){
+        return ResponseVO.success(masterData.products(keyword,page,size,group),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
+    }
+    @GetMapping("/product-code-ledger")
+    public ResponseVO<?> productCodeLedger(@RequestParam(required=false) String keyword,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="50") int size,HttpServletRequest request){
+        if(codeRegistry==null) throw new com.yuewei.plm.common.exception.BusinessException(50301,"产品编码登记服务暂不可用");
+        if(access!=null){access.requireDomesticView();access.requirePermission("product:view");}
+        return ResponseVO.success(codeRegistry.ledger(keyword,page,size),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
+    }
+    @GetMapping("/{id}/product-specific-code-status")
+    public ResponseVO<?> productSpecificCodeStatus(@PathVariable long id,HttpServletRequest request){
+        if(codeRegistry==null) throw new com.yuewei.plm.common.exception.BusinessException(50301,"产品编码登记服务暂不可用");
+        if(access!=null){access.requireDomesticView();access.requirePermission("product:view");access.requireProduct(id);}
+        return ResponseVO.success(codeRegistry.productCodeStatus(id),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
+    }
     @GetMapping("/master-data/{id}")
     public ResponseVO<?> masterDataDetail(@PathVariable long id,HttpServletRequest request){return ResponseVO.success(masterData.product(id),RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
     @PostMapping("/master-data")

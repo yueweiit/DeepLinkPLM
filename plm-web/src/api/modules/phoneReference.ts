@@ -10,7 +10,7 @@ export async function getPhoneModels(query:ReferenceQuery):Promise<PageResponse<
 export async function getPhoneSelectionBrands():Promise<PhoneBrand[]> {return unwrapResponse(await request.get(`${root}/phone-models/brands`))}
 export async function createPhoneBrand(name:string,aliases:string[]=[],prefixes:PhoneBrand['prefixes']=[]):Promise<PhoneBrand> {return unwrapResponse(await request.post(`${root}/brands`,{name,aliases,prefixes}))}
 export async function savePhoneBrand(id:number,patch:ReferencePatch):Promise<{status:string;row?:PhoneBrand;conflicts?:unknown[]}> {return unwrapResponse(await request.patch(`${root}/brands/${id}`,patch))}
-export async function createPhoneModel(input:{brandId:number;modelName:string;aliases?:string[];codeItemId?:number|null}):Promise<CompatiblePhone> {return unwrapResponse(await request.post(`${root}/phone-models`,input))}
+export async function createPhoneModel(input:{brandId:number;modelName:string;aliases?:string[];codeItemId?:number|null;networkType?:string|null}):Promise<CompatiblePhone> {return unwrapResponse(await request.post(`${root}/phone-models`,input))}
 export async function savePhoneModel(id:number,patch:ReferencePatch):Promise<{status:string;row?:CompatiblePhone;conflicts?:unknown[]}> {return unwrapResponse(await request.patch(`${root}/phone-models/${id}`,patch))}
 export async function getPhoneModelOptions(ids:number[]):Promise<CompatiblePhone[]> {return unwrapResponse(await request.get(`${root}/phone-models/options`,{params:{ids:ids.join(',')}}))}
 export async function getPhoneApplicationOptions(ids:number[]):Promise<{phones:CompatiblePhone[];modelos:string}> {return unwrapResponse(await request.get(`${root}/phone-models/options`,{params:{ids:ids.join(','),applicationScope:true}}))}

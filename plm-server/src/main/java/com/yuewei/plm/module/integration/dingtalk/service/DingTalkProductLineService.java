@@ -23,6 +23,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService;
 
 @Service
 @RequiredArgsConstructor
@@ -38,6 +39,8 @@ public class DingTalkProductLineService {
     private final DingTalkAttachmentArchiveService attachmentArchiveService;
     private final OperationLogService operationLogService;
     private final WorkflowTemplateService workflowTemplateService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProductSpecificCodeRegistryService codeRegistry;
 
     @Transactional
     public DingTalkProductLineResultVO receive(DingTalkProductLineReceiveDTO dto) {
@@ -56,35 +59,69 @@ public class DingTalkProductLineService {
             return result(ignored, false, "not_provided");
         }
 
-        Product product = new Product();
+        Product product = findExistingProductLine(dto.getProductName());
+        boolean created = product == null;
+        if (product == null) product = new Product();
         String productSpecificCode = resolveProductSpecificCode(dto.getProductCodePrefix());
+        if (!StringUtils.hasText(productSpecificCode) && StringUtils.hasText(dto.getProductCodePrefix())) {
+            String supplied = normalizeCompactCode(dto.getProductCodePrefix());
+            if (supplied.length() == 2 && supplied.matches("[A-Z]{2}")) productSpecificCode = supplied;
+        }
+        if (codeRegistry == null) throw validation("产品编码登记服务暂不可用");
+        String existingSpecificCode = normalizeCompactCode(product.getProductSpecificCode());
+        boolean existingProductNeedsCodeUpdate = !created && !StringUtils.hasText(existingSpecificCode);
+        if (StringUtils.hasText(existingSpecificCode) && StringUtils.hasText(productSpecificCode)
+            && !existingSpecificCode.equals(productSpecificCode)) {
+            throw validation("同名 PLM 产品线已有不同的产品特定编码，请先核对产品身份");
+        }
+        if (StringUtils.hasText(existingSpecificCode)) {
+            productSpecificCode = existingSpecificCode;
+        } else {
+            productSpecificCode = codeRegistry.reserve(productSpecificCode, SOURCE_SYSTEM, externalInstanceId,
+                operator(dto), dto.getProductName(), created ? null : product.getProductId());
+        }
         product.setProductType("product_line");
-        product.setProductName(dto.getProductName().trim());
+        if (created) product.setProductName(dto.getProductName().trim());
         product.setProductCodePrefix(StringUtils.hasText(productSpecificCode) ? productSpecificCode : dto.getProductCodePrefix());
         product.setProductSpecificCode(productSpecificCode);
-        product.setMoldCodePrefix(dto.getMoldCodePrefix());
-        product.setProductCode(generateUniqueProductCode(dto, productSpecificCode));
-        product.setColor(dto.getProductionColors());
-        product.setMaterial(dto.getMoldMaterials());
-        product.setVersionNo("A");
-        product.setStatus("developing");
-        product.setCurrentStepNo(1);
-        product.setTimelineCurrentConfirmed(false);
-        product.setLockStatus("unlocked");
-        product.setExpectedDeliveryDate(dto.getExpectedDeliveryDate());
-        product.setSourceSystem(SOURCE_SYSTEM);
-        product.setSourceInstanceId(externalInstanceId);
-        product.setSourceFormUrl(dto.getFormUrl());
-        product.setSourceApprovedAt(dto.getSourceApprovedAt());
-        product.setRemark(dto.getRemark());
-        bindWorkflowTemplate(product);
+        if (created || !StringUtils.hasText(product.getMoldCodePrefix())) {
+            product.setMoldCodePrefix(StringUtils.hasText(dto.getMoldCodePrefix())
+                ? dto.getMoldCodePrefix().trim()
+                : "M" + productSpecificCode);
+        }
+        if (!StringUtils.hasText(product.getProductCode())) {
+            product.setProductCode(generateUniqueProductCode(dto, productSpecificCode));
+        }
         String operator = operator(dto);
-        fill(product, operator, LocalDateTime.now());
-        productRepository.insert(product);
+        if (created) {
+            product.setColor(dto.getProductionColors());
+            product.setMaterial(dto.getMoldMaterials());
+            product.setVersionNo("A");
+            product.setStatus("developing");
+            product.setCurrentStepNo(1);
+            product.setTimelineCurrentConfirmed(false);
+            product.setLockStatus("unlocked");
+            product.setExpectedDeliveryDate(dto.getExpectedDeliveryDate());
+            product.setSourceSystem(SOURCE_SYSTEM);
+            product.setSourceInstanceId(externalInstanceId);
+            product.setSourceFormUrl(dto.getFormUrl());
+            product.setSourceApprovedAt(dto.getSourceApprovedAt());
+            product.setRemark(dto.getRemark());
+            bindWorkflowTemplate(product);
+            fill(product, operator, LocalDateTime.now());
+            productRepository.insert(product);
+            codeRegistry.bind(SOURCE_SYSTEM, externalInstanceId, product.getProductId(), product.getProductName());
+        } else if (existingProductNeedsCodeUpdate) {
+            product.setUpdatedAt(LocalDateTime.now());
+            product.setUpdatedBy(operator);
+            productRepository.updateById(product);
+            codeRegistry.bind(SOURCE_SYSTEM, externalInstanceId, product.getProductId(), product.getProductName());
+        }
 
         String attachmentStatus = attachmentArchiveService.archiveMetadata(dto.getAttachments(), product, null, "other", operator);
         IntegrationRecord record = saveRecord(dto, product.getProductId(), "success");
-        writeLog(product);
+        codeRegistry.markReferenced(product.getProductId(), productSpecificCode);
+        if (created) writeLog(product);
         return result(record, false, attachmentStatus);
     }
 
@@ -122,13 +159,28 @@ public class DingTalkProductLineService {
         if (!StringUtils.hasText(normalized)) {
             return null;
         }
-        String body = normalized.startsWith(ProductBusinessCodeGenerator.PRODUCT_STATE_PREFIX)
-            ? normalized.substring(ProductBusinessCodeGenerator.PRODUCT_STATE_PREFIX.length())
-            : normalized;
-        if (body.length() > 4 && body.substring(body.length() - 4).matches("\\d{4}")) {
-            return body.substring(0, body.length() - 4);
+        if (normalized.matches("[A-Z]{2}")) return normalized;
+        if (normalized.matches("N[A-Z]{2}[0-9]{4}(?:[0-9]{4}[A-Z0-9]{2})?")) {
+            return normalized.substring(1, 3);
         }
-        return body;
+        if (ProductBusinessCodeGenerator.isCompleteMoldCode(normalized)) {
+            return normalized.substring(1, 3);
+        }
+        return null;
+    }
+
+    private Product findExistingProductLine(String productName) {
+        if (!StringUtils.hasText(productName)) throw validation("产品名称不能为空");
+        List<Product> matches = productRepository.selectList(new LambdaQueryWrapper<Product>()
+            .eq(Product::getProductType, "product_line")
+            .eq(Product::getDeletedFlag, 0)
+            .apply("lower(btrim(product_name))=lower({0})", productName.trim()));
+        if (matches.size() > 1) throw validation("PLM 中存在多个同名产品线，请先核对产品身份");
+        Product product = first(matches);
+        if (product != null && "archived".equals(product.getStatus())) {
+            throw validation("同名 PLM 产品线已归档，不能自动关联钉钉审批");
+        }
+        return product;
     }
 
     private String normalizeProductLineCodeCandidate(String value, String expectedProductSpecificCode) {
@@ -176,6 +228,8 @@ public class DingTalkProductLineService {
             .integrationRecordId(record.getIntegrationRecordId())
             .projectId(record.getProjectId())
             .productCode(product == null ? null : product.getProductCode())
+            .productSpecificCode(product == null ? null : product.getProductSpecificCode())
+            .moldCodePrefix(product == null ? null : product.getMoldCodePrefix())
             .productName(product == null ? null : product.getProductName())
             .productType(product == null ? "product_line" : product.getProductType())
             .dingTalkApprovalNo(record.getExternalInstanceId())

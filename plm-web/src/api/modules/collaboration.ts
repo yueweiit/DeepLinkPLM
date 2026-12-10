@@ -1,6 +1,6 @@
 import type { PhoneObjectOption, PhoneObjectPage, PhoneObjectQuery, ObjectPhoneGroup } from '@/components/PhoneObjectSelect/types'
 import request, { unwrapPage, unwrapResponse, type PageResponse } from '../request'
-import type { AssignmentSettings, CollaborationOptions, CollaborationRow, ImportDecision, ImportPreview, MoldCodeOption, PlanHistory, PlanQuery, PlanView, RowPatch, RowResult } from '@/types/collaboration'
+import type { CollaborationOptions, CollaborationRow, ImportDecision, ImportPreview, MoldCodeOption, PlanHistory, PlanQuery, PlanView, RowPatch, RowResult } from '@/types/collaboration'
 const root = '/collaboration-plans'
 export async function getCollaborationReferencePage(query:PhoneObjectQuery):Promise<PhoneObjectPage<PhoneObjectOption & {linkedItemId?:number}>> {return unwrapResponse(await request.get(`${root}/reference-options/page`,{params:query}))}
 export async function getCollaborationReferencePhones(query:PhoneObjectQuery):Promise<PhoneObjectPage<ObjectPhoneGroup> & {unlinkedCount:number}> {return unwrapResponse(await request.get(`${root}/reference-options/phones`,{params:query}))}
@@ -14,8 +14,6 @@ export async function getCollaborationHistory(id: number, page = 1): Promise<Pag
 export async function getCollaborationReferences(id: number): Promise<{ item: CollaborationRow; expressRecords: { projectId: number; timelineNodeKey: string; trackingNo: string; shippedAt: string | null; latestStatusText: string | null }[] }> { return unwrapResponse(await request.get(`${root}/items/${id}/references`)) }
 export async function linkCollaborationProjects(id: number, projectIds: number[], confirmCompatibility = false, beforeProjectIds?: number[], append = false): Promise<CollaborationRow> { return unwrapResponse(await request.put(`${root}/items/${id}/projects`, { projectIds, confirmCompatibility, beforeProjectIds, append })) }
 export async function getCollaborationMoldCodes(itemId: number): Promise<MoldCodeOption[]> { return unwrapResponse(await request.get(`${root}/mold-code-options`, { params: { itemId } })) }
-export async function getCollaborationAssignments(): Promise<AssignmentSettings> { return unwrapResponse(await request.get(`${root}/assignments`)) }
-export async function saveCollaborationAssignments(groups: AssignmentSettings['groups'], before: AssignmentSettings['groups']): Promise<AssignmentSettings> { return unwrapResponse(await request.put(`${root}/assignments`, { groups, before })) }
 export async function previewCollaborationImport(kind: PlanView, file: File): Promise<ImportPreview> { const data = new FormData(); data.append('file', file); return unwrapResponse(await request.post(`${root}/imports/${kind}/preview`, data)) }
 export async function commitCollaborationImport(token: string, rows: ImportDecision[]): Promise<{ saved: number; skipped: number; duplicate: boolean }> { return unwrapResponse(await request.post(`${root}/imports/${token}/commit`, { rows })) }
 export async function downloadCollaborationTemplate(kind: PlanView, query?: PlanQuery) {

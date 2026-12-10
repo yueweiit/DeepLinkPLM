@@ -42,6 +42,7 @@ public class JdbcInventorySupplierService implements InventorySupplierService {
 
     private final JdbcTemplate jdbcTemplate;
     @Autowired private com.yuewei.plm.module.partner.SupplierProfileService profiles;
+    @Autowired(required = false) private com.yuewei.plm.module.pilot.PilotAccessService access;
     private final OperationLogService operationLogService;
 
     public JdbcInventorySupplierService(JdbcTemplate jdbcTemplate) {
@@ -71,6 +72,11 @@ public class JdbcInventorySupplierService implements InventorySupplierService {
             .toList();
 
         if (profiles != null) supplierDetails = profiles.decorate(supplierDetails);
+        if (access != null && com.yuewei.plm.common.security.CurrentUserContext.get().isPresent() && access.usesRoleScopes()) {
+            var visibleCodes = supplierDetails.stream().map(s -> s.supplierCode().toUpperCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toSet());
+            rows = rows.stream().filter(row -> StringUtils.hasText(row.supplierCode()) && visibleCodes.contains(supplierKey(row))).toList();
+        }
         return new InventorySupplierCenterSnapshotVO(metrics(supplierDetails), supplierDetails, risks(rows));
     }
 

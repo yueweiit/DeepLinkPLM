@@ -53,6 +53,8 @@ public class ProductBomController {
     private final BomImportService importService;
     private final HistoricalBomImportService historicalImportService;
     private final HistoricalBomMergeService historicalBomMergeService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @GetMapping("/projects/{projectId}/boms")
     public ResponseVO<List<ProductBomVO>> listByProject(@PathVariable Long projectId, HttpServletRequest request) {
@@ -181,6 +183,7 @@ public class ProductBomController {
     public ResponseVO<ProductBom> inherit(@PathVariable Long productId,
                                           @Valid @RequestBody BomInheritanceDTO dto,
                                           HttpServletRequest request) {
+        if (access != null && access.usesRoleScopes()) access.requireReadableBom(dto.getSourceBomId());
         return ResponseVO.success(inheritanceService.inherit(dto.getSourceBomId(), productId, dto.getSelectedColors()),
             RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }

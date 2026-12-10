@@ -14,6 +14,7 @@ public class Attachment extends BaseEntity {
 
     @TableId(value = "attachment_id", type = IdType.AUTO)
     private Long attachmentId;
+    private Long uploaderUserId;
     private String ownerObjectType;
     private Long ownerObjectId;
     private String timelineNodeKey;

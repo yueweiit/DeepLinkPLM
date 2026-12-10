@@ -27,8 +27,7 @@ class SampleShipmentLocalIntegrationTest {
   var ds=new DriverManagerDataSource(base+"?currentSchema="+schema+",plm","postgres",password);jdbc=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
   jdbc.execute("""
    create table sys_user(user_id bigint primary key,username text,display_name text,status text,deleted_flag int default0,all_permissions boolean default false);
-   create table plm_pilot_account(user_id bigint primary key,role_code text,permissions jsonb);
-   create table plm_pilot_scope(user_id bigint,entity_type text,entity_id bigint,unique(user_id,entity_type,entity_id));
+   create table plm_pilot_account(user_id bigint primary key,role_code text);
    create table plm_partner_record(record_id bigserial primary key,kind text,code text unique,name text,status text default 'draft',version bigint default0,data jsonb default '{}',site text default '',external_id text default '',customer_id bigint,source_project_id bigint,supplier_code text,parent_record_id bigint,owner_user_id bigint,created_by text,updated_by text,updated_at timestamp default now(),deleted_flag int default0,sample_identity_id bigint);
    create table plm_sample_identity(identity_id bigint primary key,identity_key text,source_type text,basis jsonb);
    create table plm_supplier_profile(supplier_code text primary key,supplier_name text,short_code text,deleted_flag int default 0,data jsonb default '{}');
@@ -38,8 +37,12 @@ class SampleShipmentLocalIntegrationTest {
    create table plm_attachment(attachment_id bigint primary key,file_name text,version_no text,content_type text,file_size bigint,deleted_flag int default 0);
    create table plm_partner_file(record_id bigint,attachment_id bigint,purpose text,unique(record_id,attachment_id));
    insert into sys_user values(1,'admin','国内工程','active',0,true),(2,'mx-one','墨西哥收样一','active',0,false),(3,'mx-other','墨西哥收样二','active',0,false);
-   insert into plm_pilot_account values(2,'mexico','["task:arrival","file:read"]'),(3,'mexico','["task:arrival","file:read"]');
+   insert into plm_pilot_account values(2,'mexico'),(3,'mexico');
    """.replace("default0","default 0"));
+  com.yuewei.plm.module.pilot.RoleTestAssignments.createTables(jdbc);
+  for (long receiver : List.of(2L,3L)) {
+   com.yuewei.plm.module.pilot.RoleTestAssignments.grant(jdbc,receiver,"mexico",List.of("task:arrival","file:read"),List.of(),false);
+  }
   var access=mock(PilotAccessService.class);
   when(access.actor()).thenAnswer(i->new CurrentUser(actorId,role+actorId,role.equals("mexico")?"墨西哥收样":"国内工程",!role.equals("mexico")));
   when(access.actorId()).thenAnswer(i->actorId);when(access.access()).thenAnswer(i->new PilotAccessService.Access(access.actor(),role,role.equals("mexico")?List.of("task:arrival","file:read"):List.of("*"),!role.equals("mexico"),true));

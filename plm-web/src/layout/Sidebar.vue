@@ -41,7 +41,7 @@ const menuGroups: MenuGroup[] = [
   { title: '合作产品', items: [{ path: '/partner-products', title: '供应商产品目录', icon: 'Goods', permission: 'partner:view' }, { path: '/partner-selections', title: '选品目录', icon: 'Grid', permission: 'partner:view' }, {path:'/partner-samples',title:'样品管理',icon:'Box',permission:'partner:view'}, { path: '/partner-listings', title: '上架产品目录', icon: 'Shop', permission: 'partner:view' }, { path: '/partner-fulfilments', title: '委外与交付', icon: 'Van', permission: 'partner:view' }] },
   { title: '工程资料', items: [
     { path: '/files', title: '图纸与 3D 文件', icon: 'FolderOpened', permission: 'file:read' },
-    { path: '/bom', title: 'BOM 管理', icon: 'List', permission: 'product:view' },
+    { path: '/bom', title: 'BOM 管理', icon: 'List', permission: 'bom:view' },
     { path: '/processes', title: '工艺管理', icon: 'Connection', permission: 'process:view' }
   ] },
   { title: '费用管理', items: [
@@ -53,6 +53,7 @@ const menuGroups: MenuGroup[] = [
     { path: '/molds', title: '模具管理', icon: 'Box', permission: 'collaboration:view' },
     { path: '/mold-share-mappings', title: '共模映射', icon: 'Connection', permission: 'collaboration:view' },
     { path: '/phone-model-codes', title: '手机编码', icon: 'Cellphone', permission: 'collaboration:view' },
+    { path: '/product-code-ledger', title: '产品编码台账', icon: 'CollectionTag', permission: 'product:view' },
     { path: '/inventories', title: '物料库存', icon: 'Box', permission: 'inventory:view' },
     { path: '/suppliers', title: '供应商管理', icon: 'Van', permission: 'supplier:view' },
     { path: '/customers', title: '客户管理', icon: 'User', permission: 'customer:view' },
@@ -69,12 +70,12 @@ const menuGroups: MenuGroup[] = [
   {
     title: '系统管理',
     items: [
-      { path: '/system/users', title: '账号与权限', icon: 'Avatar', permission: 'pilot:admin' },
+      { path: '/system/users', title: '组织账号', icon: 'Avatar', permission: 'pilot:admin' },
+      { path: '/system/roles', title: '角色权限', icon: 'Key', permission: 'pilot:admin' },
       { path: '/system/operation-log', title: '系统日志', icon: 'Tickets', permission: 'admin:log' },
       { path: '/approval-tasks', title: '流程配置', icon: 'Checked', permission: 'approval:view' },
-      { path: '/system/assignments', title: '协作职责', icon: 'User', permission: 'pilot:admin' },
-      { path: '/system/integrations', title: '系统对接', icon: 'Connection', permission: 'pilot:admin' },
-      { path: '/system/trials', title: '试点范围配置', icon: 'SetUp', permission: 'pilot:admin' },
+      { path: '/system/integrations', title: '系统对接', icon: 'Connection', permission: 'integration:view' },
+      { path: '/system/trials', title: '试点范围配置', icon: 'SetUp', permission: 'trial:manage' },
       { path: '/system/import', title: '数据导入导出', icon: 'Upload', permission: 'admin:import' }
     ]
   }
@@ -85,7 +86,8 @@ const visibleMenus = computed(() =>
   menuGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => (userStore.hasPermission(item.permission) || item.path === '/samples' && canAccessLocalSamples(userStore))
+      items: group.items.filter((item) => (userStore.hasPermission(item.permission)
+        || item.path === '/market-watch' && userStore.hasPermission('market-watch:view') || item.path === '/samples' && canAccessLocalSamples(userStore))
         && (item.path !== '/partner-selections' || !external.value)
         && (!RESEARCH_BUSINESS.some(entry=>entry.path===item.path) || userStore.hasPermission('project:view'))
         && (item.path !== '/market-watch' || appStore.phoneWatchEnabled || appStore.moldApplicationEnabled)
@@ -96,8 +98,9 @@ const visibleMenus = computed(() =>
     .filter((group) => group.items.length)
 )
 
-onMounted(() => { if (userStore.hasPermission('collaboration:view')) void appStore.loadFeatureConfig() })
-watch(() => userStore.token, (token) => { if (token && userStore.hasPermission('collaboration:view')) void appStore.loadFeatureConfig(true) })
+const hasMarketEntry = () => userStore.hasPermission('collaboration:view') || userStore.hasPermission('market-watch:view')
+onMounted(() => { if (hasMarketEntry()) void appStore.loadFeatureConfig() })
+watch(() => userStore.token, (token) => { if (token && hasMarketEntry()) void appStore.loadFeatureConfig(true) })
 
 function normalizePath(path: string) {
   return path.replace(/\/+$/, '')

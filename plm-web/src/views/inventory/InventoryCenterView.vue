@@ -17,7 +17,7 @@ import type {MasterDataLifecycleAction,MasterDataLifecycleInput} from '@/types/m
 defineOptions({name:'InventoryCenterView'})
 const route=useRoute(),router=useRouter(),user=useUserStore()
 const page=ref(1),size=ref(50),keyword=ref(''),itemGroup=ref('all'),timeRange=ref('all'),mobileFiltersExpanded=ref(false)
-const canWrite=computed(()=>user.hasPermission('*')||!!user.profile?.canMaintainEngineeringData)
+const canWrite=computed(()=>user.hasPermission('inventory:write')&&!!user.profile?.canMaintainEngineeringData)
 const pageRequest=useCachedRequest(getInventoryPage),groupRequest=useCachedRequest(()=>getInventoryGroups())
 const items=ref<InventoryListRow[]>([]),total=ref(0),groups=ref<InventoryTreeNode[]>([]),groupMasters=ref<InventoryMaster[]>([])
 const {loading,error}=pageRequest

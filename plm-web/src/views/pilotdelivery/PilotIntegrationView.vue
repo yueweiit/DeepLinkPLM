@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useUserStore } from '@/stores/user'
 import { t as uiText } from '@/locales'
 
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { getIntegrationConfiguration, getDeliveryTasks, retryDeliveryTask, type DeliveryTask, type IntegrationConfiguration } from '@/api/modules/pilotDelivery'
+const user = useUserStore()
 const router = useRouter(), loading = ref(false), error = ref(''), page = ref(1), total = ref(0), status = ref(''), rows = ref<DeliveryTask[]>([])
 const config = ref<IntegrationConfiguration | null>(null)
 const statuses: Record<string, string> = { pending: '待发送', sending: '发送中', succeeded: '已取得业务回执', failed: '失败待重试', not_configured: '接入未配置' }
@@ -14,21 +16,21 @@ onMounted(load)
 </script>
 <template>
  <section class="integration-page" v-loading="loading">
-  <header><div><h2>{{ uiText("系统对接") }}</h2><p>{{ uiText("正式 BOM 发布与 ERP 同步分开；失败任务持久保留，重试不生成新版本。") }}</p></div><el-button @click="load">{{ uiText("刷新") }}</el-button><el-button @click="router.push('/system/trials')">{{ uiText("试点范围与启动条件") }}</el-button></header>
+  <header><div><h2>{{ uiText("系统对接") }}</h2><p>{{ uiText("正式 BOM 发布与 ERP 同步分开；失败任务持久保留，重试不生成新版本。") }}</p></div><el-button @click="load">{{ uiText("刷新") }}</el-button><el-button type="primary" @click="router.push('/system/integrations/erp-catalog')">{{ uiText("ERP 主数据同步") }}</el-button><el-button @click="router.push('/system/trials')">{{ uiText("试点范围与启动条件") }}</el-button></header>
   <el-alert v-if="error" :title="error" type="error" :closable="false" />
   <div class="connection-state"><span>{{ uiText("外发开关：") }}{{ config?.enabled ? uiText('已启用') : uiText('未启用') }}</span><span>{{ uiText("ERP BOM发送：") }}{{ config?.erpConfigured ? uiText('配置已提供，仍需联调') : uiText('尚未配置') }}</span><span>{{ uiText("ERP费用只读：") }}{{ config?.erpExpensesConfigured ? uiText('配置已提供，仍需联调') : uiText('尚未配置') }}</span><span>{{ uiText("钉钉通知：") }}{{ config?.dingtalkConfigured ? uiText('配置已提供，仍需联调') : uiText('尚未配置') }}</span></div>
   <el-alert :title="config?.message || uiText('凭据由运行环境提供，不在页面和代码中保存。')" type="info" :closable="false" />
   <el-select v-model="status" clearable :placeholder='uiText("全部发送状态")' @change="page=1;load()"><el-option v-for="(label,key) in statuses" :key="key" :label="label" :value="key" /></el-select>
    <div class="integration-table-desktop">
    <el-table :data="rows" border height="calc(100vh - 365px)" :empty-text='uiText("暂无同步任务。草稿不会进入队列；正式版本审核发布后生成持久任务。")'>
-   <el-table-column prop="event_id" :label='uiText("稳定业务事件")' min-width="240" fixed="left"/><el-table-column prop="kind" :label='uiText("对接类型")' width="160"/><el-table-column :label='uiText("状态")' min-width="180"><template #default="{row}">{{ statuses[row.status] || row.status }}</template></el-table-column><el-table-column prop="attempts" :label='uiText("尝试次数")' width="105"/><el-table-column prop="last_error" :label='uiText("最近错误")' min-width="230"/><el-table-column prop="updated_at" :label='uiText("更新时间")' min-width="200"/><el-table-column :label='uiText("操作")' width="100" fixed="right"><template #default="{row}"><el-button v-if="['failed','not_configured'].includes(row.status)" link @click="retry(row)">{{ uiText("重试") }}</el-button></template></el-table-column>
+   <el-table-column prop="event_id" :label='uiText("稳定业务事件")' min-width="240" fixed="left"/><el-table-column prop="kind" :label='uiText("对接类型")' width="160"/><el-table-column :label='uiText("状态")' min-width="180"><template #default="{row}">{{ statuses[row.status] || row.status }}</template></el-table-column><el-table-column prop="attempts" :label='uiText("尝试次数")' width="105"/><el-table-column prop="last_error" :label='uiText("最近错误")' min-width="230"/><el-table-column prop="updated_at" :label='uiText("更新时间")' min-width="200"/><el-table-column :label='uiText("操作")' width="100" fixed="right"><template #default="{row}"><el-button v-if="user.hasPermission('integration:write') && ['failed','not_configured'].includes(row.status)" link @click="retry(row)">{{ uiText("重试") }}</el-button></template></el-table-column>
    </el-table>
    </div>
    <div class="integration-list-mobile" :aria-label="uiText('系统对接任务')">
     <article v-for="row in rows" :key="row.task_id" class="integration-card">
       <header><strong>{{row.event_id}}</strong><el-tag size="small" :type="row.status==='succeeded'?'success':['failed','not_configured'].includes(row.status)?'danger':'info'">{{statuses[row.status]||row.status}}</el-tag></header>
       <dl><div><dt>{{uiText('对接类型')}}</dt><dd>{{row.kind}}</dd></div><div><dt>{{uiText('尝试次数')}}</dt><dd>{{row.attempts}}</dd></div><div><dt>{{uiText('更新时间')}}</dt><dd>{{row.updated_at}}</dd></div><div v-if="row.last_error" class="integration-error"><dt>{{uiText('最近错误')}}</dt><dd>{{row.last_error}}</dd></div></dl>
-      <el-button v-if="['failed','not_configured'].includes(row.status)" link type="primary" @click="retry(row)">{{uiText('重试')}}</el-button>
+      <el-button v-if="user.hasPermission('integration:write') && ['failed','not_configured'].includes(row.status)" link type="primary" @click="retry(row)">{{uiText('重试')}}</el-button>
     </article>
     <el-empty v-if="!rows.length&&!loading" :description='uiText("暂无同步任务。草稿不会进入队列；正式版本审核发布后生成持久任务。")'/>
    </div>

@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.moldapplication;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.CurrentUser;
@@ -136,8 +137,8 @@ class ResearchApplicationContinuityLocalIntegrationTest {
     private long restrictedUser(){
         String username="qa-continuity-scope-"+UUID.randomUUID();
         long user=fixture.jdbc.queryForObject("insert into sys_user(user_code,username,login_name,user_name,display_name,all_permissions,status) values(?,?,?,'QA 受限工程','QA 受限工程',false,'active') returning user_id",Long.class,username,username,username);
-        fixture.jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic',?::jsonb,false,'qa','qa')",user,fixture.repo.json(PilotAccessService.ROLE_PERMISSIONS.get("domestic")));
-        fixture.jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",user,project);
+        grant(fixture.jdbc,user,"internal",List.of("project:view","project:write","collaboration:view","mold-application:create","file:read"),List.of(),false);
+        include(fixture.jdbc,user,"product",project);
         CurrentUserContext.set(new CurrentUser(user,username,"QA 受限工程",false));return user;
     }
 
@@ -195,7 +196,7 @@ class ResearchApplicationContinuityLocalIntegrationTest {
         fixture.jdbc.update("update plm_product set lock_status='frozen' where product_id=?",project);
         assertThatThrownBy(()->start(phoneB)).isInstanceOf(BusinessException.class);
         fixture.jdbc.update("update plm_product set lock_status='unlocked' where product_id=?",project);
-        long user=restrictedUser();fixture.jdbc.update("update plm_pilot_account set permissions='[\"project:view\",\"collaboration:view\",\"documents:write\"]'::jsonb where user_id=?",user);
+        long user=restrictedUser();grant(fixture.jdbc,user,"internal",List.of("project:view","collaboration:view","documents:write"),List.of(),false); include(fixture.jdbc,user,"product",project);
         assertThatThrownBy(()->start(phoneB)).hasMessageContaining("mold-application:create");
         assertThat(fixture.jdbc.queryForObject("select count(*) from plm_mold_application where product_line_id=?",Long.class,project)).isEqualTo(1);noExecution();
     }

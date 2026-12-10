@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.pilot.RoleTestAssignments;
+import com.yuewei.plm.common.security.CurrentUserContext;
 import java.math.BigDecimal;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -64,21 +66,25 @@ class MoldSalesMatrixLocalIntegrationTest {
     }    @Test void actualItemOnlyAndMoldOnlyAuthorizationRetainsItsRootCandidateWithoutGrantingTheRoot(){
         String schema="sales_matrix_acl_"+UUID.randomUUID().toString().replace("-","");
         jdbc.execute("create schema "+schema);try{
-            jdbc.execute("create table "+schema+".plm_pilot_scope(user_id bigint,entity_type text,entity_id bigint)");
             var data=new DriverManagerDataSource(System.getenv("PLM_SALES_MATRIX_TEST_DB_URL").replace("currentSchema=plm","currentSchema="+schema+",plm"),"postgres",System.getenv("PLM_SALES_MATRIX_TEST_DB_PASSWORD"));
-            service.close();jdbc=new JdbcTemplate(data);access=spy(new PilotAccessService(jdbc,new ObjectMapper()));
-            var scoped=new CurrentUser(999999999L,"item-mold-only-qa","单对象权限验收",false);doReturn(new PilotAccessService.Access(scoped,"domestic",List.of("collaboration:view","product:view"),false,true)).when(access).access();
+            service.close();jdbc=new JdbcTemplate(data);access=new PilotAccessService(jdbc,new ObjectMapper());
+            RoleTestAssignments.createTables(jdbc);
+            jdbc.execute("create table sys_user(user_id bigint primary key,username text,display_name text,all_permissions boolean,deleted_flag int,status text)");
+            var scoped=new CurrentUser(999999999L,"item-mold-only-qa","单对象权限验收",false);
+            jdbc.update("insert into sys_user values(?,?,?,false,0,'active')",scoped.userId(),scoped.username(),scoped.displayName());
+            CurrentUserContext.set(scoped);
             service=new MoldSalesService(jdbc,new ObjectMapper().findAndRegisterModules(),access,mock(OperationLogService.class),new DataSourceTransactionManager(data));ReflectionTestUtils.setField(service,"root","");ReflectionTestUtils.setField(service,"exporter","");
             var mold=jdbc.queryForMap("select s.mold_set_id,s.item_id,i.product_line_id from plm_collaboration_mold_set s join plm_collaboration_item i on i.item_id=s.item_id where s.deleted_flag=0 and i.deleted_flag=0 and i.product_line_id is not null order by s.mold_set_id limit 1");
             for(String type:List.of("item","mold")){
                 long item=type.equals("item")?974L:((Number)mold.get("item_id")).longValue();long target=type.equals("item")?item:((Number)mold.get("mold_set_id")).longValue();long root=jdbc.queryForObject("select product_line_id from plm_collaboration_item where item_id=?",Long.class,item);
-                jdbc.update("delete from plm_pilot_scope");jdbc.update("insert into plm_pilot_scope values(?,?,?)",scoped.userId(),type,target);
+                RoleTestAssignments.grant(jdbc,scoped.userId(),"internal",List.of("collaboration:view","product:view","report:view"),List.of(),false);
+                RoleTestAssignments.include(jdbc,scoped.userId(),type,target);
                 access.requireItem(item);assertThatThrownBy(()->access.requireProduct(root)).as("root is not granted by %s candidate",type).isInstanceOf(com.yuewei.plm.common.exception.BusinessException.class);
                 var options=service.options();assertThat(records(options.get("products"))).filteredOn(p->Long.valueOf(root).equals(p.get("productLineId"))).hasSize(1);
                 var detail=service.page(1,100,"","all",null,null,"sales",null,List.of(root));var matrix=service.matrix(1,100,"","all",null,List.of(root),"sales");assertThat(records(matrix.get("content"))).isNotEmpty();assertThat(qty(matrix.get("totalSalesQuantity"))).isEqualByComparingTo(qty(detail.get("totalSalesQuantity")));
                 for(var row:records(matrix.get("content")))for(var cell:records(row.get("cells")))assertThat(MoldSalesMatrixProjection.ids(cell.get("itemIds"))).allMatch(id->id==item);
             }
-        }finally{jdbc.execute("drop schema "+schema+" cascade");}
+        }finally{CurrentUserContext.clear();jdbc.execute("drop schema "+schema+" cascade");}
     }
 
 }

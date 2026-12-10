@@ -43,7 +43,6 @@ public class PartnerStore {
  private long insert(String kind,String name,String codePrefix){
   long id=jdbc.queryForObject("insert into plm_partner_record(kind,code,name,created_by,updated_by,owner_user_id) values(?,? ,?,?,?,?) returning record_id",Long.class,kind,UUID.randomUUID().toString(),name,access.actor().username(),access.actor().username(),access.actorId());
   jdbc.update("update plm_partner_record set code=? where record_id=?",codePrefix+"-"+String.format(Locale.ROOT,"%06d",id),id);
-  if(access.isPilot())jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'partner',?) on conflict do nothing",access.actorId(),id);
   return id;
  }
  static String prefix(String kind){return switch(kind){case "product"->"PP";case "sample"->"SP";case "sample_identity"->"SY";case "sample_shipment"->"SJ";case "sample_location"->"WL";case "sale"->"XS";case "supplier_quote"->"SQ";case "sample_fee"->"SF";case "inspection"->"QC";case "fulfilment"->"WF";case "listing"->"LS";case "selection"->"SL";default->throw invalid("业务记录类型无效");};}

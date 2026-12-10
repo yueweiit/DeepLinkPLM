@@ -9,7 +9,7 @@ public class PartnerVisibility {
  private static final Set<String> MONEY_KEYS=Set.of("priceCents","unitPrice","amountCents","offsetCents","grossCents","feeCents","payRemainingCents","feeRemainingCents","paidCents","feeReceivedCents","totalCents","agreements","terms","paymentTerm","quoteNote","单价","参考单价");
  private static final Set<String> MONEY_ACTIONS=Set.of("receipt","refund","supplierpay","supplierrefund","feereceipt","feerefund","offsetreverse","agreement","quote_confirm");
  public Object redact(Object value){
-  if(access.hasPermission("finance:read"))return value;
+  if(access.hasPermission("finance:read")&&(!access.usesRoleScopes()||access.canUseUnscoped("finance:read")))return value;
   if(value instanceof Map<?,?> map){Map<String,Object> out=new LinkedHashMap<>();for(var e:map.entrySet()){String key=e.getKey().toString();if(!MONEY_KEYS.contains(key)&&!key.endsWith("Cents"))out.put(key,redact(Set.of("details","nodeFacts").contains(key)?com.yuewei.plm.module.project.development.FinancialSnapshotRedaction.withoutMoney(e.getValue()):e.getValue()));}return out;}
   if(value instanceof List<?> list)return list.stream().filter(x->!privateEntry(x)).map(this::redact).toList();
   return value;

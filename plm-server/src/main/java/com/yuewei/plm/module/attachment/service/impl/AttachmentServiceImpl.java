@@ -78,6 +78,8 @@ public class AttachmentServiceImpl implements AttachmentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private com.yuewei.plm.module.partner.PartnerMaterialService partnerMaterials;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.yuewei.plm.module.pilot.PilotAccessService pilotAccess;
 
     @Override
     @Transactional
@@ -180,6 +182,7 @@ public class AttachmentServiceImpl implements AttachmentService {
         attachment.setVersionNo(StringUtils.hasText(versionNo) ? versionNo : "V1");
         attachment.setStatus(STATUS_DRAFT);
         attachment.setRemark(remark);
+        attachment.setUploaderUserId(CurrentUserContext.get().map(CurrentUser::userId).orElse(null));
         fillCreateAudit(attachment, now, operator);
         attachmentRepository.insert(attachment);
         if (projectId == null) {
@@ -340,9 +343,14 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
 
     private LambdaQueryWrapper<Attachment> baseQuery() {
-        return new LambdaQueryWrapper<Attachment>()
+        var query = new LambdaQueryWrapper<Attachment>()
             .eq(Attachment::getOwnerObjectType, AttachmentOwnerTypeConstants.PRODUCT)
             .eq(Attachment::getDeletedFlag, 0);
+        if (pilotAccess != null && CurrentUserContext.get().isPresent() && pilotAccess.isRestricted()) {
+            query.apply(pilotAccess.hasPermission("file:read")
+                ? pilotAccess.visibleSqlClause("file","plm_attachment.attachment_id") : "false");
+        }
+        return query;
     }
 
     private Product getProductOrThrow(Long projectId) {
@@ -354,6 +362,9 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
 
     private Attachment getAttachmentOrThrow(Long attachmentId) {
+        if (pilotAccess != null && CurrentUserContext.get().isPresent() && pilotAccess.usesRoleScopes()) {
+            pilotAccess.requireFile(attachmentId);
+        }
         if(partnerMaterials!=null)partnerMaterials.checkReadIfBound(attachmentId);
         Attachment attachment = attachmentRepository.selectById(attachmentId);
         if (attachment == null || Integer.valueOf(1).equals(attachment.getDeletedFlag())) {

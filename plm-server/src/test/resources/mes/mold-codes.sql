@@ -48,8 +48,12 @@ create table plm_mold_entity_code_mapping (
     hole_type text, structure_description text, mapping_code text, source_manufacturing_relation_id bigint, status text default 'active'
 );
 create table sys_user (user_id bigint primary key, status text default 'active', deleted_flag int default 0, all_permissions boolean default false);
-create table plm_pilot_account (user_id bigint primary key, role_code text, all_objects boolean, dingtalk_user_id text, permissions jsonb);
-create table plm_collaboration_assignment (user_id bigint, field_group text);
+create table plm_pilot_account (user_id bigint primary key, role_code text, dingtalk_user_id text);
+create table plm_permission_role (
+    role_id bigint primary key, account_type text, permissions jsonb, responsibilities jsonb default '[]',
+    data_scope jsonb default '{"mode":"all","objects":[]}', module_scopes jsonb default '{}'
+);
+create table plm_permission_role_member (role_id bigint, user_id bigint, data_scope jsonb);
 
 insert into plm_product(product_id,product_type,product_specific_code,product_code,product_name) values
     (10,'product_line','BA','NBA4030','亮甲 2.0'),(20,'product_line','FA','NFA4020','骑士 1.0');
@@ -88,7 +92,9 @@ insert into plm_mold_entity_code_mapping values
     (3,1,10,6,'10','precision','结构 A','MBA10J0188',1,'active');
 insert into sys_user(user_id) values (101),(102),(103);
 insert into plm_pilot_account values
-    (101,'domestic',true,null,'["product:view","collaboration:view"]'),
-    (102,'domestic',true,null,'["product:view","collaboration:view","schedule:write"]'),
-    (103,'domestic',true,null,'["product:view","collaboration:view"]');
-insert into plm_collaboration_assignment values (103,'engineering');
+    (101,'domestic',null),(102,'domestic',null),(103,'domestic',null);
+insert into plm_permission_role(role_id,account_type,permissions,responsibilities) values
+    (1,'internal','["product:view","collaboration:view"]','[]'),
+    (2,'internal','["product:view","collaboration:view","schedule:write"]','[]'),
+    (3,'internal','["product:view","collaboration:view"]','["engineering"]');
+insert into plm_permission_role_member(role_id,user_id) values (1,101),(2,102),(3,103);

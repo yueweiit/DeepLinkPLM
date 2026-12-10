@@ -233,7 +233,8 @@ public class CollaborationImportService {
                             expected.put(key,captured.get(key));
                         }
                     }
-                    RowResult result=service.save(new BatchSave(List.of(new RowPatch(entity,entityId,changes,expected))),request).get(0);
+                    String action=session.kind.equals("schedule")?"schedule:write":"collaboration:view";
+                    RowResult result=service.save(new BatchSave(List.of(new RowPatch(entity,entityId,changes,expected))),request,action).get(0);
                     if(!result.status().equals("saved")) throw invalid("第 "+source.rowNo+" 行："+result.message());
                 }
                 jdbc.update("insert into plm_collaboration_import_row(batch_id,sheet_name,row_no,item_id,mold_set_id) values(?,?,?,?,?)",batch,source.sheetName,source.rowNo,itemId,setId);saved++;

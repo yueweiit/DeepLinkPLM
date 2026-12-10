@@ -8,6 +8,7 @@ import { ElMessage } from 'element-plus'
 import { ArrowRight, Connection, Lock, User } from '@element-plus/icons-vue'
 
 import { useUserStore } from '@/stores/user'
+import { defaultHome } from '@/router'
 import { t } from '@/locales'
 import brandLogo from '@/assets/brand/deeplinkplm-logo.png'
 import { getPilotSsoStatus } from '@/api/modules/pilot'
@@ -43,7 +44,7 @@ async function handleLogin() {
   try {
     await userStore.login(form)
     ElMessage.success(t('登录成功'))
-    const home = userStore.hasPermission('dashboard:view') ? '/dashboard' : userStore.hasPermission('pilot:tasks') ? '/pilot/tasks' : userStore.hasPermission('collaboration:view') ? '/market-watch' : '/403'
+    const home = defaultHome(userStore)
     router.push(sampleAwareLoginTarget(userStore.profile?.roleCode,route.query.redirect,home))
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : uiText('登录失败'))

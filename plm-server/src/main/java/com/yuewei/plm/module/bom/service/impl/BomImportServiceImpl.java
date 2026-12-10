@@ -178,6 +178,13 @@ public class BomImportServiceImpl implements BomImportService {
         if (batch == null) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "导入批次不存在");
         }
+        if (access.usesRoleScopes()) {
+            access.requirePermission("bom:write");
+            access.requireProduct(batch.getProductId());
+            if (!access.actor().username().equals(batch.getCreatedBy())) {
+                throw new BusinessException(40103, "只有发起导入的账号可下载本批次的错误明细");
+            }
+        }
         try {
             return objectMapper.readValue(batch.getErrorJson(), new TypeReference<List<BomImportErrorVO>>() {});
         } catch (Exception exception) {

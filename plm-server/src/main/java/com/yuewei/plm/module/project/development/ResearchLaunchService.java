@@ -28,10 +28,10 @@ public class ResearchLaunchService {
         detail.put("launchIssues",issues.stream().map(message->Map.of("code","PRODUCT_IDENTITY","message",message,"target","product-identity")).toList());
     }
     public static boolean canMaintainProductIdentity(String code,String status,String lock,PilotAccessService access){
-        return text(code).isBlank()&&!"archived".equals(status)&&!Set.of("frozen","abandoned").contains(text(lock))&&access.hasPermission("project:view")&&access.hasPermission("documents:write")&&access.hasPermission("product:write")&&access.canMaintainEngineeringData();
+        return text(code).isBlank()&&!"archived".equals(status)&&!Set.of("frozen","abandoned").contains(text(lock))&&access.hasPermission("project:view")&&access.hasPermission("project:write")&&access.hasPermission("product:write")&&access.canMaintainEngineeringData();
     }
-    public boolean canLaunch(){return access.hasPermission("documents:write")&&access.hasPermission("documents:publish")&&access.canMaintainEngineeringData();}
-    public void requireLaunchPermission(){access.requirePermission("documents:write");access.requirePermission("documents:publish");access.requireEngineeringMaintenance();}
+    public boolean canLaunch(){return access.hasPermission("project:write")&&access.hasPermission("project:publish")&&access.canMaintainEngineeringData();}
+    public void requireLaunchPermission(){access.requirePermission("project:write");access.requirePermission("project:publish");access.requireEngineeringMaintenance();}
 
     @Transactional(propagation=Propagation.MANDATORY)
     public void admitFirstLaunch(long id,long releaseId){

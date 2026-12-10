@@ -28,14 +28,20 @@ import org.springframework.util.StringUtils;
 public class OrderServiceImpl implements OrderService {
     private final OrderRepository repository;
     private final OperationLogService operationLogService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @Override
     public PageVO<OrderVO> page(OrderQueryDTO queryDTO) {
-        List<OrderEntity> values = safe(repository.selectList(new LambdaQueryWrapper<OrderEntity>()
+        var query = new LambdaQueryWrapper<OrderEntity>()
             .eq(StringUtils.hasText(queryDTO.getStatus()), OrderEntity::getStatus, queryDTO.getStatus())
             .eq(StringUtils.hasText(queryDTO.getSource()), OrderEntity::getOrderSourceType, queryDTO.getSource())
             .eq(OrderEntity::getDeletedFlag, 0)
-            .orderByDesc(OrderEntity::getCreatedAt)));
+            .orderByDesc(OrderEntity::getCreatedAt);
+        if (access != null && com.yuewei.plm.common.security.CurrentUserContext.get().isPresent() && access.usesRoleScopes()) {
+            query.apply(access.visibleSqlClauseFor("order:view","order","plm_order.order_id"));
+        }
+        List<OrderEntity> values = safe(repository.selectList(query));
         String keyword = clean(queryDTO.getKeyword()).toLowerCase(Locale.ROOT);
         List<OrderVO> filtered = values.stream()
             .filter(value -> keyword.isEmpty() || contains(value.getDingTalkApprovalNo(), keyword)

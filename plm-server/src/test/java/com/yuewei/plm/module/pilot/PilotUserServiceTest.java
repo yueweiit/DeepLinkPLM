@@ -31,29 +31,18 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.SmartTransactionObject;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Real Spring transaction boundaries with mocked persistence, no local/production database. */
 class PilotUserServiceTest {
     @AfterEach void clearContext() { CurrentUserContext.clear(); }
 
     @Test
-    void accountGrantAuditUsesRealActorAndRollsBackIfRequiredLogFails() throws Exception {
+    void accountCreationAuditsTheResolvedActorAndRollsBackIfRequiredLogFails() throws Exception {
         var jdbc = mock(JdbcTemplate.class);
-        when(jdbc.queryForList(anyString(), any(Object[].class))).thenAnswer(call -> {
-            String sql = call.getArgument(0);
-            if (sql.contains("u.display_name")) return List.of(Map.of(
-                "displayName", "原名称", "departmentName", "工程", "status", "active", "allPermissions", false,
-                "role", "domestic", "permissionsJson", "[]", "allObjects", false,
-                "dingtalkUserId", "before-ding", "version", 1L));
-            if (sql.contains("u.username,u.all_permissions")) return List.of(Map.of(
-                "username", "newman", "all_permissions", false, "version_no", 1L));
-            return List.of();
-        });
-        when(jdbc.queryForList(anyString(), eq(String.class), any(Object[].class))).thenReturn(List.of("engineering"));
-        when(jdbc.queryForObject(anyString(), eq(Long.class), any(Object[].class))).thenReturn(0L);
-        var access = mock(PilotAccessService.class);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(Object[].class)))
+            .thenAnswer(call -> ((String) call.getArgument(0)).contains("returning") ? 5L : 0L);
         var serverActor = new CurrentUser(9L, "real-admin", "真实管理员", true);
-        when(access.actor()).thenReturn(serverActor);
         var encoder = mock(PasswordEncoder.class);
         when(encoder.encode(anyString())).thenReturn("encoded-password-for-test");
         var repository = mock(OperationLogRepository.class);
@@ -63,31 +52,31 @@ class PilotUserServiceTest {
         });
         var transactions = new RecordingTransactions();
         OperationLogService logs = proxy(new OperationLogServiceImpl(repository), transactions, OperationLogService.class);
-        PilotUserService users = proxy(new PilotUserService(jdbc, new ObjectMapper(), access, encoder, logs), transactions, PilotUserService.class);
+        PilotUserService users = proxy(new PilotUserService(jdbc, new ObjectMapper(), encoder, logs), transactions, PilotUserService.class);
+        var transaction = new TransactionTemplate(transactions);
         CurrentUserContext.set(new CurrentUser(123L, "forged-admin", "不可信显示名", false));
-        var input = new PilotUserService.UserInput("newman", " New Man ", " 试点 ", "domestic", "active", true,
-            " after-ding ", null, List.of("engineering"), List.of(), "changed-password-for-test", 1L);
+        var input = new RolePermission.AccountInput("newman", " New Man ", " 工程 ", "active",
+            " after-ding ", "changed-password-for-test", null, "internal");
 
         assertThatThrownBy(() -> logs.logRequired(OperationLogCreateCommand.builder().build(), serverActor))
             .isInstanceOf(IllegalTransactionStateException.class);
-        assertThat(users.save(5L, input, null)).containsEntry("userId", 5L);
+        Long userId = transaction.execute(status -> users.createManagedAccount(input, "internal", null, serverActor));
+        assertThat(userId).isEqualTo(5L);
         assertThat(transactions.commits).isEqualTo(1); assertThat(transactions.rollbacks).isZero();
         assertThat(written).hasSize(1);
         OperationLog audit = written.get(0);
         assertThat(audit.getOperatorUserId()).isEqualTo(9L);
         assertThat(audit.getOperatorUserName()).isEqualTo("真实管理员");
-        assertThat(audit.getAction()).isEqualTo("PILOT_USER_GRANTS_SAVE");
+        assertThat(audit.getAction()).isEqualTo("PERMISSION_ACCOUNT_CREATE");
         var detail = new ObjectMapper().readTree(audit.getDetailJson());
-        assertThat(detail.at("/before/allObjects").booleanValue()).isFalse();
-        assertThat(detail.at("/after/allObjects").booleanValue()).isTrue();
-        assertThat(detail.at("/before/dingtalkUserId").textValue()).isEqualTo("before-ding");
-        assertThat(detail.at("/after/dingtalkUserId").textValue()).isEqualTo("after-ding");
-        assertThat(detail.at("/after/displayName").textValue()).isEqualTo("New Man");
-        assertThat(detail.path("passwordChanged").booleanValue()).isTrue();
+        assertThat(detail.path("accountType").textValue()).isEqualTo("internal");
+        assertThat(detail.path("dingtalkUserId").textValue()).isEqualTo("after-ding");
+        assertThat(detail.path("displayName").textValue()).isEqualTo("New Man");
         assertThat(audit.getDetailJson()).doesNotContain("changed-password-for-test", "encoded-password-for-test", "forged-admin");
 
         when(repository.insert(any(OperationLog.class))).thenThrow(new IllegalStateException("audit unavailable"));
-        assertThatThrownBy(() -> users.save(5L, input, null)).isInstanceOf(IllegalStateException.class).hasMessage("audit unavailable");
+        assertThatThrownBy(() -> transaction.execute(status -> users.createManagedAccount(input, "internal", null, serverActor)))
+            .isInstanceOf(IllegalStateException.class).hasMessage("audit unavailable");
         assertThat(transactions.commits).isEqualTo(1); assertThat(transactions.rollbacks).isEqualTo(1);
     }
 

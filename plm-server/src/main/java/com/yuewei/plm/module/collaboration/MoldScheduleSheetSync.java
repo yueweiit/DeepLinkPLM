@@ -33,17 +33,39 @@ public class MoldScheduleSheetSync {
     public record Settings(@jakarta.validation.constraints.Positive long version,boolean automatic,@jakarta.validation.constraints.Min(15) @jakarta.validation.constraints.Max(1440) int intervalMinutes) {}
     public record Resume(@jakarta.validation.constraints.Positive long version,@jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=7) List<String> fields,@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=2000) String reason) {}
     public record Binding(@jakarta.validation.constraints.Pattern(regexp="[0-9a-f]{64}") @jakarta.validation.constraints.NotNull String sourceKey,@jakarta.validation.constraints.Positive long moldSetId,@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=2000) String reason) {}
-    private void read(){access.requireDomesticView();access.requirePermission("schedule:read");access.requireAdministrator();}
-    private void write(){read();access.requirePermission("schedule:write");}
+    private void read(){access.requireDomesticView();access.requirePermission("schedule:read");access.requirePermission("integration:view");}
+    private void write(){
+        read();access.requirePermission("integration:write");
+        access.requireUnscoped("schedule:read");access.requireUnscoped("schedule:write");
+    }
     private TransactionTemplate tx(){return new TransactionTemplate(transactionManager);}
     private Map<String,Object> config(boolean lock){return jdbc.queryForMap("select *,running_id is not null and running_since>now()-interval '5 minutes' as lease_live from plm_mold_sheet_config where config_id=1"+(lock?" for update":""));}
     public Map<String,Object> status() {
         read();var c=config(false);var out=new LinkedHashMap<String,Object>();
-        out.put("sourceUrl",MoldScheduleSheetClient.SOURCE_URL);out.put("automatic",c.get("automatic_enabled"));out.put("intervalMinutes",c.get("interval_minutes"));out.put("version",c.get("version_no"));
-        out.put("initializedAt",c.get("initialized_at"));out.put("lastSuccessAt",c.get("last_success_at"));out.put("lastError",c.get("running_id")!=null&&!Boolean.TRUE.equals(c.get("lease_live"))?"上次更新已中断，可以重试；原排程保留":c.get("last_error"));out.put("running",Boolean.TRUE.equals(c.get("lease_live")));
+        boolean fullRead=access.canUseUnscoped("schedule:read");
+        out.put("canWrite",fullRead&&access.hasPermission("integration:write")&&access.canUseUnscoped("schedule:write"));
+        out.put("sourceUrl",fullRead?MoldScheduleSheetClient.SOURCE_URL:null);out.put("automatic",c.get("automatic_enabled"));out.put("intervalMinutes",c.get("interval_minutes"));out.put("version",c.get("version_no"));
+        out.put("initializedAt",c.get("initialized_at"));out.put("lastSuccessAt",c.get("last_success_at"));
+        boolean interrupted=c.get("running_id")!=null&&!Boolean.TRUE.equals(c.get("lease_live"));
+        out.put("lastError",fullRead?(interrupted?"上次更新已中断，可以重试；原排程保留":c.get("last_error")):null);
+        out.put("running",Boolean.TRUE.equals(c.get("lease_live")));
         var runs=jdbc.queryForList("select run_id,status,started_at,finished_at,source_hash,result::text as result from plm_mold_sheet_run order by started_at desc limit 1");
-        if(!runs.isEmpty()){var run=runs.get(0);run.put("result",decode(run.get("result")));out.put("job",run);}
+        if(!runs.isEmpty()){
+            var run=runs.get(0);var result=decode(run.get("result"));
+            if(!fullRead){run.remove("source_hash");result=visibleResult(result);}
+            run.put("result",result);out.put("job",run);
+        }
         return out;
+    }
+    private JsonNode visibleResult(JsonNode result) {
+        var visible=json.createObjectNode();var rows=visible.putArray("rows");
+        if(result.path("rows").isEmpty())return visible;
+        var scope=access.visibleSqlClauseFor("schedule:read","mold","s.mold_set_id");
+        var allowed=new HashSet<>(jdbc.queryForList("select s.mold_set_id from plm_collaboration_mold_set s where s.deleted_flag=0 and ("+scope+")",Long.class));
+        for(var row:result.path("rows"))if(allowed.contains(row.path("moldSetId").asLong())){
+            ObjectNode safe=row.deepCopy();safe.putArray("candidates");rows.add(safe);
+        }
+        return visible;
     }
     public Map<String,Object> settings(Settings input) {
         write();if(input.intervalMinutes()<15||input.intervalMinutes()>1440)throw invalid("自动更新间隔须为15至1440分钟");
@@ -70,8 +92,8 @@ public class MoldScheduleSheetSync {
         if(ids.isEmpty())return;
         try {
             var users=jdbc.queryForList("select user_id,username,display_name,all_permissions from sys_user where user_id=? and deleted_flag=0 and status='active'",ids.get(0).get("operator_user_id"));
-            if(users.size()!=1||!Boolean.TRUE.equals(users.get(0).get("all_permissions")))throw invalid("自动更新账号已停用或没有管理权限，请重新设置");
-            var u=users.get(0);var actor=new CurrentUser(((Number)u.get("user_id")).longValue(),u.get("username").toString(),Objects.toString(u.get("display_name"),u.get("username").toString()),true);
+            if(users.size()!=1)throw invalid("自动更新账号已停用，请重新设置");
+            var u=users.get(0);var actor=new CurrentUser(((Number)u.get("user_id")).longValue(),u.get("username").toString(),Objects.toString(u.get("display_name"),u.get("username").toString()),Boolean.TRUE.equals(u.get("all_permissions")));
             CurrentUserContext.set(actor);write();start(actor,"automatic");
         }catch(Exception failure){jdbc.update("update plm_mold_sheet_config set last_error=? where config_id=1",safeFailure(failure));}finally{CurrentUserContext.clear();}
     }
@@ -115,7 +137,7 @@ public class MoldScheduleSheetSync {
                     String marker=jdbc.queryForObject("select current_setting('plm.mold_sheet_sync_write',true)",String.class);
                     try {jdbc.queryForObject("select set_config('plm.mold_sheet_sync_write','on',true)",String.class);
                         Map<String,JsonNode> expected=new LinkedHashMap<>();MoldScheduleSheetPolicy.KEYS.forEach(k->expected.put(k,json.valueToTree(old.get(k))));
-                        RowResult saved=collaboration.save(new BatchSave(List.of(new RowPatch("mold_set",set,changes,expected))),null).get(0);
+                        RowResult saved=collaboration.save(new BatchSave(List.of(new RowPatch("mold_set",set,changes,expected))),null,"schedule:write").get(0);
                         if(!"saved".equals(saved.status()))throw invalid(saved.message());
                     }finally{jdbc.queryForObject("select set_config('plm.mold_sheet_sync_write',?,true)",String.class,marker==null?"":marker);}
                 }
@@ -131,7 +153,7 @@ public class MoldScheduleSheetSync {
         });
     }
     public Map<String,Object> fields(long set) {
-        read();access.requireMold(set);var rows=jdbc.queryForList("select source_key,source_identity::text as identity,source_row_no,source_notes,field_state::text as fields,version_no from plm_mold_sheet_binding where mold_set_id=?",set);
+        read();access.requireActionOn("schedule:read","mold",set);var rows=jdbc.queryForList("select source_key,source_identity::text as identity,source_row_no,source_notes,field_state::text as fields,version_no from plm_mold_sheet_binding where mold_set_id=?",set);
         if(rows.isEmpty())return Map.of("linked",false);var row=rows.get(0);var current=repository.row("mold_set",set);var fields=(ObjectNode)decode(row.get("fields"));MoldScheduleSheetPolicy.KEYS.forEach(key->fields.withObject("/"+key).set("currentValue",json.valueToTree(current.get(key))));row.put("linked",((Number)row.get("source_row_no")).intValue()>0);row.put("identity",decode(row.get("identity")));row.put("fields",fields);return row;
     }
     public Map<String,Object> bind(Binding input) {

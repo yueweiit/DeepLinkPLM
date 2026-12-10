@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 public class BomMaterialLookupController {
     private final BomMaterialLookup materialLookup;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @GetMapping("/inventories/material-lookup")
     public ResponseVO<BomMaterialLookupVO> lookup(@RequestParam String inventoryCode, HttpServletRequest request) {
@@ -24,6 +26,8 @@ public class BomMaterialLookupController {
         BomMaterialLookupVO data = code.isBlank()
             ? BomMaterialLookupVO.unmatched(code)
             : materialLookup.findByCode(code)
+                .filter(material -> access == null || !access.usesRoleScopes()
+                    || (material.inventoryId()!=null && access.canAccessObject("inventory:view","inventory",material.inventoryId())))
                 .map(BomMaterialLookupVO::matched)
                 .orElseGet(() -> BomMaterialLookupVO.unmatched(code));
         return ResponseVO.success(data, RequestIdUtil.getRequestId(request), OffsetDateTime.now());

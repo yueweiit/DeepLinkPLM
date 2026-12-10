@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.project.development;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.config.AppProperties;
 import com.yuewei.plm.common.security.*;
@@ -81,10 +82,13 @@ class SupplierFeedbackLocalIntegrationTest {
     void scopedReader(Set<String> supplierCodes,boolean supplierPermission){
         long uid=jdbc.queryForObject("select coalesce(max(user_id),0)+1 from sys_user",Long.class);String username="feedback-it-"+UUID.randomUUID();
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",uid,username,"隔离工程师",username,username,"隔离工程师");
-        var permissions=new ArrayList<>(PilotAccessService.ROLE_PERMISSIONS.get("domestic"));if(!supplierPermission)permissions.remove("supplier:view");
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic',?::jsonb,false,'feedback-it','feedback-it')",uid,json.valueToTree(permissions).toString());
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",uid,product);
-        for(String code:supplierCodes)jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) select ?,'supplier_profile',supplier_id from plm_supplier_profile where supplier_code=?",uid,code);
+        var permissions=new ArrayList<>(List.of("project:view","product:view","collaboration:view","supplier:view","documents:write"));if(!supplierPermission)permissions.remove("supplier:view");
+        grant(jdbc,uid,"internal",permissions,List.of(),false);
+        include(jdbc,uid,"product",product);
+        for(String code:supplierCodes) {
+            var ids=jdbc.queryForList("select supplier_id from plm_supplier_profile where supplier_code=?",Long.class,code);
+            ids.forEach(id->include(jdbc,uid,"supplier_profile",id));
+        }
         CurrentUserContext.set(new CurrentUser(uid,username,"隔离工程师",false));
     }
     void standaloneChange(boolean pending){

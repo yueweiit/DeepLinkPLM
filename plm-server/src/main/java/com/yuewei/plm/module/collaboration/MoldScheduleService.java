@@ -44,7 +44,7 @@ public class MoldScheduleService {
         return row;
     }
     public Map<String,Object> options() {
-        read();Map<String,Object> result=new LinkedHashMap<>(collaboration.options());
+        Map<String,Object> result=new LinkedHashMap<>(collaboration.optionsFor("schedule:read"));
         result.put("scheduleFields",MoldScheduleTypes.FIELDS);result.put("styleDays",MoldScheduleTypes.STYLE_DAYS);
         result.put("taskDefinitions",MoldSchedulePolicy.definitions());
         result.put("transportDays",7);result.put("acceptanceDays",1);result.put("productionDays",3);
@@ -53,7 +53,7 @@ public class MoldScheduleService {
     public List<RowResult> save(BatchSave dto,HttpServletRequest request) {
         access.requireDomesticView();access.requirePermission("schedule:write");
         for(RowPatch row:dto.rows()) {if(!row.entityType().equals("mold_set")) throw invalid("排程只保存模具套字段");access.requireMold(row.id());}
-        List<RowResult> results=collaboration.save(dto,request);
+        List<RowResult> results=collaboration.save(dto,request,"schedule:write");
         List<Map<String,Object>> rows=results.stream().map(RowResult::row).filter(Objects::nonNull).toList();enrichPlans(rows);
         return results;
     }
@@ -104,7 +104,7 @@ public class MoldScheduleService {
         if(!MOBILE_FIELDS.containsKey(action)) throw invalid("手机任务操作无效");
         access.requirePermission("task:"+action);access.requireMold(patch.id());
         if(!patch.entityType().equals("mold_set")||patch.changes().stream().anyMatch(c->!MOBILE_FIELDS.get(action).contains(c.field()))) throw new BusinessException(40103,"手机任务包含未授权字段");
-        return collaboration.save(new BatchSave(List.of(patch)),request).get(0);
+        return collaboration.save(new BatchSave(List.of(patch)),request,"task:"+action).get(0);
     }
     public Map<String,Object> confirmPlan(long id,MoldScheduleTypes.ConfirmPlan dto) {
         access.requireDomesticView();access.requirePermission("schedule:write");access.requireMold(id);
@@ -191,7 +191,7 @@ public class MoldScheduleService {
     }
     /** Persist station reminders only; no external DingTalk delivery is claimed. */
     public Map<String,Object> enqueueReminders() {
-        access.requireAdministrator();access.requirePermission("schedule:remind");
+        access.requirePermission("schedule:remind");
         return enqueueTasks(access.actor().username(),access.visibleSqlClause("mold","s.mold_set_id"));
     }
     /** Trusted internal entry point: system actor, not a fabricated interactive account. */

@@ -51,7 +51,7 @@ public class ProductDevelopmentService {
     @Transactional
     public void linkAuthorizedResearchMold(long projectId,long applicationId){
         var p=product(projectId,true);DevelopmentRules.require(isLaunch(p),"自动关联须保留原新品项目");
-        access.requirePermission("documents:write");
+        access.requirePermission("project:write");
         var rows=jdbc.queryForList("""
             select application_id,mold_set_id,phone_model_id from plm_mold_application
             where application_id=? and product_line_id=? and project_id=? and source_system='plm' and deleted_flag=0
@@ -73,7 +73,6 @@ public class ProductDevelopmentService {
     public void registerCreated(Product product) {
         long actor = access.actorId();
         var initial=workflow.load(product.getProductId());initial.put("phaseModel","eight_step");workflow.save(product.getProductId(),initial);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) select user_id,'product',? from plm_pilot_account where user_id=? on conflict do nothing", product.getProductId(), actor);
         audit(product.getProductId(), "PRODUCT_RESEARCH_CREATE", Map.of("productName", product.getProductName(), "developmentMode", product.getDevelopmentMode()));
     }
 
@@ -90,7 +89,7 @@ public class ProductDevelopmentService {
     }
 
     public Product requireEditable(long id) {
-        access.requirePermission("documents:write");
+        access.requirePermission("project:write");
         Product product = product(id, true);
         if (Set.of("released","archived").contains(product.getStatus())
             || Set.of("frozen", "abandoned").contains(Objects.toString(product.getLockStatus(), ""))) {
@@ -100,7 +99,7 @@ public class ProductDevelopmentService {
     }
 
     Product requireDevelopmentEditable(long id) {
-        access.requirePermission("documents:write");Product p=product(id,true);
+        access.requirePermission("project:write");Product p=product(id,true);
         if("archived".equals(p.getStatus())||Set.of("frozen","abandoned").contains(text(p.getLockStatus()))||("released".equals(p.getStatus())&&!hasActiveRevision(id)))throw invalid("已发布项目请先发起资料修订；冻结、停止或归档项目只读");
         return p;
     }
@@ -205,7 +204,7 @@ public class ProductDevelopmentService {
     }
 
     public Product lockForPublication(long id) {
-        access.requirePermission("documents:publish");
+        access.requirePermission("project:publish");
         return product(id, true);
     }
 
@@ -213,7 +212,7 @@ public class ProductDevelopmentService {
     private Map<String,Object> moldApplicationEntry(Product product,Map<String,Object> state) {
         return moldApplicationEntry(product.getStatus(),product.getLockStatus(),state,canCreateMoldApplication());
     }
-    private boolean canCreateMoldApplication(){return access.hasPermission("documents:write")&&access.hasPermission("collaboration:view")&&access.hasPermission("mold-application:create")&&!access.isExternal();}
+    private boolean canCreateMoldApplication(){return access.hasPermission("project:write")&&access.hasPermission("collaboration:view")&&access.hasPermission("mold-application:create")&&!access.isExternal();}
     private Map<String,Object> moldApplicationEntry(String status,String lockStatus,Map<String,Object> state,boolean canCreate) {
         String reason=!canCreate?"没有发起开模申请的权限，请联系项目工程人员":null;
         if(reason==null&&("archived".equals(status)||Set.of("frozen","abandoned").contains(text(lockStatus))||("released".equals(status)&&DevelopmentWorkflowStore.map(state.get("revision")).isEmpty())))reason="冻结、停止、归档或已发布的项目不能新建申请；已有审批记录继续保留";
@@ -233,7 +232,7 @@ public class ProductDevelopmentService {
         return moldApplicationDraftContext(id,phoneId,version,false);
     }
     private Map<String,Object> moldApplicationDraftContext(long id,Long phoneId,Long version,boolean lock) {
-        access.requirePermission("documents:write");var product=lock?requireDevelopmentEditable(id):product(id,false);var state=workflow.load(id);workflow.check(state,version);
+        access.requirePermission("project:write");var product=lock?requireDevelopmentEditable(id):product(id,false);var state=workflow.load(id);workflow.check(state,version);
         var entry=moldApplicationEntry(product,state);DevelopmentRules.require(Boolean.TRUE.equals(entry.get("eligible")),text(entry.get("reason")));
         var profile=DevelopmentWorkflowStore.map(state.get("profileDraft"));
         var knownPhones=DevelopmentRules.ids(entry.get("phoneModelIds"));if(!lock&&phoneId==null&&knownPhones.size()==1)phoneId=knownPhones.get(0);
@@ -257,7 +256,7 @@ public class ProductDevelopmentService {
     }
 
     public boolean canEditResearchMoldDraft(long projectId) {
-        try{if(!access.hasPermission("documents:write"))return false;var product=product(projectId,false);return !"archived".equals(product.getStatus())&&!Set.of("frozen","abandoned").contains(text(product.getLockStatus()))&&(!"released".equals(product.getStatus())||hasActiveRevision(projectId));}catch(BusinessException denied){return false;}
+        try{if(!access.hasPermission("project:write"))return false;var product=product(projectId,false);return !"archived".equals(product.getStatus())&&!Set.of("frozen","abandoned").contains(text(product.getLockStatus()))&&(!"released".equals(product.getStatus())||hasActiveRevision(projectId));}catch(BusinessException denied){return false;}
     }
     public void lockResearchMoldDraft(long projectId){requireDevelopmentEditable(projectId);}
 
@@ -335,12 +334,20 @@ public class ProductDevelopmentService {
             boolean canRead=access.hasPermission("supplier:view");var options=engineering!=null&&canRead?engineering.supplierOptions():List.<Map<String,Object>>of();
             result.put("supplierFeedbackSummary",supplierFeedback.summary(events,EngineeringBasisService.currentPlan(state),readableSupplierIds(options),canRead));}
         result.put("currentStepNo",product.getCurrentStepNo());result.put("steps",TimelineNodeConstants.LAUNCH_PRODUCT_NODES);
-        result.put("canPublish",access.hasPermission("documents:publish"));
-        if(!access.hasPermission("finance:read"))result.put("targetCost",null);
-        result.put("canWrite", access.hasPermission("documents:write"));
+        boolean scoped=access.usesRoleScopes();
+        boolean canWrite=scoped?access.canAccessObject("project:write","product",id):access.hasPermission("project:write");
+        boolean canReadMoney=scoped?access.canAccessObject("finance:read","product",id):access.hasPermission("finance:read");
+        result.put("canPublish",scoped?access.canAccessObject("project:publish","product",id):access.hasPermission("project:publish"));
+        if(!canReadMoney)result.put("targetCost",null);
+        if(scoped){
+            result.put("canFinanceRead",canReadMoney);
+            result.put("canFinanceWrite",access.canAccessObject("finance:write","product",id));
+        }
+        result.put("canWrite",canWrite);
         if(isLaunch(product)){
             launch.enrich(id,result);result.put("reviewGates",reviews.summary(id,state,this));
-            if(engineering!=null){result.put("engineering",engineeringSummary(id,product,state));boolean writable=access.hasPermission("documents:write")&&access.canMaintainEngineeringData()&&!Set.of("frozen","abandoned").contains(text(product.getLockStatus()))&&!"archived".equals(product.getStatus())&&(!"released".equals(product.getStatus())||hasActiveRevision(id));result.put("canConfirmEngineering",writable);result.put("canChangeSupplier",writable&&access.hasPermission("supplier:view")&&(!"released".equals(product.getStatus())||Boolean.TRUE.equals(DevelopmentWorkflowStore.map(state.get("revision")).get("technical"))));}
+            if(engineering!=null){result.put("engineering",engineeringSummary(id,product,state));boolean writable=canWrite
+                &&(scoped?access.canFill("engineering","product",id):access.canMaintainEngineeringData())&&!Set.of("frozen","abandoned").contains(text(product.getLockStatus()))&&!"archived".equals(product.getStatus())&&(!"released".equals(product.getStatus())||hasActiveRevision(id));result.put("canConfirmEngineering",writable);result.put("canChangeSupplier",writable&&access.hasPermission("supplier:view")&&(!"released".equals(product.getStatus())||Boolean.TRUE.equals(DevelopmentWorkflowStore.map(state.get("revision")).get("technical"))));}
         }
         return result;
     }
@@ -367,17 +374,20 @@ public class ProductDevelopmentService {
     private void putProfileDraft(long id,Product product,ProfileInput input,Map<String,Object> state,List<Long> selectedPhones) {
         DevelopmentRules.filled(input.productName(),"产品名称");
         var priorPhones=new LinkedHashSet<>(DevelopmentRules.ids(DevelopmentWorkflowStore.map(state.get("profileDraft")).get("phoneModelIds")));priorPhones.addAll(DevelopmentRules.ids(DevelopmentWorkflowStore.map(state.get("requirement")).get("phoneModelIds")));
-        var draft=profileDraft(product,input,state,selectedPhones);
+        var draft=profileDraft(id,product,input,state,selectedPhones);
         draft.put("references",snapshotReferences(id,input.references()));
         draft.put("phones",validatePhones(DevelopmentRules.ids(draft.get("phoneModelIds")),new ArrayList<>(priorPhones)));
         state.put("profileDraft",draft);
         if(!state.containsKey("requirement"))applyProfile(id,draft,new ArrayList<>(priorPhones));
     }
-    private Map<String,Object> profileDraft(Product product,ProfileInput input,Map<String,Object> state,List<Long> selectedPhones){
+    private Map<String,Object> profileDraft(long id,Product product,ProfileInput input,Map<String,Object> state,List<Long> selectedPhones){
         var draft=new LinkedHashMap<String,Object>();
         draft.put("productName",text(input.productName()).trim());draft.put("model",input.model());
         draft.put("requirements",text(input.requirements()));draft.put("expectedDeliveryDate",input.expectedDeliveryDate());
-        if (access.hasPermission("finance:write") && access.hasPermission("finance:read")) {
+        boolean editCost=access.usesRoleScopes()
+            ? access.canAccessObject("finance:read","product",id)&&access.canAccessObject("finance:write","product",id)
+            : access.hasPermission("finance:write")&&access.hasPermission("finance:read");
+        if (editCost) {
             draft.put("targetCost", input.targetCost());
             draft.put("currency", input.currency());
             draft.put("costUnit", input.costUnit());
@@ -399,7 +409,7 @@ public class ProductDevelopmentService {
         var product=product(id,false);var state=new LinkedHashMap<>(workflow.load(id));
         DevelopmentRules.atStage(product.getCurrentStepNo(),state,1);
         DevelopmentRules.require(input!=null&&input.profile()!=null&&input.plan()!=null,"请提供当前立项设计资料");
-        var draft=profileDraft(product,input.profile(),state,DevelopmentRules.ids(input.plan().get("phoneModelIds")));
+        var draft=profileDraft(id,product,input.profile(),state,DevelopmentRules.ids(input.plan().get("phoneModelIds")));
         var plan=engineering==null?new LinkedHashMap<>(input.plan()):engineering.preparePlan(input.plan(),DevelopmentWorkflowStore.map(state.get("planDraft")));state.put("profileDraft",draft);state.put("planDraft",plan);
         var checks=new ArrayList<>(DevelopmentRules.requirementChecks(draft,false));
         if(number(draft.get("ownerUserId"))>0){checks.removeIf(c->"OWNER".equals(c.code()));checks.add(DevelopmentRules.check("OWNER","项目负责人","owner",()->requireProfileOwner(draft)));}
@@ -618,7 +628,7 @@ public class ProductDevelopmentService {
     /** Invoked by the existing Product publication transaction, so status, snapshot and audit commit together. */
     public void captureRelease(Product product, ProductLifecycleActionDTO input, ProductReleaseGateCheckVO gate) {
         if (!isLaunch(product)) return;
-        access.requirePermission("documents:publish");
+        access.requirePermission("project:publish");
         product(product.getProductId(), true);
         long id=product.getProductId();var state=workflow.load(id);
         if(isLaunch(product))workflow.check(state,input==null?null:input.getDevelopmentVersion());
@@ -903,7 +913,7 @@ public class ProductDevelopmentService {
 
     @Transactional
     public Map<String,Object> workflowAction(long id,WorkflowInput input){
-        Product p=product(id,true);access.requirePermission("documents:write");
+        Product p=product(id,true);access.requirePermission("project:write");
         if(workflow.repeated(id,input.requestId()))return detail(id);
         var state=workflow.load(id);workflow.check(state,input.version());var data=new LinkedHashMap<>(input.data());String action=input.action();
         if("rename".equals(action)){

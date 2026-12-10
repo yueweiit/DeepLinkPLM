@@ -58,12 +58,18 @@ public class CrmOpenApiSecurityConfig {
                     throw new CrmApiException(401,"UNAUTHENTICATED","服务凭证无效");
                 var users=jdbc.queryForList("""
                     select u.user_id,u.username,u.display_name,u.all_permissions,
-                      coalesce(a.role_code='domestic' and a.all_objects and a.permissions @> '["schedule:read"]'::jsonb
-                        and a.permissions <@ '["schedule:read","schedule:write","collaboration:view","project:view","product:view"]'::jsonb,false) account_ready,
-                      coalesce(a.permissions @> '["schedule:write"]'::jsonb,false)
-                        and exists(select 1 from plm_collaboration_assignment where user_id=u.user_id and field_group='logistics')
-                        and exists(select 1 from plm_collaboration_assignment where user_id=u.user_id and field_group='mexico') writer_ready
+                      coalesce(a.role_code='domestic' and grants.can_read and grants.within_service_actions,false) account_ready,
+                      coalesce(grants.can_write,false) writer_ready
                     from sys_user u left join plm_pilot_account a on a.user_id=u.user_id
+                    left join lateral (
+                        select bool_or(r.permissions @> '["schedule:read"]'::jsonb and r.data_scope->>'mode'='all'
+                                and r.module_scopes='{}'::jsonb and m.data_scope is null) can_read,
+                               bool_or(r.permissions @> '["schedule:write"]'::jsonb and r.responsibilities @> '["logistics","mexico"]'::jsonb
+                                and r.data_scope->>'mode'='all' and r.module_scopes='{}'::jsonb and m.data_scope is null) can_write,
+                               bool_and(r.permissions <@ '["schedule:read","schedule:write","collaboration:view","project:view","product:view"]'::jsonb) within_service_actions
+                        from plm_permission_role_member m join plm_permission_role r using(role_id)
+                        where m.user_id=u.user_id and r.account_type='internal'
+                    ) grants on true
                     where u.user_id=? and u.status='active' and u.deleted_flag=0
                     """,properties.getServiceUserId());
                 if(users.size()!=1||Boolean.TRUE.equals(users.get(0).get("all_permissions"))||!Boolean.TRUE.equals(users.get(0).get("account_ready")))

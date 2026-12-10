@@ -3,6 +3,7 @@ package com.yuewei.plm.module.pilot;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.CurrentUserContext;
+import com.yuewei.plm.module.project.development.ProductDevelopmentController;
 import java.lang.reflect.Type;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.MethodParameter;
@@ -19,11 +20,16 @@ public class PilotMoneyRequestAdvice extends RequestBodyAdviceAdapter {
  @Override public boolean supports(MethodParameter parameter,Type type,Class<? extends HttpMessageConverter<?>> converter){return MappingJackson2HttpMessageConverter.class.isAssignableFrom(converter);}
  @Override public Object afterBodyRead(Object body,HttpInputMessage input,MethodParameter parameter,Type type,Class<? extends HttpMessageConverter<?>> converter){
   if(CurrentUserContext.get().isPresent()){
+   if(parameter.getContainingClass()==ProductDevelopmentController.class&&parameter.getMethod()!=null
+       && java.util.Set.of("designReadiness","stageReadiness").contains(parameter.getMethod().getName()))return body;
    // Only the supplier-operation controller delegates cost recording to engineering.
    // Its services still check kind, object scope, frozen state, version and mandatory audit.
    if(PilotSupplierCostPolicy.engineeringController(parameter.getContainingClass(),access))return body;
    var tree=json.valueToTree(body);
-   if(!access.hasPermission("finance:write")&&PilotMoneyFields.containsProtectedValue(tree))throw new BusinessException(40103,"没有费用编辑权限，请移除请求中的受保护金额字段");
+   if(PilotMoneyFields.containsProtectedValue(tree)){
+    if(!access.hasPermission("finance:write"))throw new BusinessException(40103,"没有费用编辑权限，请移除请求中的受保护金额字段");
+    if(access.usesRoleScopes())access.requireFinanceWrite();
+   }
    if(PilotMoneyFields.containsConfirmation(tree))access.requireFinanceConfirm();
   }
   return body;

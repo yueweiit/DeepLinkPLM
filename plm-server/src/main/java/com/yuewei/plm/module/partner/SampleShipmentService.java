@@ -13,6 +13,14 @@ public class SampleShipmentService {
  private static final String KIND="sample_shipment";
  private static final Set<String> DIRECTIONS=Set.of("supplier_inbound","mexico_outbound");
  private static final Set<String> SENT=Set.of("dispatched","partially_received","received");
+ private static final String ELIGIBLE_RECEIVERS = """
+  from sys_user u join plm_pilot_account a using(user_id)
+  where u.status='active' and u.deleted_flag=0 and a.role_code='mexico'
+    and exists (
+      select 1 from plm_permission_role_member m join plm_permission_role r using(role_id)
+      where m.user_id=u.user_id and r.account_type='mexico' and jsonb_exists(r.permissions,'task:arrival')
+    )
+  """;
  private final PartnerStore store;
  private final SampleIdentityRegistry identities;
  private final SupplierProfileService suppliers;
@@ -38,7 +46,10 @@ public class SampleShipmentService {
   d.put("id",id);for(String field:List.of("code","name","status","version"))d.put(field,raw.get(field));return d;
  }
  public Map<String,Object> options(){
-  domestic(false);var people=store.jdbc.queryForList("select u.user_id as id,u.display_name as name from sys_user u join plm_pilot_account a on a.user_id=u.user_id where u.status='active' and u.deleted_flag=0 and a.role_code='mexico' and jsonb_exists(a.permissions,'task:arrival') order by u.display_name,u.user_id");return Map.of("receivers",people);
+  domestic(false);
+  var people=store.jdbc.queryForList("select u.user_id as id,u.display_name as name " + ELIGIBLE_RECEIVERS
+      + " order by u.display_name,u.user_id");
+  return Map.of("receivers",people);
  }
  public Map<String,Object> page(Map<String,String> query){
   boolean mx=mexico();if(mx)mexicoAccess();else domestic(false);
@@ -75,7 +86,14 @@ public class SampleShipmentService {
   if(input.containsKey("domain"))d.put("domain",SampleDomains.validate(text(input.get("domain"))));
   long selection=number(input.getOrDefault("selectionId",previous.get("selectionId")));if(selection>0){var source=store.load(selection,"selection",false);PartnerSelectionService.requireSelectionPurpose(source);}d.put("selectionId",selection);
   String supplier=text(input.getOrDefault("supplierCode",previous.get("supplierCode")));if(!supplier.isEmpty())suppliers.requireSupplier(supplier);d.put("supplierCode",supplier);
-  long receiver=number(input.getOrDefault("receiverUserId",previous.get("receiverUserId")));d.put("receiverUserId",receiver);d.put("receiverName",text(input.getOrDefault("receiverName",previous.get("receiverName"))));if(receiver>0){var users=store.jdbc.queryForList("select u.display_name from sys_user u join plm_pilot_account a on a.user_id=u.user_id where u.user_id=? and u.status='active' and u.deleted_flag=0 and a.role_code='mexico' and jsonb_exists(a.permissions,'task:arrival')",receiver);require(users.size()==1,"请选择有效墨西哥收样账号");d.put("receiverName",users.get(0).get("display_name"));}
+  long receiver=number(input.getOrDefault("receiverUserId",previous.get("receiverUserId")));
+  d.put("receiverUserId",receiver);
+  d.put("receiverName",text(input.getOrDefault("receiverName",previous.get("receiverName"))));
+  if(receiver>0){
+   var users=store.jdbc.queryForList("select u.display_name " + ELIGIBLE_RECEIVERS + " and u.user_id=?",receiver);
+   require(users.size()==1,"请选择有效墨西哥收样账号");
+   d.put("receiverName",users.get(0).get("display_name"));
+  }
   var rows=normalizeRows(input.containsKey("rows")?input.get("rows"):previous.getOrDefault("rows",List.of()),direction,selection,false);d.put("rows",rows);var domains=rows.stream().map(row->text(row.get("domain"))).filter(value->!value.isEmpty()).distinct().toList();if(!domains.isEmpty())d.put("domain",domains.size()==1?domains.get(0):"unclassified");return d;
  }
  private List<Map<String,Object>> normalizeRows(Object value,String direction,long selection,boolean actual){

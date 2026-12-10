@@ -36,10 +36,9 @@ class UserLanguagePostgresTest {
     @BeforeEach @SuppressWarnings("deprecation") void prepare() {
         var data = new DriverManagerDataSource(System.getenv("PLM_I18N_QA_URL"), "postgres", System.getenv("PLM_I18N_QA_PASSWORD"));
         jdbc = new JdbcTemplate(data);
-        jdbc.execute("drop table if exists plm_collaboration_assignment; drop table if exists plm_pilot_account; drop table if exists sys_user");
+        jdbc.execute("drop table if exists plm_pilot_account; drop table if exists sys_user");
         jdbc.execute("create table sys_user(user_id bigint primary key,username text,display_name text,department_name text,all_permissions boolean,status text,deleted_flag int default 0,updated_at timestamp,updated_by text)");
-        jdbc.execute("create table plm_pilot_account(user_id bigint primary key,role_code text,permissions jsonb,all_objects boolean)");
-        jdbc.execute("create table plm_collaboration_assignment(user_id bigint,field_group text)");
+        jdbc.execute("create table plm_pilot_account(user_id bigint primary key,role_code text)");
         jdbc.execute("insert into sys_user(user_id,username,display_name,department_name,all_permissions,status) values(1,'admin','Administrator','Engineering',true,'active'),(2,'engineer','Engineer','Engineering',false,'active'),(3,'sales','Sales','Sales',false,'active')");
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V20261029_1600__user_preferred_language.sql")).execute(data);
         access = new PilotAccessService(jdbc, new ObjectMapper());

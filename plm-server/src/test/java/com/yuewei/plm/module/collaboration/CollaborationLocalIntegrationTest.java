@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.collaboration;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -64,7 +65,7 @@ class CollaborationLocalIntegrationTest {
     long ordinary(String group) {
         Long id=jdbc.queryForObject("select max(user_id)+100 from sys_user",Long.class);
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",id,"it-"+id,"台账权限测试","it-"+id,"mold-it-"+id,"台账权限测试");
-        jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values(?,?)",group,id);
+        grant(jdbc,id,"internal",List.of("collaboration:view"),List.of(group),true);
         CurrentUserContext.set(new CurrentUser(id,"forged-admin","forged",true));return id;
     }
     long phoneMaster() {
@@ -82,14 +83,13 @@ class CollaborationLocalIntegrationTest {
     }
     @Test void marketBrandPermissionIsLimitedToTheSharedBrandAndVisibleArchives() {
         long visible=item(),hidden=item(),brand=brand("enabled"),user=ordinary("market");
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\"]'::jsonb,false,'it','it')",user);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'item',?)",user,visible);
+                include(jdbc,user,"item",visible);
         assertThat(save(patch("item",visible,"brandId",null,brand,"核对现有品牌")).status()).isEqualTo("saved");
         assertThat(save(patch("item",hidden,"brandId",null,brand,null)).status()).isEqualTo("forbidden");
         assertThat(save(patch("item",visible,"moldName",null,"越权改工程资料",null)).status()).isEqualTo("forbidden");
         assertThat(service.item(visible)).containsEntry("brand","HONOR").containsEntry("brandId",brand);
         assertThat(service.history(visible,1,20).getContent()).anySatisfy(h->{assertThat(h.get("fieldName")).isEqualTo("brandId");assertThat(h.get("actorName")).isEqualTo("mold-it-"+user);assertThat(h.get("reason")).isEqualTo("核对现有品牌");});
-        jdbc.update("delete from plm_collaboration_assignment where user_id=?",user);
+        responsibilities(jdbc,user,List.of());
         assertThat(save(patch("item",visible,"brandId",brand,null,null)).status()).isEqualTo("forbidden");
     }
     @Test void marketBrandConflictsAndDisabledReferencesDoNotOverwriteHistory() {
@@ -189,8 +189,7 @@ class CollaborationLocalIntegrationTest {
     @Test void restrictedDomesticModulesUseOneObjectScopeForPageOptionsAndBatchSave() {
         long visible=item(),hidden=item(),visibleMold=mold(visible),hiddenMold=mold(hidden),line=platform();
         long user=ordinary("market");
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"collaboration:view\"]'::jsonb,false,'it','it')",user);
-        jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'item',?)",user,visible);
+                include(jdbc,user,"item",visible);
         Query q=new Query();assertThat(service.page(q).getContent()).extracting(r->r.get("itemId")).containsExactly(visible);
         assertThat(service.moldPage(new Query()).getContent()).extracting(r->r.get("moldSetId")).containsExactly(visibleMold);
         assertThat((List<?>)service.options().get("productLines")).isEmpty();assertThat(service.projectOptions(null,null)).isEmpty();
@@ -198,7 +197,7 @@ class CollaborationLocalIntegrationTest {
         assertThat(save(patch("item",hidden,"brand","HONOR","Samsung",null)).status()).isEqualTo("forbidden");
         assertThatThrownBy(()->service.mold(hiddenMold)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(()->service.createItem(new CreateItem(line,"越权平台候选",null,"型号",null,null),null)).isInstanceOf(BusinessException.class);
-        jdbc.update("update plm_pilot_account set role_code='supplier',permissions='[\"pilot:tasks\"]'::jsonb where user_id=?",user);
+        jdbc.update("insert into plm_pilot_account(user_id,role_code,created_by,updated_by) values(?,'supplier','it','it')",user);
         assertThatThrownBy(()->service.page(new Query())).isInstanceOf(BusinessException.class).hasMessageContaining("手机任务");
         assertThatThrownBy(()->service.options()).isInstanceOf(BusinessException.class).hasMessageContaining("手机任务");
     }
@@ -361,12 +360,12 @@ class CollaborationLocalIntegrationTest {
     @Test void ordinaryPermissionsComeFromDatabaseNotForgedClientAdministrator() {
         long id=item();Long userId=jdbc.queryForObject("select max(user_id)+100 from sys_user",Long.class);
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status,all_permissions) values(?,?,?,?,?,?,'active',false)",userId,"it-"+userId,"权限测试","it-"+userId,"it-user-"+userId,"权限测试");
-        jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('engineering',?)",userId);
+        grant(jdbc,userId,"internal",List.of("collaboration:view"),List.of("engineering"),true);
         CurrentUserContext.set(new CurrentUser(userId,"forged","forged",true));
         assertThat(service.options().get("writableGroups")).isEqualTo(Set.of("engineering"));
         assertThat(service.options().get("administrator")).isEqualTo(false);
         assertThat(save(patch("item",id,"pcTotal",null,99,null)).status()).isEqualTo("forbidden");
-        assertThatThrownBy(()->service.assignments()).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(()->service.accounts()).isInstanceOf(BusinessException.class);
         long mold=mold(id);assertThat(save(patch("mold_set",mold,"openedDate",null,"2026-08-01",null)).status()).isEqualTo("saved");
         assertThat(service.history(id,1,20).getContent()).anySatisfy(row->{assertThat(row.get("fieldName")).isEqualTo("openedDate");assertThat(row.get("actorName")).isEqualTo("it-user-"+userId);assertThat(row.get("actorId")).isEqualTo(userId);});
     }
@@ -490,13 +489,8 @@ class CollaborationLocalIntegrationTest {
         assertThat(service.linkProjects(id,new LinkProjects(List.of(ids.get(0)),true,null,true),null).get("projectCount")).isEqualTo((long)ids.size());
         assertThat(service.linkProjects(id,new LinkProjects(List.of(ids.get(0)),true,ids,false),null).get("projectCount")).isEqualTo(1L);
     }
-    @Test void globalAssignmentsOnlyUseActiveRealAccountsAndRejectStaleConfiguration() {
-        var settings=service.assignments();
-        @SuppressWarnings("unchecked") var before=(Map<String,List<Long>>)settings.get("groups");
-        Map<String,List<Long>> after=new LinkedHashMap<>(before);after.put("production",List.of(admin.userId()));
+    @Test void accountOptionsExcludeCredentials() {
         assertThat(service.accounts()).allSatisfy(account->assertThat(account).doesNotContainKeys("passwordHash","password_hash","token"));
-        assertThat(service.saveAssignments(new Assignments(after,before),null).get("groups")).isEqualTo(after);
-        assertThatThrownBy(()->service.saveAssignments(new Assignments(before,before),null)).isInstanceOf(BusinessException.class).hasMessageContaining("已被其他管理员修改");
     }
     @Test @EnabledIfEnvironmentVariable(named="PLM_COLLAB_SOURCE_XLSX",matches=".+")
     void actualCustomerWorkbookIsReadOnlyAndAllOriginalRowsRemainTraceable() throws Exception {

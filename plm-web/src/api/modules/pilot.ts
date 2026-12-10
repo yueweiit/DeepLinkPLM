@@ -1,12 +1,8 @@
 import request, { unwrapPage, unwrapResponse } from '../request'
-import type { PilotRoleDefinition, PilotUser, PilotUserInput, PilotEntity, PilotTask, PilotFile } from '@/types/pilot'
+import type { PilotTask, PilotFile } from '@/types/pilot'
 import type { RowPatch, RowResult } from '@/types/collaboration'
 import type { Language } from '@/locales/language'
 export async function saveUserLanguage(id: number, language: Language, originalLanguage: Language): Promise<{preferredLanguage: Language}> { return unwrapResponse(await request.patch(`/pilot/users/${id}/language`,{language,originalLanguage})) }
-export async function getPilotUsers(): Promise<PilotUser[]> { return unwrapResponse(await request.get('/pilot/users')) }
-export async function getPilotRoles(): Promise<PilotRoleDefinition[]> { return unwrapResponse(await request.get('/pilot/roles')) }
-export async function savePilotUser(id: number | null, data: PilotUserInput): Promise<{ userId: number; saved: boolean }> { return unwrapResponse(id ? await request.put(`/pilot/users/${id}`, data) : await request.post('/pilot/users', data)) }
-export async function getPilotScopeOptions(type: PilotEntity, keyword = ''): Promise<{ id: number; label: string; phoneModels?: import('@/components/PhoneObjectSelect/types').ObjectPhone[] }[]> { return unwrapResponse(await request.get('/pilot/scope-options', { params: { type, keyword } })) }
 export async function getPilotTasks(page = 1, keyword = '') { return unwrapPage<PilotTask>(await request.get('/pilot/tasks', { params: { page, size: 20, keyword } })) }
 export async function savePilotTask(id: number, action: string, data: RowPatch): Promise<RowResult> { return unwrapResponse(await request.post(`/pilot/tasks/${id}/${action}`, data)) }
 export async function getPilotTaskFiles(id: number): Promise<PilotFile[]> { return unwrapResponse(await request.get(`/pilot/tasks/${id}/files`)) }

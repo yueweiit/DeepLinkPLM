@@ -1,6 +1,15 @@
-// Existing system routes now use real APIs, not a second local fake account store.
-export { getPilotUsers as getSystemUsers, getPilotRoles as getSystemRoles, savePilotUser as saveSystemUser, getPilotScopeOptions as getSystemScopeOptions } from './pilot'
-import request, { unwrapPage, type PageResponse } from '../request'
+import request, { unwrapPage, unwrapResponse, type PageResponse } from '../request'
+
+export interface OperationLogOperator {
+  userId: number
+  username: string
+  displayName: string
+  status: string
+}
+
+export async function getOperationLogOperators(): Promise<OperationLogOperator[]> {
+  return unwrapResponse(await request.get('/operation-logs/operators'))
+}
 
 export interface OperationLogQuery {
   projectId?:number;page: number; size: number; operatorUserId?: number; action?: string

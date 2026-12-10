@@ -28,7 +28,7 @@ public class PhoneModelReferenceService {
     private final OperationLogService audit;
     @org.springframework.beans.factory.annotation.Autowired private com.yuewei.plm.module.code.service.CodeLifecycleService lifecycle;
     private static final Map<String,String> BRAND_FIELDS=Map.of("name","name","aliases","aliases","prefixes","prefixes","status","status");
-    private static final Map<String,String> PHONE_FIELDS=Map.of("brandId","brand_id","modelName","model_name","aliases","aliases","codeItemId","code_item_id","status","status");
+    private static final Map<String,String> PHONE_FIELDS=Map.of("brandId","brand_id","modelName","model_name","aliases","aliases","codeItemId","code_item_id","status","status","networkType","network_type");
 
     public PageVO<Map<String,Object>> brands(Query query) { read();validateQuery(query);return repository.brands(query); }
     public List<Map<String,Object>> selectionBrands() { access.requirePhoneSelectionRead();return repository.selectionBrands(); }
@@ -114,7 +114,7 @@ public class PhoneModelReferenceService {
         CurrentUser actor=write();jdbc.execute("select pg_advisory_xact_lock(66817399)");validateBrand(dto.brandId());String model=name(dto.modelName(),256,"手机型号");
         List<String> aliases=aliases(dto.aliases(),model);validateCode(dto.codeItemId());ensurePhoneUnique(dto.brandId(),model,null);
         long id;
-        try { id=Objects.requireNonNull(jdbc.queryForObject("insert into plm_phone_model_member(brand_id,model_name,aliases,code_item_id,created_by,updated_by) values(?,?,?::text[],?,?,?) returning id",Long.class,dto.brandId(),model,array(aliases),dto.codeItemId(),actor.username(),actor.username())); }
+        try { id=Objects.requireNonNull(jdbc.queryForObject("insert into plm_phone_model_member(brand_id,model_name,aliases,code_item_id,network_type,created_by,updated_by) values(?,?,?::text[],?,?,?,?) returning id",Long.class,dto.brandId(),model,array(aliases),dto.codeItemId(),networkType(dto.networkType()),actor.username(),actor.username())); }
         catch(DuplicateKeyException duplicate) { throw conflict("该品牌下手机型号名称已存在"); }
         var row=repository.phone(id,false);log(actor,"phone",id,"CREATE",null,row,null,request);return row;
     }
@@ -306,6 +306,7 @@ public class PhoneModelReferenceService {
             case "name" -> name(text(input),128,"品牌");
             case "modelName" -> name(text(input),256,"手机型号");
             case "status" -> status(text(input));
+            case "networkType" -> networkType(text(input));
             case "brandId" -> positive(input,false);
             case "codeItemId" -> positive(input,true);
             case "aliases" -> {if(input==null||input.isNull())yield List.of();if(!input.isArray())throw invalid("别名列表无效");yield aliases(json.convertValue(input,List.class),null);}
@@ -326,6 +327,15 @@ public class PhoneModelReferenceService {
     private static String text(JsonNode input) {if(input==null||!input.isTextual())throw invalid("名称或状态必须为文字");return input.textValue();}
     private static String name(String input,int max,String field) {if(input==null||input.isBlank())throw invalid(field+"不能为空");String value=input.strip();if(value.length()>max)throw invalid(field+"过长");return value;}
     private static String status(String value) {String normal=name(value,16,"状态").toLowerCase(Locale.ROOT);if(!Set.of("enabled","disabled").contains(normal))throw invalid("状态无效");return normal;}
+    private static String networkType(String value) {
+        if(value==null||value.isBlank())return null;
+        String normalized=value.strip().toUpperCase(Locale.ROOT);
+        boolean has4g=normalized.contains("4G"),has5g=normalized.contains("5G");
+        if(has4g&&has5g)throw invalid("网络制式只能明确为 4G 或 5G 中的一种");
+        if(has5g)return "5G";
+        if(has4g)return "4G";
+        throw invalid("网络制式仅支持 4G 或 5G");
+    }
     private static List<String> aliases(List<?> input,String model) {
         if(input==null)return List.of();if(input.size()>30)throw invalid("别名最多30条");var normalized=new LinkedHashMap<String,String>();
         for(Object raw:input) {if(!(raw instanceof String))throw invalid("别名必须为文字");String value=name((String)raw,256,"别名"),key=value.toLowerCase(Locale.ROOT);if(model==null||!key.equals(model.toLowerCase(Locale.ROOT)))normalized.putIfAbsent(key,value);}

@@ -1,102 +1,244 @@
-import { mount, flushPromises } from '@vue/test-utils'
-import ElementPlus, { ElCheckbox, ElCheckboxGroup, ElInput, ElSelect, ElTag } from 'element-plus'
+import { mount, flushPromises, type DOMWrapper } from '@vue/test-utils'
+import ElementPlus, { ElCheckbox, ElMessageBox, ElSelect, ElTabs } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PilotUser } from '@/types/pilot'
-import { createPinia,setActivePinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { useUserStore } from '@/stores/user'
-import PhoneObjectIdSelect from '@/components/PhoneObjectSelect/IdSelect.vue'
-const api=vi.hoisted(()=>({getSystemUsers:vi.fn(),getSystemRoles:vi.fn(),saveSystemUser:vi.fn(),getSystemScopeOptions:vi.fn()}))
-const languageApi=vi.hoisted(()=>({saveUserLanguage:vi.fn()}))
-vi.mock('@/api/modules/pilot',()=>languageApi)
-vi.mock('@/api/modules/system',()=>api)
-vi.mock('@/components/FixedTableViewport/index.vue',()=>({default:{template:'<div><slot :table-height="400" /></div>'}}))
+import type { OrganizationAccount, RoleDefinition } from '@/api/modules/rolePermissions'
 import SystemUserManagementView from '../SystemUserManagementView.vue'
-const wrappers:ReturnType<typeof mount>[]=[]
-const financeUser:PilotUser={userId:10,username:'finance01',displayName:'财务负责人',departmentName:'财务',status:'active',allPermissions:false,roleCode:'finance',allObjects:true,dingtalkUserId:'',permissions:['finance:read','finance:write','finance:export'],fieldGroups:[],scopes:[{entityType:'file',entityId:99}],version:7}
-beforeEach(()=>{vi.clearAllMocks();setActivePinia(createPinia());useUserStore().token='account-test';api.getSystemUsers.mockResolvedValue([financeUser]);api.getSystemRoles.mockResolvedValue([{roleCode:'administrator',permissions:['*']},{roleCode:'finance',permissions:['finance:read','finance:write','finance:confirm','finance:export']}]);api.saveSystemUser.mockResolvedValue({saved:true})})
-afterEach(()=>{wrappers.splice(0).forEach(w=>w.unmount())})
-describe('existing system route now manages real accounts',()=>{
- it('refreshes only the signed-in account default when its profile preference changes without saving grants',async()=>{
-  api.getSystemUsers.mockResolvedValue([{...financeUser,preferredLanguage:'zh-CN'},{...financeUser,userId:11,displayName:'其他账号',preferredLanguage:'zh-CN'}])
-  const store=useUserStore();store.profile={userId:10,userName:'财务负责人',roleName:'财务',department:'财务',preferredLanguage:'zh-CN'}
-  const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises()
-  await w.getComponent(ElInput).setValue('finance01')
-  store.profile={...store.profile,preferredLanguage:'es'};await flushPromises()
-  expect((w.get('select[aria-label="默认语言 财务负责人"]').element as HTMLSelectElement).value).toBe('es')
-  expect((w.get('select[aria-label="默认语言 其他账号"]').element as HTMLSelectElement).value).toBe('zh-CN')
-  expect(w.getComponent(ElInput).props('modelValue')).toBe('finance01')
-  expect(api.getSystemUsers).toHaveBeenCalledTimes(1);expect(api.saveSystemUser).not.toHaveBeenCalled();expect(languageApi.saveUserLanguage).not.toHaveBeenCalled()
- })
+import SystemRoleManagementView from '../SystemRoleManagementView.vue'
 
- it('sets an account default through the dedicated language API without submitting or replacing its grants',async()=>{
-  api.getSystemUsers.mockResolvedValue([{...financeUser,preferredLanguage:'zh-CN'}])
-  languageApi.saveUserLanguage.mockResolvedValue({userId:10,preferredLanguage:'es'})
-  const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises()
-  const select=w.get('select[aria-label="默认语言 财务负责人"]')
-  await select.setValue('es');await flushPromises()
-  expect(languageApi.saveUserLanguage).toHaveBeenCalledWith(10,'es','zh-CN');expect((select.element as HTMLSelectElement).value).toBe('es')
-  expect(api.saveSystemUser).not.toHaveBeenCalled();expect(w.text()).toContain('财务负责人')
-  languageApi.saveUserLanguage.mockRejectedValue(new Error('stale preference'))
-  await select.setValue('zh-CN');await flushPromises()
-  expect((select.element as HTMLSelectElement).value).toBe('es');expect(api.saveSystemUser).not.toHaveBeenCalled()
- })
- it('shows administrator grants as fixed and restores independently editable grants after changing roles',async()=>{
-  const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises();expect(w.text()).toContain('财务负责人')
-  await w.findAll('button').find(b=>b.text()==='编辑 / 授权')!.trigger('click');await flushPromises()
-  const role=w.findAllComponents(ElSelect)[0]
-  role.vm.$emit('update:modelValue','administrator');role.vm.$emit('change','administrator');await flushPromises()
-  expect(w.text()).toContain('管理员拥有全部对象、所有字段、全部金额操作及账号配置权限；要收权请先切换为其他固定角色。')
-  expect(w.findAllComponents(ElCheckboxGroup)[0].text()).toBe('全部权限')
-  expect(w.findAllComponents(ElCheckbox)[0].props()).toMatchObject({modelValue:true,disabled:true})
-  expect(w.findAllComponents(ElCheckboxGroup).map(g=>g.props())).toEqual(expect.arrayContaining([expect.objectContaining({modelValue:['*'],disabled:true}),expect.objectContaining({modelValue:['market','engineering','logistics','mexico','production'],disabled:true})]))
-  expect(w.findAllComponents(ElSelect).slice(2).every(s=>s.props('disabled'))).toBe(true)
-  expect(w.findAllComponents(ElInput).find(i=>i.props('placeholder')==='搜索名称或编码')!.props('disabled')).toBe(true)
-  for(const label of ['查询','加入授权'])expect(w.findAll('button').find(b=>b.text()===label)!.attributes('disabled')).toBeDefined()
-  expect(w.findComponent(ElTag).props('closable')).toBe(false)
-  role.vm.$emit('update:modelValue','finance');role.vm.$emit('change','finance');await flushPromises()
-  expect(w.text()).not.toContain('要收权请先切换为其他固定角色')
-  expect(w.findAllComponents(ElCheckboxGroup).every(g=>!g.props('disabled'))).toBe(true)
-  expect(w.findAllComponents(ElSelect).slice(2).every(s=>!s.props('disabled'))).toBe(true)
-  expect(w.findComponent(ElTag).props('closable')).toBe(true)
-  w.findAllComponents(ElCheckboxGroup)[0].vm.$emit('update:modelValue',['finance:read']);await flushPromises()
-  await w.findAll('button').find(b=>b.text()==='保存真实账号与授权')!.trigger('click');await flushPromises()
-  expect(api.saveSystemUser).toHaveBeenCalledWith(10,expect.objectContaining({roleCode:'finance',permissions:['finance:read'],beforeVersion:7,password:'',scopes:[{entityType:'file',entityId:99}]}));expect(api.getSystemUsers).toHaveBeenCalledTimes(2)
-  // Stored subset flags do not reduce an account's actual administrator grant.
-  api.getSystemUsers.mockResolvedValue([{...financeUser,allPermissions:true,allObjects:false,permissions:[],fieldGroups:[]}])
-  await w.findAll('button').find(b=>b.text()==='刷新')!.trigger('click');await flushPromises()
-  expect(w.find('.el-table').text()).toContain('管理员')
-  await w.findAll('button').find(b=>b.text()==='编辑 / 授权')!.trigger('click');await flushPromises()
-  expect(w.findAllComponents(ElSelect)[0].props('modelValue')).toBe('administrator')
-  expect(w.findAllComponents(ElCheckboxGroup)[0].props('modelValue')).toEqual(['*'])
-  expect(w.findAllComponents(ElCheckbox)[0].props()).toMatchObject({modelValue:true,disabled:true})
- })
- it('shows operation names and submits the selected permission keys',async()=>{
-  api.getSystemUsers.mockResolvedValue([{...financeUser,roleCode:'domestic',permissions:['schedule:read']}])
-  api.getSystemRoles.mockResolvedValue([{roleCode:'domestic',permissions:['schedule:read','schedule:write','mold-application:convert'],optionalPermissions:['samples:view-all']}])
-  const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}})
-  wrappers.push(w)
-  await flushPromises()
-  await w.findAll('button').find(button=>button.text()==='编辑 / 授权')!.trigger('click')
-  await flushPromises()
+const api = vi.hoisted(() => ({
+  getOrganizationAccounts: vi.fn(), getRoleDefinitions: vi.fn(), getAccountRoles: vi.fn(),
+  saveAccountConfiguration: vi.fn(), getRoleCatalog: vi.fn(),
+  getRoleMembers: vi.fn(), saveRoleMembers: vi.fn(), saveRoleDefinition: vi.fn(), deleteRoleDefinition: vi.fn(),
+}))
+const language = vi.hoisted(() => ({ saveUserLanguage: vi.fn() }))
+vi.mock('@/api/modules/rolePermissions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/modules/rolePermissions')>(), ...api,
+}))
+vi.mock('@/api/modules/pilot', () => language)
 
-  const permissions=w.findAllComponents(ElCheckboxGroup)[0].findAllComponents(ElCheckbox)
-  expect(permissions.map(checkbox=>[checkbox.props('value'),checkbox.text()])).toEqual([
-    ['schedule:read','查看开模排程'],
-    ['schedule:write','编辑开模排程'],
-    ['mold-application:convert','核对关联与开模建档'],
-    ['samples:view-all','查看全部样品'],
-  ])
-  await permissions[1].get('input').setValue(true)
-  await permissions[3].get('input').setValue(true)
-  await w.findAll('button').find(button=>button.text()==='保存真实账号与授权')!.trigger('click')
-  await flushPromises()
-  expect(api.saveSystemUser).toHaveBeenCalledWith(10,expect.objectContaining({
-    permissions:['schedule:read','schedule:write','samples:view-all'],
-  }))
- })
- it('does not fabricate users when the real API fails',async()=>{api.getSystemUsers.mockRejectedValue(new Error('not connected'));const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises();expect(w.text()).toContain('真实账号加载失败');expect(w.text()).not.toContain('财务负责人')})
- it('browses authorized model objects by phone while retaining the business object ID in the pending scope',async()=>{
-  api.getSystemScopeOptions.mockResolvedValue([{id:42,label:'MS-42 · 第一套',phoneModels:[{phoneModelId:101,brandId:1,brandName:'Apple',modelName:'iPhone 17 Pro Max',phoneModelCode:'0185'}]}]);const w=mount(SystemUserManagementView,{global:{plugins:[ElementPlus]}});wrappers.push(w);await flushPromises();await w.findAll('button').find(b=>b.text()==='编辑 / 授权')!.trigger('click');await flushPromises();await w.findAll('button').find(b=>b.text()==='查询')!.trigger('click');await flushPromises()
-  expect(w.getComponent(PhoneObjectIdSelect).props('options')).toEqual([expect.objectContaining({id:42,phoneModels:[expect.objectContaining({phoneModelId:101,phoneModelCode:'0185'})]})]);w.getComponent(PhoneObjectIdSelect).vm.$emit('update:modelValue',42);await flushPromises();await w.findAll('button').find(b=>b.text()==='加入授权')!.trigger('click');await flushPromises();expect(w.text()).toContain('模具套 #42');expect(api.saveSystemUser).not.toHaveBeenCalled()
- })
+const account: OrganizationAccount = {
+  userId: 10, username: 'finance01', displayName: '财务负责人', departmentName: '财务',
+  status: 'active', accountType: 'internal', preferredLanguage: 'zh-CN', dingtalkUserId: null,
+  version: 7,
+  roles: [{ roleId: 2, name: '财务' }],
+}
+const finance: RoleDefinition = {
+  roleId: 2, name: '财务', accountType: 'internal', builtInCode: 'finance',
+  dataScope: { mode: 'assigned', objects: [] }, moduleScopes: {}, version: 3,
+  permissions: ['finance:read'], responsibilities: [],
+}
+const reader: RoleDefinition = { ...finance, roleId: 3, name: '项目只读', builtInCode: null, permissions: ['project:view'] }
+const assignments = {
+  userId: 10, version: 7, assignments: [{ roleId: 2, scope: null }],
+}
+const cleanup: (() => void)[] = []
+function show<T extends typeof SystemUserManagementView | typeof SystemRoleManagementView>(component: T) {
+  const wrapper = mount(component, { global: { plugins: [ElementPlus] } })
+  cleanup.push(() => wrapper.unmount())
+  return wrapper
+}
+function button(wrapper: ReturnType<typeof show>, label: string) {
+  const control = wrapper.findAll('button').find((node: DOMWrapper<HTMLButtonElement>) => node.text() === label)
+  if (!control) throw new Error('Missing button ' + label)
+  return control
+}
+function accountField(wrapper: ReturnType<typeof show>, label: string) {
+  const field = wrapper.findAll('.el-form-item')
+    .find((node: DOMWrapper<Element>) => node.find('.el-form-item__label').text() === label)
+  if (!field) throw new Error('Missing account field ' + label)
+  return field.get('input')
+}
+function permissionCheckbox(wrapper: ReturnType<typeof show>, label: string) {
+  const field = wrapper.findAll('.matrix-check').find((node: DOMWrapper<Element>) => node.text() === label)
+  if (!field) throw new Error('Missing role permission ' + label)
+  return field.get('input[type="checkbox"]')
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  setActivePinia(createPinia())
+  useUserStore().permissions = ['*']
+  api.getOrganizationAccounts.mockResolvedValue([account])
+  api.getRoleDefinitions.mockResolvedValue([finance, reader])
+  api.getAccountRoles.mockResolvedValue(assignments)
+  api.saveAccountConfiguration.mockResolvedValue({ userId: 10 })
+  api.getRoleCatalog.mockResolvedValue({
+    modules: [
+      { key: 'finance', navigation: '费用管理', name: '项目费用', actions: ['finance:read', 'finance:write'], objects: ['product'] },
+      { key: 'system', navigation: '系统管理', name: '账号、角色与系统配置', actions: ['admin:log'], objects: [] },
+    ],
+    actions: { internal: ['finance:read', 'finance:write', 'admin:log'] },
+    responsibilities: { internal: [] },
+  })
+  api.getRoleMembers.mockResolvedValue({ role: finance, members: [] })
+  api.saveRoleMembers.mockResolvedValue({ role: { ...finance, version: 4 }, members: [{ ...account, scope: null }] })
+})
+afterEach(() => {
+  cleanup.splice(0).forEach(fn => fn())
+  vi.restoreAllMocks()
+})
+
+describe('组织账号', () => {
+  it('updates only the signed-in account default language when its profile changes', async () => {
+    api.getOrganizationAccounts.mockResolvedValue([{ ...account }, { ...account, userId: 11, displayName: '其他账号' }])
+    const store = useUserStore()
+    store.profile = { userId: 10, userName: '财务负责人', roleName: '财务', department: '财务', preferredLanguage: 'zh-CN' }
+    const wrapper = show(SystemUserManagementView)
+    await flushPromises()
+    store.profile = { ...store.profile, preferredLanguage: 'es' }
+    await flushPromises()
+    expect((wrapper.get('select[aria-label="默认语言 财务负责人"]').element as HTMLSelectElement).value).toBe('es')
+    expect((wrapper.get('select[aria-label="默认语言 其他账号"]').element as HTMLSelectElement).value).toBe('zh-CN')
+    expect(api.getOrganizationAccounts).toHaveBeenCalledTimes(1)
+    expect(language.saveUserLanguage).not.toHaveBeenCalled()
+  })
+
+  it('saves another account language through the existing preference endpoint', async () => {
+    api.getOrganizationAccounts.mockResolvedValue([{ ...account }])
+    language.saveUserLanguage.mockResolvedValue({ preferredLanguage: 'es' })
+    const wrapper = show(SystemUserManagementView)
+    await flushPromises()
+    const select = wrapper.get('select[aria-label="默认语言 财务负责人"]')
+    await select.setValue('es')
+    await flushPromises()
+    expect(language.saveUserLanguage).toHaveBeenCalledWith(10, 'es', 'zh-CN')
+    expect((select.element as HTMLSelectElement).value).toBe('es')
+    expect(api.saveAccountConfiguration).not.toHaveBeenCalled()
+  })
+
+  it('assigns two roles with independent member ranges', async () => {
+    const wrapper = show(SystemUserManagementView)
+    await flushPromises()
+    await button(wrapper, '编辑').trigger('click')
+    await flushPromises()
+    const select = wrapper.findAllComponents(ElSelect).find(node => node.props('multiple'))!
+    select.vm.$emit('update:modelValue', [2, 3])
+    await flushPromises()
+    const narrowing = wrapper.findAllComponents(ElCheckbox).find(node => node.text() === '缩小此账号的数据范围')!
+    await narrowing.get('input').setValue(true)
+    await button(wrapper, '保存').trigger('click')
+    await flushPromises()
+    expect(api.saveAccountConfiguration).toHaveBeenCalledWith(10, {
+      beforeVersion: 7, account: null,
+      roles: {
+        assignments: [{ roleId: 2, scope: { mode: 'assigned', objects: [] } }, { roleId: 3, scope: null }],
+      },
+    })
+  })
+
+  it('edits account details and roles in one form and submits both on save', async () => {
+    const wrapper = show(SystemUserManagementView)
+    await flushPromises()
+    expect(wrapper.findAll('button').filter(node => node.text() === '编辑')).toHaveLength(1)
+    await button(wrapper, '编辑').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ElTabs).exists()).toBe(false)
+    const form = wrapper.get('form.account-editor')
+    expect(form.find('[aria-label="角色"]').exists()).toBe(true)
+    await accountField(wrapper, '姓名').setValue('财务主管')
+    const roles = wrapper.findAllComponents(ElSelect).find(node => node.props('multiple'))!
+    roles.vm.$emit('update:modelValue', [2, 3])
+    await button(wrapper, '保存').trigger('click')
+    await flushPromises()
+    expect(api.saveAccountConfiguration).toHaveBeenCalledExactlyOnceWith(10, {
+      beforeVersion: 7,
+      account: expect.objectContaining({ displayName: '财务主管' }),
+      roles: { assignments: [{ roleId: 2, scope: null }, { roleId: 3, scope: null }] },
+    })
+  })
+
+  it('can assign roles before creating an account', async () => {
+    api.saveAccountConfiguration.mockResolvedValue({ userId: 11 })
+    const wrapper = show(SystemUserManagementView)
+    await flushPromises()
+    await button(wrapper, '新增账号').trigger('click')
+    await accountField(wrapper, '登录账号').setValue('staff11')
+    await accountField(wrapper, '姓名').setValue('新成员')
+    await accountField(wrapper, '部门 / 公司').setValue('财务')
+    await wrapper.get('input[type="password"]').setValue('staff11-test-pass')
+    const roles = wrapper.findAllComponents(ElSelect).find(node => node.props('multiple'))!
+    roles.vm.$emit('update:modelValue', [3])
+    await button(wrapper, '保存').trigger('click')
+    await flushPromises()
+    expect(api.saveAccountConfiguration).toHaveBeenCalledExactlyOnceWith(null, {
+      beforeVersion: null,
+      account: expect.objectContaining({ username: 'staff11' }),
+      roles: { assignments: [{ roleId: 3, scope: null }] },
+    })
+    expect(api.getAccountRoles).not.toHaveBeenCalled()
+  })
+})
+
+describe('角色权限', () => {
+  it('saves actions independently of member editing', async () => {
+    const wrapper = show(SystemRoleManagementView)
+    api.saveRoleDefinition.mockResolvedValue({ ...finance, permissions: ['finance:read', 'finance:write'], version: 4 })
+    await flushPromises()
+    await permissionCheckbox(wrapper, '编辑金额').setValue(true)
+    await button(wrapper, '保存权限').trigger('click')
+    await flushPromises()
+    expect(api.saveRoleDefinition).toHaveBeenCalledWith(2, expect.objectContaining({
+      beforeVersion: 3, permissions: ['finance:read', 'finance:write'],
+    }))
+    expect(api.saveRoleMembers).not.toHaveBeenCalled()
+  })
+
+  it('saves a system permission using the same permission matrix', async () => {
+    const wrapper = show(SystemRoleManagementView)
+    api.saveRoleDefinition.mockResolvedValue({ ...finance, permissions: ['finance:read', 'admin:log'], version: 4 })
+    await flushPromises()
+    const checkbox = permissionCheckbox(wrapper, '查看系统日志')
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(false)
+    await checkbox.setValue(true)
+    await button(wrapper, '保存权限').trigger('click')
+    await flushPromises()
+    expect(api.saveRoleDefinition).toHaveBeenCalledWith(2, expect.objectContaining({
+      permissions: ['finance:read', 'admin:log'],
+    }))
+  })
+
+  it('opens the module overrides on demand', async () => {
+    const wrapper = show(SystemRoleManagementView)
+    await flushPromises()
+    const details = wrapper.get('details.module-overrides')
+    expect(details.find('.module-override').exists()).toBe(false)
+    const detailsElement = details.element as HTMLDetailsElement
+    detailsElement.open = true
+    await details.trigger('toggle')
+    expect(details.find('.module-override').exists()).toBe(true)
+    expect(details.text()).toContain('各模块默认沿用上方数据范围')
+  })
+
+  it('deletes a selected role with its current version and keeps the administrator role available', async () => {
+    const administrator: RoleDefinition = { ...finance, roleId: 1, name: '管理员', accountType: 'administrator',
+      builtInCode: 'administrator', permissions: ['*'] }
+    api.getRoleDefinitions.mockResolvedValue([administrator, finance])
+    api.deleteRoleDefinition.mockResolvedValue(undefined)
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue(Object.assign('confirm' as const, { value: '', action: 'confirm' as const }))
+    const wrapper = show(SystemRoleManagementView)
+    await flushPromises()
+    expect(wrapper.findAll('button').some((node: DOMWrapper<HTMLButtonElement>) => node.text() === '删除角色')).toBe(false)
+    await button(wrapper, '财务').trigger('click')
+    await button(wrapper, '删除角色').trigger('click')
+    await flushPromises()
+    expect(api.deleteRoleDefinition).toHaveBeenCalledExactlyOnceWith(2, 3)
+    expect(wrapper.findAll('.role-list__item').map((node: DOMWrapper<Element>) => node.text())).toEqual(['管理员'])
+  })
+
+  it('can add an eligible account from the role members tab', async () => {
+    const wrapper = show(SystemRoleManagementView)
+    await flushPromises()
+    wrapper.getComponent(ElTabs).vm.$emit('update:modelValue', 'members')
+    await flushPromises()
+    const select = wrapper.findAllComponents(ElSelect).find(node => node.props('multiple'))!
+    select.vm.$emit('update:modelValue', [10])
+    await flushPromises()
+    await button(wrapper, '添加成员').trigger('click')
+    await flushPromises()
+    expect(api.saveRoleMembers).toHaveBeenCalledWith(2, { beforeVersion: 3, upsert: [{ userId: 10, scope: null }], remove: [] })
+    expect(wrapper.text()).toContain(account.username)
+    expect(api.saveAccountConfiguration).not.toHaveBeenCalled()
+  })
 })

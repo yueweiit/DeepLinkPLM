@@ -24,9 +24,15 @@ class SampleRouteSecurityTest {
  MockMvc mvc;JdbcTemplate jdbc;PilotAccessService access;String role="domestic";List<String> permissions=List.of("partner:view");boolean active=true,pilot=true,allObjects=false;
  @BeforeEach void setup(){
   CurrentUserContext.clear();jdbc=mock(JdbcTemplate.class);var json=new ObjectMapper().findAndRegisterModules();
-  when(jdbc.queryForList(anyString(),eq(7L))).thenAnswer(i->{String sql=i.getArgument(0);if(sql.contains("from sys_user"))return active?List.of(Map.of("user_id",7L,"username","actual-sample-reader","display_name","实际样品账号","all_permissions",false)):List.of();return pilot?List.of(Map.of("role_code",role,"permissions",json.writeValueAsString(permissions),"all_objects",allObjects)):List.of();});
+  when(jdbc.queryForList(anyString(),eq(7L))).thenAnswer(i->{String sql=i.getArgument(0);if(sql.contains("from sys_user"))return active?List.of(Map.of("user_id",7L,"username","actual-sample-reader","display_name","实际样品账号","all_permissions",false)):List.of();return List.of();});
   when(jdbc.queryForObject(anyString(),eq(Long.class),anyLong())).thenAnswer(i->((Number)i.getArgument(2)).longValue()==1?1L:0L);
-  access=new PilotAccessService(jdbc,json);var tokens=mock(TokenSessionService.class);when(tokens.getSession(anyString(),anyBoolean())).thenAnswer(i->"valid".equals(i.getArgument(0))?Optional.of(new TokenSessionService.Session(new CurrentUser(7L,"forged-admin","冒用管理员声明",true),Instant.now().plusSeconds(86400))):Optional.empty());
+  when(jdbc.queryForList(contains("select role_code"),eq(String.class),eq(7L))).thenAnswer(i->List.of(role));
+  var roles=mock(RolePermissionStore.class);
+  when(roles.grants(eq(7L),anyString())).thenAnswer(i->pilot?List.of(new RolePermission.Grant(
+    new RolePermission.Definition(1L,"测试角色",i.getArgument(1),null,permissions,List.of(),
+      allObjects?RolePermission.Scope.all():RolePermission.Scope.assigned(),Map.of(),1L),null)):List.of());
+  access=new PilotAccessService(jdbc,json);
+  org.springframework.test.util.ReflectionTestUtils.setField(access,"roleStore",roles);var tokens=mock(TokenSessionService.class);when(tokens.getSession(anyString(),anyBoolean())).thenAnswer(i->"valid".equals(i.getArgument(0))?Optional.of(new TokenSessionService.Session(new CurrentUser(7L,"forged-admin","冒用管理员声明",true),Instant.now().plusSeconds(86400))):Optional.empty());
   var properties=new AppProperties();properties.getSecurity().setEnabled(true);var filter=new SimpleTokenAuthenticationFilter(properties,tokens,json);
   mvc=MockMvcBuilders.standaloneSetup(new Fixture(access)).addFilters(filter).addInterceptors(new PilotSecurityInterceptor(access)).setControllerAdvice(new GlobalExceptionHandler()).build();
  }

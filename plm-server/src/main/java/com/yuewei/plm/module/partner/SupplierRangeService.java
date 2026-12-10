@@ -40,7 +40,7 @@ public class SupplierRangeService {
         long total=store.jdbc.queryForObject("select count(*) from "+table+" where "+condition,Long.class,args.toArray());
         args.add(size);args.add((page-1)*size);
         var rows=store.jdbc.queryForList("select * from "+table+" where "+condition+" order by "+id+" desc limit ? offset ?",args.toArray());
-        return Map.of("content",snapshots(rows,range),"totalElements",total,"page",page,"size",size,"supplier",owner,"canWrite",permissions.engineering());
+        return Map.of("content",snapshots(rows,range),"totalElements",total,"page",page,"size",size,"supplier",owner,"canWrite",permissions.engineering()&&store.access.hasPermission("supplier:write"));
     }
 
     public Map<String,Object> previewColors(String supplier,Map<String,Object> input) {
@@ -231,7 +231,7 @@ public class SupplierRangeService {
     }
 
     private Map<String,Object> change(String supplier,String action,Map<String,Object> input,Supplier<Map<String,Object>> work) {
-        permissions.engineer();store.access.requireDomesticView();store.access.requirePermission("supplier:view");
+        permissions.engineer();store.access.requireDomesticView();store.access.requirePermission("supplier:view");store.access.requirePermission("supplier:write");
         require(!store.jdbc.queryForList("select supplier_id from plm_supplier_profile where supplier_code=? and deleted_flag=0 for update",supplier).isEmpty(),"供应商不存在或已删除");view(supplier);String request=bounded(required(input.get("requestId"),"提交标识"),80),reason=required(input.get("reason"),"本次变更原因");
         // Serialise metadata/range changes per visible supplier and keep request replay in the same transaction.
         if(!action.equals("metadata")&&items(input).stream().anyMatch(item->number(item.get("id"))==0))suppliers.requireSupplierForNewUse(supplier);

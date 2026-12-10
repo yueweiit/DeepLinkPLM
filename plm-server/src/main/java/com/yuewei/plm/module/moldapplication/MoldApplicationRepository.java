@@ -1,6 +1,7 @@
 package com.yuewei.plm.module.moldapplication;
 
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,6 +29,7 @@ public class MoldApplicationRepository {
           a.execution_intent as "executionIntent",a.target_item_id as "targetItemId",a.target_mold_set_id as "targetMoldSetId",a.target_project_id as "targetProjectId",
           a.execution_reason as "executionReason",a.new_application_requested as "newApplication",a.draft_request_id as "draftRequestId",
           a.provisioning_status as "provisioningStatus",a.provisioning_error as "provisioningError",a.execution_status as "executionStatus",
+          a.dingtalk_code_request_id as "dingtalkCodeRequestId",a.dingtalk_auto_provision as "dingtalkAutoProvision",
           a.execution_exception_json::text as "executionExceptionJson",a.authorization_json::text as "authorizationJson",a.execution_resolution_json::text as "executionResolutionJson",a.updated_at as "updatedAt",
           a.version_no as version,a.last_error as "lastError",a.created_at as "createdAt",a.submission_key as "submissionKey",
           %s as "businessStatus"
@@ -39,6 +41,12 @@ public class MoldApplicationRepository {
     public void saveSchema(String code,JsonNode schema){jdbc.update("insert into plm_mold_application_schema(process_code,schema_version,schema_snapshot) values(?,?,?::jsonb) on conflict(process_code) do update set schema_version=excluded.schema_version,schema_snapshot=excluded.schema_snapshot,fetched_at=now()",code,schema.path("gmtModified").asText(),json(schema));}
     @Transactional
     public long ingest(String code,String id,JsonNode detail,JsonNode schema,JsonNode user,JsonNode department) {
+        return ingest(code, id, detail, schema, user, department, Map.of());
+    }
+
+    @Transactional
+    public long ingest(String code, String id, JsonNode detail, JsonNode schema, JsonNode user, JsonNode department,
+                       Map<JsonNode, String> operationNames) {
         var form=normalize(detail);String state=detail.path("status").asText();var evidence=approvalEvidence(detail);boolean approved=evidence.granted();
         // PLM reads archived photos through its usual file authorization; keep approval links out of form responses.
         for (String key : List.of("keyPhotos", "samplePhotos")) {
@@ -71,17 +79,26 @@ public class MoldApplicationRepository {
         var proof=evidence.authorization();if(proof!=null)jdbc.update("update plm_mold_application set authorization_json=case when authorization_json is null or (coalesce(authorization_json->>'evidenceSource','')<>'task' and ?='task') then ?::jsonb else authorization_json end where application_id=?",proof.get("evidenceSource"),json(proof),appId);
         var exception=evidence.exception();jdbc.update("update plm_mold_application set execution_exception_json=?::jsonb where application_id=?",exception==null?null:json(exception),appId);
         if(exception!=null)jdbc.update("update plm_mold_application set execution_status='paused' where application_id=? and mold_set_id is not null and execution_status<>'terminated' and coalesce(execution_resolution_json->>'approvalState','')<>?",appId,exception.get("key"));
+        linkDingTalkReservation(appId,id,form);
         for(String key:List.of("operation_records","tasks"))for(var record:detail.path(key)) {
             String sourceKey=MoldApplicationMedia.hash((key+":"+record.toString()).getBytes(StandardCharsets.UTF_8));
             // Task updates replace the earlier task snapshot; operations remain an append-only history.
             if(key.equals("tasks"))sourceKey=MoldApplicationMedia.hash(("task:"+record.path("taskid").asText()).getBytes(StandardCharsets.UTF_8));
+            JsonNode payload = record;
+            String nodeName = operationNames.get(record);
+            if (nodeName != null && record instanceof ObjectNode operation) {
+                payload = operation.deepCopy().put("node_name", nodeName);
+            }
             jdbc.update("""
                 insert into plm_mold_application_activity(application_id,source_key,activity_type,occurred_at,actor_id,task_id,payload)
                 values(?,?,?,?,?,?,?::jsonb) on conflict(application_id,source_key) do update set
-                  payload=excluded.payload,occurred_at=excluded.occurred_at,task_id=excluded.task_id,
+                  payload=case when excluded.payload->>'node_name' is null and plm_mold_application_activity.payload->>'node_name' is not null
+                    then excluded.payload || jsonb_build_object('node_name',plm_mold_application_activity.payload->'node_name')
+                    else excluded.payload end,
+                  occurred_at=excluded.occurred_at,task_id=excluded.task_id,
                   actor_name=case when plm_mold_application_activity.actor_id is distinct from excluded.actor_id then null else plm_mold_application_activity.actor_name end,
                   actor_id=excluded.actor_id
-                """,appId,sourceKey,key.equals("tasks")?"task":record.path("operation_type").asText(),date(text(record.path(key.equals("tasks")?"finish_time":"date"))),text(record.path("userid")),text(record.path("taskid")),json(record));
+                """,appId,sourceKey,key.equals("tasks")?"task":record.path("operation_type").asText(),date(text(record.path(key.equals("tasks")?"finish_time":"date"))),text(record.path("userid")),text(record.path("taskid")),json(payload));
         }
         // A verified historical code is an authoritative alias, not a fuzzy brand-name guess.
         // Conflicting aliases are retained so reservation can require manual resolution.
@@ -94,6 +111,49 @@ public class MoldApplicationRepository {
             jdbc.update("update plm_mold_code_sequence set last_value=greatest(last_value,?) where sequence_key='phone_model'",Integer.parseInt(phone));
         }
         return appId;
+    }
+    /** Link only the exact PLM reservation used to generate the code written to DingTalk. */
+    private void linkDingTalkReservation(long applicationId,String approvalInstanceId,Map<String,Object> form) {
+        var application=jdbc.queryForMap("select source_system,generated_codes,dingtalk_code_request_id from plm_mold_application where application_id=?",applicationId);
+        if(!"dingtalk".equals(application.get("source_system")))return;
+        String generated=text(form.get("generatedCodes"));if(!hasValidCodes(generated))return;
+        var formCodes=new TreeSet<>(codes(generated));
+        var reservations=jdbc.queryForList("""
+            select request_id,response::text as response,application_id
+              from plm_mold_code_reservation r
+             where (request_id=? or response->>'requestId'=? or request_id=?||':mold')
+             order by created_at desc,request_id desc
+            """,approvalInstanceId,approvalInstanceId,approvalInstanceId);
+        for(var reservation:reservations){
+            JsonNode response=node(reservation.get("response"));
+            String reserved=text(response.path("generatedCodes"));
+            if(!hasValidCodes(reserved)||!formCodes.equals(new TreeSet<>(codes(reserved))))continue;
+            Object linked=reservation.get("application_id");
+            if(linked!=null&&((Number)linked).longValue()!=applicationId)continue;
+            String resolution=response.path("resolutionStatus").asText();
+            if(!Set.of("new","reuse").contains(resolution))continue;
+            String requestId=text(reservation.get("request_id"));
+            String linkedRequestId=text(application.get("dingtalk_code_request_id"));
+            if(linkedRequestId!=null&&!linkedRequestId.equals(requestId))continue;
+            Long productLine=response.path("productLineId").canConvertToLong()?response.path("productLineId").longValue():null;
+            Long phoneModel=response.path("phoneModelId").canConvertToLong()?response.path("phoneModelId").longValue():null;
+            String phoneCode=text(response.path("phoneModelCode"));Long phoneCodeItem=null;
+            if(phoneCode!=null){var codeItems=jdbc.queryForList("select code_item_id from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0",phoneCode);if(codeItems.size()==1)phoneCodeItem=((Number)codeItems.get(0).get("code_item_id")).longValue();}
+            boolean currentCodes=formCodes.stream().allMatch(code->code.length()==10&&Set.of('D','J','H').contains(code.charAt(5)));
+            boolean automatic="new".equals(resolution)&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
+            jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",applicationId,requestId,applicationId);
+            jdbc.update("""
+                update plm_mold_application
+                   set dingtalk_code_request_id=coalesce(dingtalk_code_request_id,?),
+                       dingtalk_auto_provision=dingtalk_auto_provision or ?,
+                       product_line_id=coalesce(product_line_id,?),phone_model_id=coalesce(phone_model_id,?),
+                       phone_code_item_id=coalesce(phone_code_item_id,?),execution_intent=case when ? then 'new' else execution_intent end,
+                       provisioning_status=case when ? and approval_granted then 'pending' else provisioning_status end,
+                       version_no=version_no+1,updated_at=now()
+                 where application_id=? and (dingtalk_code_request_id is null or dingtalk_code_request_id=?)
+                """,requestId,automatic,productLine,phoneModel,phoneCodeItem,automatic,automatic,applicationId,requestId);
+            return;
+        }
     }
     public List<Map<String,Object>> activities(long id){return jdbc.queryForList("select activity_id as \"activityId\",activity_type as type,occurred_at as \"occurredAt\",actor_id as \"actorId\",actor_name as \"actorName\",task_id as \"taskId\",payload::text as \"payloadJson\" from plm_mold_application_activity where application_id=? order by occurred_at nulls last,activity_id",id).stream().peek(r->r.put("payload",node(r.remove("payloadJson")))).toList();}
 }

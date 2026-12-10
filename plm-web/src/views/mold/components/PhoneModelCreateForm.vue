@@ -7,7 +7,7 @@ import type {CompatiblePhone,PhoneBrand} from '@/types/molds'
 
 const props=defineProps<{brandId?:number|null;modelName?:string}>()
 const emit=defineEmits<{created:[CompatiblePhone];cancel:[]}>()
-const user=useUserStore(),brand=ref(props.brandId||undefined),name=ref(props.modelName||''),brands=ref<PhoneBrand[]>([])
+const user=useUserStore(),brand=ref(props.brandId||undefined),name=ref(props.modelName||''),networkType=ref(''),brands=ref<PhoneBrand[]>([])
 const busy=ref(false),loading=ref(false),error=ref('')
 async function loadBrands(){
   const auth=user.token;loading.value=true;error.value=''
@@ -18,7 +18,7 @@ async function loadBrands(){
 async function save(){
   if(!brand.value||!name.value.trim()||busy.value)return
   const auth=user.token;busy.value=true;error.value=''
-  try{const phone=await createPhoneModel({brandId:brand.value,modelName:name.value.trim()});if(auth===user.token)emit('created',phone)}
+  try{const phone=await createPhoneModel({brandId:brand.value,modelName:name.value.trim(),networkType:networkType.value||null});if(auth===user.token)emit('created',phone)}
   catch(e){if(auth===user.token)error.value=e instanceof Error?e.message:'型号保存失败，请重试'}
   finally{if(auth===user.token)busy.value=false}
 }
@@ -31,6 +31,7 @@ onMounted(loadBrands)
     <el-form label-position="top" :disabled="busy" @submit.prevent="save">
       <el-form-item :label="uiText('手机品牌')" required><el-select v-model="brand" filterable :teleported="false" :loading="loading" :aria-label="uiText('手机品牌')"><el-option v-for="row in brands" :key="row.brandId" :value="row.brandId" :label="row.name"/></el-select><el-button v-if="error&&!brands.length" link @click="loadBrands">{{uiText('重试品牌')}}</el-button></el-form-item>
       <el-form-item :label="uiText('型号名称')" required><el-input v-model="name" :aria-label="uiText('型号名称')" maxlength="256" :placeholder="uiText('例如 iPhone 18 Pro Max')" @keydown.enter.prevent="save"/></el-form-item>
+      <el-form-item :label="uiText('网络制式')"><el-select v-model="networkType" clearable :teleported="false" :aria-label="uiText('网络制式')"><el-option label="4G" value="4G"/><el-option label="5G" value="5G"/></el-select></el-form-item>
     </el-form>
     <small>{{uiText('仅新建手机资料，编码待分配；不会新建模具、SKU或库存。')}}</small>
     <div class="phone-create-actions"><el-button :disabled="busy" @click="emit('cancel')">{{uiText('取消')}}</el-button><el-button type="primary" :loading="busy" :disabled="!brand||!name.trim()||loading" @click="save">{{uiText('保存资料')}}</el-button></div>

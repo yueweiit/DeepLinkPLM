@@ -62,14 +62,20 @@ class CentralMoldCodes:
             raise ValueError('Engineering intent must explicitly be new or reuse; pending cannot allocate codes')
         if type(product) is not int or product < 1 or type(phone) is not int or phone < 1:
             raise ValueError('Actual PLM product and business phone IDs are required')
-        if hole not in {'large', 'precision', 'other'} or not isinstance(structure, str) or (hole == 'other' and not structure.strip()):
-            raise ValueError('An explicit hole type and other-hole description are required')
+        hole_types = {
+            'large': 'large', 'd': 'large', '大孔': 'large',
+            'precision': 'precision', 'j': 'precision', '精孔': 'precision',
+            'mixed': 'mixed', 'h': 'mixed', '混合': 'mixed', '混合孔': 'mixed',
+        }
+        normalized_hole = hole_types.get(hole.strip().lower()) if isinstance(hole, str) else None
+        if normalized_hole is None or not isinstance(structure, str):
+            raise ValueError('An explicit large, precision, or mixed hole type is required')
         if intent == 'reuse' and (type(relation) is not int or relation < 1 or type(version) is not int or version < 1):
             raise ValueError('Reuse requires a confirmed relation ID and version')
         if intent == 'new' and (relation is not None or version is not None):
             raise ValueError('New mold intent cannot carry an existing reuse relation')
         body = {'requestId': request_id, 'tipo': tipo, 'model': model, 'intent': intent,
-                'productLineId': product, 'phoneModelId': phone, 'holeType': hole, 'structureDescription': structure}
+                'productLineId': product, 'phoneModelId': phone, 'holeType': normalized_hole, 'structureDescription': structure}
         if relation is not None:
             body.update(relationId=relation, relationVersion=version)
         if phone_code is not None:

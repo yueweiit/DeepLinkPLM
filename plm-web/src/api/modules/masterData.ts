@@ -36,6 +36,7 @@ export async function getMasterDataStatus(){return unwrapResponse<MasterDataStat
 export async function getCurrentCatalog(query:CatalogQuery){return unwrapPage<CurrentSku>(await request.get('/products/current-catalog',{params:query}))}
 export async function getCurrentCatalogOptions(){return unwrapResponse<CatalogOptions>(await request.get('/products/current-catalog/options'))}
 export async function getCurrentSku(id:string,versions=false){return unwrapResponse<CurrentSkuDetail>(await request.get(`/products/current-catalog/${encodeURIComponent(id)}`,{params:versions?{versions:true}:undefined}))}
+export async function getCurrentBomDetails(id:string){return unwrapResponse<CurrentSkuDetail>(await request.get(`/products/current-catalog/${encodeURIComponent(id)}/bom-details`))}
 export async function getLocalSnapshots(){return unwrapResponse<Array<{name:string;hash:string;capturedAt:string}>>(await request.get('/master-data/snapshots'))}
 export interface ImportPreview {importId:string;sourceHash:string;originalHash:string;seriesCodes:string[];skuCount:number;listedCount:number;unlistedCount:number;purchasedCount:number;warnings:unknown[];gaps:unknown[];remoteBusinessWrites:number}
 export async function previewLocalSnapshot(snapshotName:string){return unwrapResponse<ImportPreview>(await request.post('/master-data/preview',{snapshotName}))}

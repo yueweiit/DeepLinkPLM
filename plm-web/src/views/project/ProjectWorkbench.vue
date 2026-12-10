@@ -3,6 +3,7 @@ import { t as uiText } from '@/locales'
 
 import MoldHistoryReconciliation from '@/views/mold-applications/components/MoldHistoryReconciliation.vue'
 import CrmCatalogSyncDialog from './components/CrmCatalogSyncDialog.vue'
+import ProjectPermissions from './components/ProjectPermissions.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -90,6 +91,8 @@ onMounted(()=>void load())
     <el-drawer v-model="drawer" :title='uiText("项目业务总览")' size="min(940px, 96vw)" @closed="close">
       <div v-loading="detailLoading" class="overview"><template v-if="overview">
         <h2>{{overview.projectName}}</h2><p>{{kindName(overview.projectKind)}} · {{overview.projectCode}}{{ uiText(" · 登记 ") }}{{date(overview.registeredAt)}}</p>
+        <ProjectPermissions v-if="user.hasPermission('*') || (overview.ownerUserId && overview.ownerUserId === user.profile?.userId)"
+          :key="overview.projectId" :project-id="overview.projectId" />
         <el-button v-if="overview.productType==='model_variant' && user.hasPermission('product:write')" @click="crmProject=overview;crmSyncOpen=true">{{ uiText('同步 CRM') }}</el-button>
         <el-alert v-if="overview.stopReason" :title="uiText('项目已停止：')+overview.stopReason" type="warning" :closable="false"/>
         <el-alert v-if="overview.historicalRecord" :title='uiText("此记录是历史产品资料，未登记为开发项目，不计入项目统计。")' type="info" :closable="false"/>

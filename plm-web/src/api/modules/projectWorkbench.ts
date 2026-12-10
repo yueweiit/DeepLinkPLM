@@ -9,7 +9,7 @@ export interface WorkbenchProject {
   developmentMode?: string
   projectId:number;projectName:string;projectCode:string;projectKind:ProjectKind|null;registeredAt:string|null;projectState:ProjectView
   productType:string;productLineId:number|null;productLineName:string|null;parentProductId:number|null;phoneModelId:number|null;phoneName:string|null;brandName:string|null;phoneModelCode:string|null;originalModel:string|null
-  ownerName:string|null;expectedDeliveryDate:string|null;flowNode:string;flowStarted:boolean;phase:string;nextStep:string;risks:string[];stopReason?:string
+  ownerName:string|null;ownerUserId?:number|null;expectedDeliveryDate:string|null;flowNode:string;flowStarted:boolean;phase:string;nextStep:string;risks:string[];stopReason?:string
   applicationCount:number|null;archiveCount:number|null;moldSetCount:number|null;physicalSetCount:number|null;makingSetCount:number|null;overdueTaskCount:number|null
 }
 export interface ProjectOverview extends WorkbenchProject {

@@ -634,21 +634,22 @@ const activeSkuFlowStage = computed(() => {
 })
 
 const canEditDetailTarget = computed(() => {
-  if (!detailTarget.value) return false
+  if (!detailTarget.value || !user.hasPermission('project:write')) return false
   return detailTarget.value.lockStatus !== 'abandoned'
 })
 
+const canManageDetailLifecycle = computed(() => user.hasPermission('project:publish'))
 const canFreezeDetailProject = computed(() =>
-  Boolean(detailTarget.value && detailTarget.value.status !== 'archived')
+  canManageDetailLifecycle.value && Boolean(detailTarget.value && detailTarget.value.status !== 'archived')
 )
 const canPublishDetailProject = computed(() =>
-  Boolean(isProductDetailDialog.value && detailTarget.value && !['released', 'archived'].includes(detailTarget.value.status))
+  canManageDetailLifecycle.value && Boolean(isProductDetailDialog.value && detailTarget.value && !['released', 'archived'].includes(detailTarget.value.status))
 )
 const canStopDetailProject = computed(() =>
-  Boolean(detailTarget.value && !['released', 'archived'].includes(detailTarget.value.status))
+  canManageDetailLifecycle.value && Boolean(detailTarget.value && !['released', 'archived'].includes(detailTarget.value.status))
 )
 const canArchiveDetailProject = computed(() =>
-  Boolean(detailTarget.value?.status !== 'archived')
+  canManageDetailLifecycle.value && Boolean(detailTarget.value && detailTarget.value.status !== 'archived')
 )
 
 const activeBomVersionSummary = computed<BomCompareRow | null>(() => {
@@ -1645,7 +1646,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
     :class="{'production-project-page':isFoundation,'workbench-project-page':!isFoundation}"
     :title="isFoundation?uiText('产品平台与型号'):uiText('项目中心')"
   >
-    <div v-if="isFoundation" class="foundation-maintenance-toolbar"><el-button v-if="foundationMasterHome" size="small" @click="toggleFoundationSource">{{foundationSourceMode?uiText('返回产品基础资料'):uiText('来源型号目录（CRM／MES）')}}</el-button><el-button v-if="!foundationMasterHome" size="small" @click="openProductMaintenance()">{{ uiText("产品资料：查看／编辑／停用／删除") }}</el-button><el-button v-if="!foundationMasterHome&&(user.profile?.canMaintainEngineeringData||user.hasPermission('*'))" size="small" type="primary" @click="openProductMaintenance(undefined,true)">{{ uiText("新增产品资料") }}</el-button></div>
+    <div v-if="isFoundation" class="foundation-maintenance-toolbar"><el-button v-if="foundationMasterHome" size="small" @click="toggleFoundationSource">{{foundationSourceMode?uiText('返回产品基础资料'):uiText('来源型号目录（CRM／MES）')}}</el-button><el-button v-if="!foundationMasterHome" size="small" @click="openProductMaintenance()">{{ uiText("产品资料：查看／编辑／停用／删除") }}</el-button><el-button v-if="!foundationMasterHome&&(user.hasPermission('product:write')&&user.profile?.canMaintainEngineeringData)" size="small" type="primary" @click="openProductMaintenance(undefined,true)">{{ uiText("新增产品资料") }}</el-button></div>
     <ProductMasterDataDialog v-if="productMasterVisible" v-model="productMasterVisible" :initial-id="productMasterId" :create="productMasterCreate" @changed="foundationRevision++;loadData()"/>
     <ProductMasterDataDialog v-if="foundationMasterHome&&!foundationSourceMode" ref="foundationMasterPanel" :model-value="true" embedded @changed="foundationRevision++"/>
     <ProjectWorkbench v-else-if="!isFoundation"/>
@@ -1764,7 +1765,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
             </el-dropdown>
             <StatusTag :status="detailTarget?.status || 'draft'" object-type="product" />
             <ProductProductionControl v-if="detailTarget" :product-id="detailTarget.productId" :model-value="detailTarget.productionStatus||'unknown'" :label="detailTarget.productName" @update:model-value="detailTarget.productionStatus=$event" @changed="loadData"/>
-            <template v-if="detailTarget">
+            <template v-if="detailTarget && canManageDetailLifecycle">
               <el-button
                 size="small"
                 :loading="detailLifecycleLoading === 'freeze'"

@@ -1,41 +1,64 @@
 package com.yuewei.plm.module.pilot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.common.security.CurrentUserContext;
+import com.yuewei.plm.common.security.CurrentUserResolver;
 import java.util.*;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import static com.yuewei.plm.module.pilot.RolePermission.Grant;
 
-/** Server identity, explicit actions and object scopes; opt-in preserves legacy users. */
+/** Resolves role actions and their object scopes for the current request. */
 @Service @RequiredArgsConstructor
 public class PilotAccessService {
  private final JdbcTemplate jdbc; private final ObjectMapper json;
- public static final Map<String,List<String>> ROLE_PERMISSIONS=Map.of(
-  "administrator",List.of("*"),
-  "domestic",List.of("partner:view","partner:write","samples:write","customer:view","customer:create","customer:edit","dashboard:view","project:view","product:view","process:view","inventory:view","supplier:view","order:view","production-order:view","collaboration:view","mold-application:create","mold-application:convert","pilot:tasks","schedule:read","schedule:write","schedule:remind","task:processing","task:testing","task:ship","task:arrival","task:acceptance","file:read","documents:write","documents:publish","bom:write","bom:publish","report:view"),
-  "finance",List.of("partner:view","customer:view","supplier:view","dashboard:view","project:view","collaboration:view","pilot:tasks","schedule:read","finance:read","finance:write","finance:confirm","finance:export","file:read","report:view"),
-  "overseas_sales",List.of("partner:view","partner:listing","partner:delivery","dashboard:view","pilot:tasks","file:read","documents:write"),
-  "supplier",List.of("pilot:tasks","task:processing","task:testing","task:ship","file:read"),
-  "mexico",List.of("pilot:tasks","task:arrival","task:acceptance","file:read"));
+ @Autowired(required=false) private RolePermissionStore roleStore;
+ private static final String REQUEST_POLICY = PilotAccessService.class.getName() + ".authorization";
+ private static final String ENGINEERING = "responsibility:engineering";
  public record Access(CurrentUser actor,String role,List<String> permissions,boolean allObjects,boolean pilot) {}
- public Access access() {
-  return access(com.yuewei.plm.common.security.CurrentUserResolver.resolve(jdbc));
+ private record Target(String type,long id) {}
+ private record Authorization(Access effective, List<Grant> grants,
+                              Set<String> required, Set<Target> checked) {
+  boolean scoped(){return !effective.actor().allPermissions();}
  }
- private Access access(CurrentUser real) {
-  List<Map<String,Object>> rows=jdbc.queryForList("select role_code,permissions::text permissions,all_objects from plm_pilot_account where user_id=?",real.userId());
-  var r=rows.isEmpty()?Map.<String,Object>of():rows.get(0);boolean admin=real.allPermissions();
-  boolean pilot=r.get("role_code")!=null;String role=admin?"administrator":Objects.toString(r.get("role_code"),"legacy");
-  List<String> permissions;
-  try {permissions=admin?List.of("*"):pilot?json.readValue(Objects.toString(r.get("permissions"),"[]"),new TypeReference<List<String>>(){}):List.of("collaboration:view");}
-  catch(Exception e){throw new BusinessException(40103,"账号权限配置无效");}
-  return new Access(real,role,List.copyOf(permissions),admin||!pilot||Boolean.TRUE.equals(r.get("all_objects")),pilot);
+ public Access access() {
+  return authorization().effective();
+ }
+ private Authorization authorization() {
+  var claimed=CurrentUserContext.get().orElseThrow(()->new BusinessException(40101,"请先登录"));
+  var attributes=RequestContextHolder.getRequestAttributes();
+  if(attributes instanceof ServletRequestAttributes servlet){
+   var request=servlet.getRequest();
+   if(request.getAttribute(REQUEST_POLICY) instanceof Authorization state
+    && state.effective().actor().userId()==claimed.userId())return state;
+   var state=authorization(CurrentUserResolver.resolve(jdbc,claimed));
+   request.setAttribute(REQUEST_POLICY,state);
+   return state;
+  }
+  return authorization(CurrentUserResolver.resolve(jdbc,claimed));
+ }
+ private Authorization authorization(CurrentUser real) {
+  if(real.allPermissions()){
+   return new Authorization(new Access(real,"administrator",List.of("*"),true,false),List.of(),
+     new LinkedHashSet<>(),new LinkedHashSet<>());
+  }
+  String identity=jdbc.queryForList("select role_code from plm_pilot_account where user_id=?",String.class,real.userId())
+    .stream().findFirst().orElse("domestic");
+  String type=RolePermissionCatalog.accountType(identity);
+  var grants=(roleStore==null?new RolePermissionStore(jdbc,json):roleStore).grants(real.userId(),type);
+  var actions=grants.stream().flatMap(grant->grant.role().permissions().stream()).filter(action->!action.equals("*")).distinct().toList();
+  var result=new Access(real,type.equals("internal")?"domestic":type,actions,false,true);
+  return new Authorization(result,grants,new LinkedHashSet<>(),new LinkedHashSet<>());
  }
  public com.yuewei.plm.module.auth.vo.CurrentUserVO userView(CurrentUser claimed) {
-  var a=access(com.yuewei.plm.common.security.CurrentUserResolver.resolve(jdbc,claimed));
+  var a=authorization(CurrentUserResolver.resolve(jdbc,claimed)).effective();
   var result=com.yuewei.plm.module.auth.vo.CurrentUserVO.from(a.actor());
   result.setPermissions(a.permissions());result.setRoleCode(a.role());
   result.setCanMaintainEngineeringData(canMaintainEngineeringData(a));
@@ -50,7 +73,30 @@ public class PilotAccessService {
  public boolean isRestricted(){var a=access();return a.pilot()&&!a.actor().allPermissions();}
  public boolean isExternal(){return Set.of("supplier","mexico").contains(access().role());}
  public boolean hasPermission(String permission){var a=access();return a.actor().allPermissions()||a.permissions().contains(permission);}
- public void requirePermission(String permission){if(!hasPermission(permission)) throw forbidden("没有权限："+permission);}
+ public void requirePermission(String permission){
+  var state=authorization();
+  if(state.effective().actor().allPermissions())return;
+  if(!state.effective().permissions().contains(permission))throw forbidden("没有权限："+permission);
+  remember(state,permission);
+ }
+ private void remember(Authorization state,String action){
+  if(!state.scoped()||!state.required().add(action))return;
+  if(action.endsWith(":view")||action.endsWith(":read")||action.equals("pilot:tasks"))return;
+  for(var target:state.checked())if(RolePermissionCatalog.applies(action,target.type())){
+   checkObject(target.type(),target.id(),objectClause(state,target.type(),"o."+OBJECT_KEYS.get(target.type())));
+  }
+ }
+ public boolean usesRoleScopes(){return authorization().scoped();}
+ public boolean canUseUnscoped(String action){
+  var state=authorization();
+  if(state.effective().actor().allPermissions())return true;
+  return state.grants().stream().anyMatch(g->g.permits(action)&&g.scope(action).mode().equals("all")
+      &&(g.memberScope()==null||g.memberScope().mode().equals("all")));
+ }
+ public void requireUnscoped(String action){
+  requirePermission(action);
+  if(!canUseUnscoped(action))throw forbidden("此操作需要全部数据范围："+action);
+ }
  public void requireAdministrator(){if(!actor().allPermissions()) throw forbidden("仅管理员可以维护真实账号与授权");}
  public void requirePhoneSelectionRead(){requireDomesticView();if(!hasPermission("partner:view")&&!hasPermission("project:view"))requirePermission("collaboration:view");}
  public void requireDomesticView(){if(isExternal()) throw forbidden("此账号仅可查看已分配的手机任务");}
@@ -59,11 +105,46 @@ public class PilotAccessService {
   var actor=current.actor();
   if(actor.allPermissions())return true;
   if(Set.of("supplier","mexico").contains(current.role())||!current.permissions().contains("collaboration:view"))return false;
-  return jdbc.queryForObject("select count(*) from plm_collaboration_assignment where field_group='engineering' and user_id=?",Long.class,actor.userId())>0;
+  var state=CurrentUserContext.get().filter(user->user.userId()==actor.userId()).isPresent()
+    ? authorization() : authorization(actor);
+  return fieldGroups(state).contains("engineering");
+ }
+ public Set<String> fieldGroups(){
+  var state=authorization();
+  return state.effective().actor().allPermissions()?RolePermissionCatalog.RESPONSIBILITIES:fieldGroups(state);
+ }
+ private Set<String> fieldGroups(Authorization state){
+  var groups=new LinkedHashSet<String>();
+  state.grants().forEach(grant->groups.addAll(grant.role().responsibilities()));
+  return groups;
  }
  public CurrentUser requireEngineeringMaintenance(){
   requireDomesticView();requirePermission("collaboration:view");
-  if(!canMaintainEngineeringData())throw forbidden("仅工程职责或管理员可维护生产状态与基础资料");return actor();
+  if(!canMaintainEngineeringData())throw forbidden("仅工程职责或管理员可维护生产状态与基础资料");
+  var state=authorization();remember(state,ENGINEERING);return state.effective().actor();
+ }
+ public void requireGlobalEngineeringMaintenance(){
+  requireEngineeringMaintenance();
+  if(usesRoleScopes()&&!canFillUnscoped("engineering")){
+   throw forbidden("全局工程资料需要全部数据范围");
+  }
+ }
+ public boolean canFillUnscoped(String group){
+  var state=authorization();
+  if(state.effective().actor().allPermissions())return true;
+  return state.grants().stream().anyMatch(g->g.permits("collaboration:view")
+    &&g.role().responsibilities().contains(group)&&g.scope("collaboration:view").mode().equals("all")
+    &&(g.memberScope()==null||g.memberScope().mode().equals("all")));
+ }
+ public boolean canFill(String group,String entityType,long id){
+  var state=authorization();
+  if(!state.scoped())return true;
+  return matches(entityType,id,groupClause(state,group,entityType,"o."+OBJECT_KEYS.get(entityType),null));
+ }
+ public boolean canFillFor(String action,String group,String entityType,long id){
+  var state=authorization();
+  if(!state.scoped())return true;
+  return matches(entityType,id,groupClause(state,group,entityType,"o."+OBJECT_KEYS.get(entityType),action));
  }
  public void requireFinanceRead(){requirePermission("finance:read");}
  public void requireFinanceWrite(){requirePermission("finance:write");}
@@ -77,51 +158,125 @@ public class PilotAccessService {
  public void requireCustomer(long id){requireObject("customer",id);}
  public void requireSupplierProfile(long id){requireObject("supplier_profile",id);}
  public void requireBom(long id){
+  requireProduct(bomProduct(id));
+ }
+ public void requireReadableBom(long id){
+  requireActionOn("bom:view","product",bomProduct(id));
+ }
+ private long bomProduct(long id){
   requireDomesticView();if(id<1)throw forbidden("对象授权无效");
   Long product;
   try{product=jdbc.queryForObject("select product_id from plm_product_bom where product_bom_id=? and deleted_flag=0",Long.class,id);}
   catch(org.springframework.dao.EmptyResultDataAccessException missing){throw forbidden("对象不存在或未获授权");}
-  if(product==null||product<1)throw forbidden("对象不存在或未获授权");requireProduct(product);
+  if(product==null||product<1)throw forbidden("对象不存在或未获授权");return product;
  }
  public void requireFile(long id){
   requirePermission("file:read");requireObject("file",id);
-  // An application adopts an exact document revision; its wrapper must never bypass source-object authorization.
-  var inherited=jdbc.queryForList("select f.source_file_id,(a.source_snapshot_json->'research'->>'projectId')::bigint as project_id from plm_attachment f left join plm_mold_application a on a.application_id=f.owner_object_id and a.deleted_flag=0 where f.attachment_id=? and f.owner_object_type='MoldApplication' and f.source_file_id like 'research-file:%' and f.deleted_flag=0",id);
-  if(!inherited.isEmpty()){
-   var row=inherited.get(0);if(!(row.get("project_id") instanceof Number project))throw forbidden("来源项目不存在或未获授权");
-   requirePermission("project:view");requireProduct(project.longValue());
-   long source=Long.parseLong(row.get("source_file_id").toString().substring("research-file:".length()));
-   var original=jdbc.queryForList("select owner_object_type from plm_attachment where attachment_id=? and deleted_flag=0",source);
-   if(source==id||original.size()!=1||"MoldApplication".equals(original.get(0).get("owner_object_type")))throw forbidden("来源附件不存在或关联无效");
-   requireFile(source);
-  }
  }
- private void requireObject(String type,long id){
-  if(id<1) throw forbidden("对象授权无效");
-  String table=switch(type){case "item"->"plm_collaboration_item";case "mold"->"plm_collaboration_mold_set";case "product"->"plm_product";case "file"->"plm_attachment";case "partner"->"plm_partner_record";case "customer"->"plm_customer";case "supplier_profile"->"plm_supplier_profile";default->throw new IllegalArgumentException("entityType");};
-  String pk=switch(type){case "item"->"item_id";case "mold"->"mold_set_id";case "product"->"product_id";case "partner"->"record_id";case "customer"->"customer_id";case "supplier_profile"->"supplier_id";default->"attachment_id";};
-  Long count=jdbc.queryForObject("select count(*) from "+table+" o where o."+pk+"=? and o.deleted_flag=0 and ("+visibleSqlClause(type,"o."+pk)+")",Long.class,id);
-  if(count==null||count==0) throw forbidden("对象不存在或未获授权");
+ private static final Map<String,String> OBJECT_TABLES=Map.of(
+  "item","plm_collaboration_item","mold","plm_collaboration_mold_set","product","plm_product","file","plm_attachment",
+  "partner","plm_partner_record","customer","plm_customer","supplier_profile","plm_supplier_profile","inventory","plm_inventory",
+  "material_group","plm_material_group","order","plm_order");
+ private static final Map<String,String> OBJECT_KEYS=Map.of(
+  "item","item_id","mold","mold_set_id","product","product_id","file","attachment_id","partner","record_id","customer","customer_id",
+  "supplier_profile","supplier_id","inventory","inventory_id","material_group","material_group_id","order","order_id");
+ public void requireObject(String type,long id){
+  var state=authorization();
+  checkObject(type,id,visibleSqlClause(type,"o."+OBJECT_KEYS.get(type)));
+  if(state.scoped())state.checked().add(new Target(type,id));
+ }
+ public boolean canAccessObject(String action,String type,long id){
+  var state=authorization();
+  if(!state.effective().actor().allPermissions()&&!state.effective().permissions().contains(action))return false;
+  return matches(type,id,visibleSqlClauseFor(action,type,"o."+OBJECT_KEYS.get(type)));
+ }
+ public void requireActionOn(String action,String type,long id){
+  if(!canAccessObject(action,type,id))throw forbidden("当前对象没有对应的操作权限："+action);
+ }
+ private void checkObject(String type,long id,String scope){
+  if(!matches(type,id,scope))throw forbidden("对象不存在或未获授权");
+ }
+ private boolean matches(String type,long id,String scope){
+  if(id<1||"false".equals(scope))return false;
+  String table=Objects.requireNonNull(OBJECT_TABLES.get(type));
+  String pk=OBJECT_KEYS.get(type);
+  Long count=jdbc.queryForObject("select count(*) from "+table+" o where o."+pk+"=? and o.deleted_flag=0 and ("+scope+")",Long.class,id);
+  return count!=null&&count>0;
  }
  /** idExpression must be a trusted code-owned SQL identifier, never request input. */
  public String visibleSqlClause(String entityType,String idExpression){
   if(!idExpression.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?")) throw new IllegalArgumentException("unsafe SQL identifier");
-  var a=access();String money=entityType.equals("file")&&!hasPermission("finance:read")?"not exists(select 1 from plm_partner_file pf where pf.attachment_id="+idExpression+" and pf.purpose='financial')":"true";
-  if(entityType.equals("file")&&!hasPermission("finance:read")&&!canMaintainEngineeringData())money+=" and not exists(select 1 from plm_partner_file pc where pc.attachment_id="+idExpression+" and pc.purpose='cooperation_cost')";
-  if(a.allObjects()) return money;
-  return "("+scopeClause(entityType,idExpression,a.actor().userId())+") and ("+money+")";
+  var state=authorization();
+  return state.scoped()?objectClause(state,entityType,idExpression):"true";
  }
- private String scopeClause(String entityType,String idExpression,long uid){
-  String direct="exists(select 1 from plm_pilot_scope ps where ps.user_id="+uid+" and ps.entity_type='"+entityType+"' and ps.entity_id="+idExpression+")";
-  return switch(entityType){
-   case "file" -> "("+direct+" or exists(select 1 from plm_partner_file pf where pf.attachment_id="+idExpression+" and ("+scopeClause("partner","pf.record_id",uid)+")))";
-   case "partner" -> "("+direct+" or exists(select 1 from plm_partner_record _psource where _psource.record_id="+idExpression+" and _psource.source_project_id is not null and ("+scopeClause("product","_psource.source_project_id",uid)+")))";
-   case "customer" -> "("+direct+" or exists(select 1 from plm_partner_record pr where pr.customer_id="+idExpression+" and ("+scopeClause("partner","pr.record_id",uid)+")))";
-   case "supplier_profile" -> direct;
-   case "item" -> "("+direct+" or exists(select 1 from plm_collaboration_mold_set ss join plm_pilot_scope ps on ps.entity_type='mold' and ps.entity_id=ss.mold_set_id and ps.user_id="+uid+" where ss.item_id="+idExpression+" and ss.deleted_flag=0) or exists(select 1 from plm_collaboration_item si join plm_pilot_scope ps on ps.entity_type='product' and ps.user_id="+uid+" and (ps.entity_id=si.product_line_id or exists(select 1 from plm_collaboration_item_project ip where ip.item_id=si.item_id and ip.project_id=ps.entity_id)) where si.item_id="+idExpression+"))";
-   case "mold" -> "("+direct+" or exists(select 1 from plm_collaboration_mold_set si where si.mold_set_id="+idExpression+" and si.deleted_flag=0 and (exists(select 1 from plm_pilot_scope ps where ps.entity_type='item' and ps.entity_id=si.item_id and ps.user_id="+uid+") or exists(select 1 from plm_collaboration_item ci join plm_pilot_scope ps on ps.entity_type='product' and ps.user_id="+uid+" and (ps.entity_id=ci.product_line_id or exists(select 1 from plm_collaboration_item_project ip where ip.item_id=ci.item_id and ip.project_id=ps.entity_id)) where ci.item_id=si.item_id))))";
-   case "product" -> "("+direct+" or exists(select 1 from plm_collaboration_item_project ip join plm_pilot_scope ps on ps.entity_type='item' and ps.entity_id=ip.item_id and ps.user_id="+uid+" where ip.project_id="+idExpression+"))";
-   default -> throw new IllegalArgumentException("entityType");};
+ public String visibleSqlClauseFor(String action,String type,String id){
+  if(!id.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?"))throw new IllegalArgumentException("unsafe SQL identifier");
+  var state=authorization();
+  if(!state.scoped())return "true";
+  if(type.equals("file")){
+   String readable=readableFile(state,id);
+   return action.equals("file:read")?readable:and(actionClause(state,action,type,id),readable);
+  }
+  return actionClause(state,action,type,id);
+ }
+ private String objectClause(Authorization state,String type,String id){
+  boolean file=type.equals("file");
+  var required=state.required().stream().filter(action->RolePermissionCatalog.applies(action,type)
+    && !(file&&action.equals("file:read"))).toList();
+  String visible=required.isEmpty()?(file?"true":defaultRead(state,type,id))
+      :and(required.stream().map(action->action.equals(ENGINEERING)?groupClause(state,"engineering",type,id,null)
+        :actionClause(state,action,type,id)).toArray(String[]::new));
+  return file?and(visible,readableFile(state,id)):visible;
+ }
+ private String readableFile(Authorization state,String id){
+  String visible=fileReadScope(state,id);
+  if(visible.equals("false"))return visible;
+  return and(visible,RoleScopeSql.adoptedResearchSource(id,
+    project->actionClause(state,"project:view","product",project),original->fileReadScope(state,original)));
+ }
+ private String fileReadScope(Authorization state,String id){
+  String visible=actionClause(state,"file:read","file",id);
+  if(visible.equals("false"))return visible;
+  String finance=actionClause(state,"finance:read","file",id);
+  return and(visible,
+   RoleScopeSql.or("not exists(select 1 from plm_partner_file pf where pf.attachment_id="+id
+     +" and pf.purpose='financial')",finance),
+   RoleScopeSql.or("not exists(select 1 from plm_partner_file pc where pc.attachment_id="+id
+     +" and pc.purpose='cooperation_cost')",finance,groupClause(state,"engineering","file",id,null)));
+ }
+ private String defaultRead(Authorization state,String type,String id){
+  return RoleScopeSql.or(RolePermissionCatalog.readActions(type).stream()
+    .map(action->actionClause(state,action,type,id)).toArray(String[]::new));
+ }
+ private String actionClause(Authorization state,String action,String type,String id){
+  List<String> allowed=new ArrayList<>();
+  long userId=state.effective().actor().userId();
+  for(var grant:state.grants())if(grant.permits(action)){
+   Function<String,String> project=source->defaultRead(state,"product",source);
+   allowed.add(and(RoleScopeSql.clause(grant.scope(action),userId,type,id,project),
+    grant.memberScope()==null?"true":RoleScopeSql.clause(grant.memberScope(),userId,type,id,project)));
+  }
+  return RoleScopeSql.or(allowed.toArray(String[]::new));
+ }
+ private String groupClause(Authorization state,String group,String type,String id,String permission){
+  List<String> allowed=new ArrayList<>();
+  for(var grant:state.grants())if(grant.role().responsibilities().contains(group)){
+   var actions=permission!=null ? List.of(permission) : RolePermissionCatalog.EXTERNAL_TYPES.contains(grant.role().accountType())
+       ?state.required().stream().filter(action->action.startsWith("task:")).toList()
+       :List.of(state.required().contains("schedule:write")?"schedule:write":"collaboration:view");
+   for(String action:actions)if(grant.permits(action)){
+    long userId=state.effective().actor().userId();
+    allowed.add(and(RoleScopeSql.clause(grant.scope(action),userId,type,id),
+     grant.memberScope()==null?"true":RoleScopeSql.clause(grant.memberScope(),userId,type,id)));
+   }
+  }
+  return RoleScopeSql.or(allowed.toArray(String[]::new));
+ }
+ private static String and(String... values){
+  var clauses=Arrays.stream(values).filter(value->!value.equals("true")).distinct().toList();
+  if(clauses.isEmpty())return "true";
+  if(clauses.contains("false"))return "false";
+  return clauses.size()==1?clauses.get(0):"("+String.join(" and ",clauses)+")";
  }
  private static BusinessException forbidden(String message){return new BusinessException(40103,message);}
 }

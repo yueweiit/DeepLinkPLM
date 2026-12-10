@@ -8,6 +8,7 @@ import com.yuewei.plm.module.moldreference.PhoneModelReferenceRepository;
 import com.yuewei.plm.module.moldreference.PhoneModelReferenceService;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.pilot.RoleTestAssignments;
 import com.yuewei.plm.module.product.service.ResearchProductCodingService;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -37,11 +38,8 @@ class ManufacturingIdentityLocalIntegrationTest {
         jdbc.execute("""
             create table sys_user(user_id bigint primary key,username text,display_name text,all_permissions boolean,deleted_flag int default 0,status text default 'active');
             insert into sys_user values(1,'engineering-qa','工程QA',true,0,'active'),(2,'restricted-qa','受限工程QA',false,0,'active');
-            create table plm_pilot_account(user_id bigint primary key,role_code text,permissions jsonb,all_objects boolean);
-            insert into plm_pilot_account values(2,'engineering','["collaboration:view","product:view","project:view"]',false);
-            create table plm_pilot_scope(user_id bigint,entity_type text,entity_id bigint);
-            create table plm_collaboration_assignment(user_id bigint,field_group text);
-            insert into plm_collaboration_assignment values(2,'engineering');
+            create table plm_pilot_account(user_id bigint primary key,role_code text);
+            insert into plm_pilot_account values(2,'domestic');
             create table plm_product(product_id bigint primary key,parent_product_id bigint,product_type text,product_name text,product_code text,phone_model_code text,
               product_specific_code text,color_code text,finished_product_code text,status text default 'released',lock_status text default 'normal',master_data_status text default 'active',deleted_flag int default 0);
             create table plm_project_requirement_form(project_id bigint primary key,hole_type text);
@@ -74,6 +72,9 @@ class ManufacturingIdentityLocalIntegrationTest {
             create table plm_collaboration_history(history_id bigserial primary key,item_id bigint,entity_type text,entity_id bigint,field_name text,before_value jsonb,after_value jsonb,reason text,actor_id bigint,actor_name text);
             """);
         try(var connection=ds.getConnection()){ScriptUtils.executeSqlScript(connection,new ClassPathResource("db/migration/V20261105_1800__manufacturing_relations.sql"));}
+        RoleTestAssignments.createTables(jdbc);
+        RoleTestAssignments.grant(jdbc,2,"internal",List.of("collaboration:view","product:view","project:view"),List.of("engineering"),false);
+        jdbc.update("update plm_permission_role set data_scope='{\"mode\":\"selected\",\"objects\":[]}'::jsonb");
         CurrentUserContext.set(new CurrentUser(1L,"engineering-qa","工程QA",true));var json=new ObjectMapper().findAndRegisterModules();var access=new PilotAccessService(jdbc,json);audit=mock(OperationLogService.class);
         phones=new PhoneModelReferenceService(jdbc,json,new PhoneModelReferenceRepository(jdbc),access,audit);
         service=new ManufacturingIdentityService(jdbc,json,access,phones,audit,new ProductBusinessCodeGenerator());
@@ -128,7 +129,10 @@ class ManufacturingIdentityLocalIntegrationTest {
     }
     @Test void objectScopesAndExternalRoleApplyToListsAndMutationNotOnlyButtons(){
         var saved=create("large",true);CurrentUserContext.set(new CurrentUser(2L,"restricted-qa","受限工程QA",false));assertThat(service.page(Map.of())).containsEntry("totalElements",0L);assertThatThrownBy(()->service.detail(n(saved.get("id")))).hasMessageContaining("未获授权");assertThatThrownBy(()->service.resolve(query("large",null,null))).hasMessageContaining("未获授权");
-        jdbc.update("insert into plm_pilot_scope values(2,'product',50)");assertThat(service.page(Map.of())).containsEntry("totalElements",0L);jdbc.update("insert into plm_pilot_scope values(2,'product',100),(2,'product',101),(2,'product',102)");assertThat(service.page(Map.of())).containsEntry("totalElements",1L);
+        RoleTestAssignments.include(jdbc,2,"product",50);
+        assertThat(service.page(Map.of())).containsEntry("totalElements",0L);
+        for (long id : List.of(100L,101L,102L)) RoleTestAssignments.include(jdbc,2,"product",id);
+        assertThat(service.page(Map.of())).containsEntry("totalElements",1L);
         jdbc.update("update plm_pilot_account set role_code='supplier' where user_id=2");assertThatThrownBy(()->service.page(Map.of())).hasMessageContaining("仅可查看");assertThat(count("plm_manufacturing_relation")).isEqualTo(1);
     }
     @Test void pageOrdersBeforePagingAndBatchCoverageDoesNotDuplicateTheManufacturingMaster(){

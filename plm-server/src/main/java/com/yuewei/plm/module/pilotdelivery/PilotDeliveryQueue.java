@@ -33,12 +33,12 @@ public class PilotDeliveryQueue {
         return eventId;
     }
     public Map<String,Object> configuration() {
-        access.requirePermission("pilot:admin");
+        access.requirePermission("integration:view");
         return Map.of("enabled",enabled(),"erpConfigured",configured("erp_bom"),"erpExpensesConfigured",expenseConfigured(),"dingtalkConfigured",configured("dingtalk_reminder"),
             "message","凭据仅来自运行环境；未配置不发送，未取得匹配事件回执不标记成功");
     }
     public Map<String,Object> page(int page,int size,String status) {
-        access.requirePermission("pilot:admin");page=Math.max(1,page);size=Math.max(1,Math.min(100,size));
+        access.requirePermission("integration:view");page=Math.max(1,page);size=Math.max(1,Math.min(100,size));
         String where=status==null||status.isBlank()?"true":"status=?";
         List<Object> args=new ArrayList<>();if(!where.equals("true"))args.add(status);
         Long count=jdbc.queryForObject("select count(*) from plm_pilot_delivery_task where "+where,Long.class,args.toArray());
@@ -47,7 +47,7 @@ public class PilotDeliveryQueue {
         return Map.of("content",rows,"page",page,"size",size,"totalElements",count,"totalPages",(count+size-1)/size);
     }
     public void retry(long id) {
-        access.requirePermission("pilot:admin");
+        access.requirePermission("integration:write");
         int n=jdbc.update("update plm_pilot_delivery_task set status='pending',available_at=now(),last_error=null,updated_at=now() where task_id=? and status in ('failed','not_configured')",id);
         if(n==0)throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"只可重试失败或未配置的任务，成功任务不能重复发送");
     }

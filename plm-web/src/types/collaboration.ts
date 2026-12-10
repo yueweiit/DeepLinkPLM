@@ -52,7 +52,6 @@ export interface CellConflict { field: string; label: string; before: CellValue;
 export interface RowResult { entityType: EntityType; id: number; status: 'saved' | 'invalid' | 'conflict' | 'forbidden'; message: string; conflicts: CellConflict[]; row: CollaborationRow | null }
 export interface PlanHistory { historyId: number; entityType: EntityType; entityId: number; fieldName: string; before: unknown; after: unknown; reason: string | null; actorName: string; changedAt: string }
 export interface PlanUser { userId: number; username: string; displayName: string; departmentName: string | null; allPermissions: boolean }
-export interface AssignmentSettings { groups: Record<FieldGroup, number[]>; users: PlanUser[] }
 export interface ProjectOption { projectId: number; productLineId: number; productCode: string; productName: string; model: string; phoneModelCode: string | null; color: string | null; status: string; linkedItemId: number | null }
 export interface MoldCodeOption { moldCodeId: number; productId: number; moldCode: string; moldName: string | null; keyCode: string | null }
 export interface ImportRow {

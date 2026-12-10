@@ -56,7 +56,7 @@ public class EngineeringBasisService {
     }
 
     public Map<String,Object> changeSupplier(long productId,Map<String,Object> state,int stage,Map<String,Object> input) {
-        access.requirePermission("documents:write");access.requireEngineeringMaintenance();access.requirePermission("supplier:view");access.requireProduct(productId);
+        access.requirePermission("project:write");access.requireEngineeringMaintenance();access.requirePermission("supplier:view");access.requireProduct(productId);
         String reason=text(input.get("reason"));filled(reason,"供应商更换原因");require(reason.length()<=2000,"供应商更换原因最多2000字");
         String previousCode=text(input.get("previousSupplierCode")),code=text(input.get("supplierCode"));
         boolean pending=Boolean.TRUE.equals(input.get("replacementPending"));
@@ -102,7 +102,7 @@ public class EngineeringBasisService {
     }
 
     public Map<String,Object> confirm(long productId,Map<String,Object> state,List<Map<String,Object>> references,String reason) {
-        access.requirePermission("documents:write");access.requireEngineeringMaintenance();access.requireProduct(productId);
+        access.requirePermission("project:write");access.requireEngineeringMaintenance();access.requireProduct(productId);
         var plan=currentPlan(state);
         validatePlan(plan);
         var assignments=confirmedAssignments(plan);

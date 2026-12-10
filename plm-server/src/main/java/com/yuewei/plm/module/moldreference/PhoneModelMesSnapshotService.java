@@ -29,10 +29,10 @@ public class PhoneModelMesSnapshotService {
                                Map<Long,String> brandDisplayNames,String reason) {}
 
     public Map<String,Object> preview(Snapshot snapshot,Map<Long,String> brandDisplayNames) {
-        access.requireAdministrator();return analyse(snapshot,brandDisplayNames==null?Map.of():brandDisplayNames);
+        access.requirePermission("admin:import");return analyse(snapshot,brandDisplayNames==null?Map.of():brandDisplayNames);
     }
     @Transactional public Map<String,Object> confirm(Snapshot snapshot,Confirmation confirmation,HttpServletRequest request) {
-        access.requireAdministrator();if(confirmation.reason()==null||confirmation.reason().isBlank())throw invalid("初始化确认须说明核对依据");
+        access.requirePermission("admin:import");if(confirmation.reason()==null||confirmation.reason().isBlank())throw invalid("初始化确认须说明核对依据");
         jdbc.execute("select pg_advisory_xact_lock(66817394)");
         var names=confirmation.brandDisplayNames()==null?Map.<Long,String>of():confirmation.brandDisplayNames();var preview=analyse(snapshot,names);
         if(!Objects.equals(confirmation.previewDigest(),preview.get("previewDigest")))throw new BusinessException(40901,"主数据已变化，请重新预览核对");

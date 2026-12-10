@@ -86,7 +86,7 @@ final class MoldSalesArchiveStore {
         try{OffsetDateTime.parse(h.path("capturedAt").asText());}catch(Exception failure){throw new BusinessException(40001,"历史订单采集时间无效");}
     }
     Map<String,Object> importSource(String root,ImportRequest request,CurrentUser actor,Set<String> profiles){
-        access.requireAdministrator();
+        access.requirePermission("sales-archive:manage");
         try{
             var file=source(root,request);require(hash(file).equals(request.sha256()),"历史订单文件校验失败，本批未导入");
             return tx.execute(ignored->{
@@ -111,7 +111,7 @@ final class MoldSalesArchiveStore {
                     require(HexFormat.of().formatHex(digest.digest()).equals(request.sha256()),"历史订单在读取期间发生变化，本批未导入");
                     if(!pending.isEmpty())write(batch,pending);
                     var summary=new LinkedHashMap<String,Object>();summary.put("rows",rows);summary.put("detailRows",detail);summary.put("masterRows",master);summary.put("pre2025Rows",preDetail);summary.put("pre2025DetailRows",preDetail);summary.put("pre2025MasterRows",preMaster);summary.put("reviewRows",review);summary.put("counts",counts);summary.put("companies",companies(header));summary.put("sourceFileCount",header.path("manifest").size());summary.put("cutoff",CUTOFF.toString());summary.put("periodStart",start==null?null:start.toString());summary.put("periodEnd",end==null?null:end.toString());summary.put("sourceManifestSha256",header.path("sourceManifestSha256").asText());summary.put("quantityPolicy","three_company_registered_orders_history_v1");
-                    access.requireAdministrator();
+                    access.requirePermission("sales-archive:manage");
                     jdbc.update("update plm_mold_sales_archive_batch set source_summary=?::jsonb where batch_id=?",encode(summary),batch);
                     audit.logRequired(OperationLogCreateCommand.builder().action("MOLD_SALES_ARCHIVE_IMPORT").businessType("MOLD_SALES").businessId(batch.toString()).detailJson(encode(Map.of("sourceHash",request.sha256(),"sourceFile",request.file(),"summary",summary,"remoteWrites",0,"createsProductsOrProductionFacts",false))).build(),actor);
                     var result=new LinkedHashMap<String,Object>(summary);result.put("batchId",batch);result.put("sourceHash",request.sha256());result.put("alreadyImported",false);return result;

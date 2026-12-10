@@ -23,6 +23,8 @@ public class ProductMoldLifecycleService {
     private final PilotAccessService access;
     private final OperationLogService audit;
     private final com.yuewei.plm.module.moldreference.PhoneModelReferenceService phones;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService codeRegistry;
     private final Map<String,List<String>> referenceKeys=new java.util.concurrent.ConcurrentHashMap<>();
     public record Action(@Positive long version,@NotNull UUID requestId,@NotBlank @Size(max=2000) String reason) {}
     public record ProductInput(@NotBlank @Size(max=255) String productName,
@@ -50,9 +52,14 @@ public class ProductMoldLifecycleService {
         var rows=jdbc.queryForList("select m.* from "+table(kind)+" m where m."+pk(kind)+"=? and ("+visible+")"+(deleted?"":" and m.deleted_flag=0")+(lock?" for update":""),id);
         if(rows.size()!=1)throw new BusinessException(40401,"资料不存在或未获授权");return rows.get(0);
     }
-    public PageVO<Map<String,Object>> products(String keyword,int page,int size){
+    public PageVO<Map<String,Object>> products(String keyword,int page,int size,String group){
         read("product");if(page<1||size<1||size>100)throw invalid("分页无效");
         var args=new ArrayList<Object>();String where=" where p.deleted_flag=0 and ("+access.visibleSqlClause("product","p.product_id")+")";
+        if(group!=null)where+=switch(group){
+            case "platform"->" and p.product_type='product_line'";
+            case "model"->" and p.product_type in ('model_variant','sku')";
+            default->throw invalid("产品资料分类无效");
+        };
         if(keyword!=null&&!keyword.isBlank()){if(keyword.length()>128)throw invalid("关键词过长");where+=" and concat_ws(' ',p.product_name,p.product_code,p.model,p.product_specific_code) ilike ?";args.add("%"+keyword.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%");}
         long total=Objects.requireNonNull(jdbc.queryForObject("select count(*) from plm_product p"+where,Long.class,args.toArray()));
         args.add(size);args.add((long)(page-1)*size);
@@ -64,7 +71,7 @@ public class ProductMoldLifecycleService {
         var out=new LinkedHashMap<String,Object>();
         for(var pair:Map.ofEntries(Map.entry("product_id","id"),Map.entry("product_name","name"),Map.entry("product_code","code"),Map.entry("product_type","productType"),Map.entry("parent_product_id","parentProductId"),Map.entry("product_specific_code","productSpecificCode"),Map.entry("phone_model_member_id","phoneModelId"),Map.entry("model","model"),Map.entry("material","material"),Map.entry("remark","remark"),Map.entry("source_system","sourceSystem"),Map.entry("project_kind","projectKind"),Map.entry("master_data_status","status"),Map.entry("master_data_version","version")).entrySet())out.put(pair.getValue(),r.get(pair.getKey()));
         out.put("sourceOwned",Set.of("mes","crm").contains(Objects.toString(r.get("source_system"),"")));
-        out.put("canMaintain",access.canMaintainEngineeringData());if(r.get("project_kind")!=null)out.put("editingPath","launch_v1".equals(r.get("development_mode"))?"/product-research?productId="+r.get("product_id"):"/projects?productId="+r.get("product_id"));return out;
+        out.put("canMaintain",access.hasPermission("product:write")&&access.canMaintainEngineeringData());if(r.get("project_kind")!=null)out.put("editingPath","launch_v1".equals(r.get("development_mode"))?"/product-research?productId="+r.get("product_id"):"/projects?productId="+r.get("product_id"));return out;
     }
     @Transactional public Map<String,Object> createProduct(ProductInput dto,HttpServletRequest request){
         read("product");var actor=access.requireEngineeringMaintenance();validateInput(dto,true,null);
@@ -78,10 +85,19 @@ public class ProductMoldLifecycleService {
             var replay=replay("product",id,dto.requestId(),"create",dto);if(replay!=null)return replay;throw invalid("编码已存在或已被历史档案占用，请查看原资料");
         }
         String specificCode=empty(dto.productSpecificCode());
+        if ("product_line".equals(dto.productType()) && specificCode == null) {
+            if (codeRegistry == null) throw new BusinessException(50301,"产品编码登记服务暂不可用");
+            specificCode = codeRegistry.reserve(null, "plm_master", dto.requestId().toString(),
+                actor.username(), dto.productName());
+        }
         if(dto.parentProductId()!=null){access.requireProduct(dto.parentProductId());requireActive(jdbc,"product",dto.parentProductId());var parent=jdbc.queryForMap("select product_type,product_specific_code from plm_product where product_id=?",dto.parentProductId());if(!"product_line".equals(parent.get("product_type")))throw invalid("所属产品必须是产品平台");specificCode=Objects.toString(parent.get("product_specific_code"),null);}
         var phone=phone(dto.phoneModelId());
         Long id=jdbc.queryForObject("insert into plm_product(product_code,product_name,product_type,parent_product_id,product_specific_code,phone_model_member_id,phone_model_code,model,material,remark,version_no,status,lock_status,source_system,created_by,updated_by) values(?,?,?,?,?,?,?,?,?,?,'V1','draft','unlocked','plm_master',?,?) returning product_id",Long.class,code,dto.productName().trim(),dto.productType(),dto.parentProductId(),specificCode,dto.phoneModelId(),phone.get("phone_model_code"),dto.phoneModelId()==null?empty(dto.model()):phone.get("model"),empty(dto.material()),empty(dto.remark()),actor.username(),actor.username());
-        if(access.isRestricted())jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?) on conflict do nothing",actor.userId(),id);
+        if ("product_line".equals(dto.productType()) && specificCode != null && codeRegistry != null) {
+            codeRegistry.reserve(specificCode, "plm_master", dto.requestId().toString(),
+                actor.username(), dto.productName(), id);
+            codeRegistry.bind("plm_master", dto.requestId().toString(), id, dto.productName());
+        }
         var result=productView(row("product",id,false,false));log("product",id,"create",dto.requestId(),dto.reason(),dto,result,request);return result;
     }
     @Transactional public Map<String,Object> updateProduct(long id,ProductInput dto,HttpServletRequest request){
@@ -94,12 +110,19 @@ public class ProductMoldLifecycleService {
         if(current.get("phone_model_member_id")!=null&&!Objects.equals(empty(Objects.toString(current.get("model"),null)),empty(dto.model())))throw invalid("标准手机型号快照不可在基础资料中改写，请通过标准手机关联核对");
         if(dto.productCode()!=null&&!dto.productCode().isBlank()&&!Objects.equals(current.get("product_code"),dto.productCode().trim()))throw invalid("已有资料编码不可改写，请保留原身份");
         String specific=empty(dto.productSpecificCode()),priorSpecific=empty(Objects.toString(current.get("product_specific_code"),null));
-        boolean firstCode=priorSpecific==null&&specific!=null&&!source&&"product_line".equals(current.get("product_type"));
-        if(firstCode)requireSpecificCode(specific,id);
-        else if(!Objects.equals(priorSpecific,specific))throw invalid("已有产品特定编码不可改写，请保留原身份");
+        boolean productLine="product_line".equals(current.get("product_type"));
+        boolean firstCode=priorSpecific==null&&specific!=null&&!source&&productLine;
+        boolean changedCode=productLine&&!source&&!Objects.equals(priorSpecific,specific);
+        if(changedCode){
+            if(specific==null)throw invalid("产品特定编码不能为空；需保留原身份或先完成正式迁移");
+            requireSpecificCode(specific,id);
+            if(priorSpecific!=null&&(codeRegistry==null||!codeRegistry.canChangeBeforeReference(id,priorSpecific)))
+                throw invalid("产品特定编码已被业务引用或不是可调整的预留码，不能修改");
+        } else if(!Objects.equals(priorSpecific,specific))throw invalid("来源产品特定编码不可在此入口改写");
         // Parent, standard phone and already-assigned business codes never change through maintenance.
         if(!Objects.equals(current.get("product_type"),dto.productType())||!Objects.equals(number(current.get("parent_product_id")),dto.parentProductId())||!Objects.equals(number(current.get("phone_model_member_id")),dto.phoneModelId()))throw invalid("已有编码、所属产品与标准手机身份不可改绑，请保留原身份");
         jdbc.update("update plm_product set product_name=?,model=?,product_specific_code=?,material=?,remark=?,master_data_version=master_data_version+1,master_data_reason=?,master_data_updated_at=now(),master_data_updated_by=?,updated_at=now(),updated_by=? where product_id=?",source?current.get("product_name"):dto.productName().trim(),source?current.get("model"):empty(dto.model()),specific,empty(dto.material()),empty(dto.remark()),dto.reason().trim(),access.actor().username(),access.actor().username(),id);
+        if(changedCode)registerProductSpecificCode(id, priorSpecific, specific, dto.productName(), access.actor().username());
         var result=productView(row("product",id,false,false));log("product",id,"update",dto.requestId(),dto.reason(),dto,result,request);return result;
     }
     private void validateInput(ProductInput dto,boolean create,Map<String,Object> existing){
@@ -111,8 +134,24 @@ public class ProductMoldLifecycleService {
     }
     private void requireSpecificCode(String code,Long self){
         if(!code.matches("[A-Z]{2}"))throw invalid("产品特定编码须为两位大写字母");
+        if(code.indexOf('O')>=0)throw invalid("产品特定编码不能包含字母 O");
         jdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,"product-specific:"+code);
-        if(jdbc.queryForObject("select count(*) from plm_product where product_type='product_line' and product_specific_code=? and (?::bigint is null or product_id<>?)",Long.class,code,self,self)>0)throw invalid("产品特定编码已被现有或历史资料占用");
+        if(jdbc.queryForObject("""
+            select count(*) from plm_product where product_type='product_line'
+              and product_specific_code=? and (?::bigint is null or product_id<>?)
+            """,Long.class,code,self,self)>0
+            || jdbc.queryForObject("""
+            select count(*) from plm_product_specific_code_registry
+             where specific_code=? and state in ('reserved','referenced')
+               and (?::bigint is null or product_id<>?)
+            """,Long.class,code,self,self)>0)throw invalid("产品特定编码已被现有、预留或历史资料占用");
+    }
+    private void registerProductSpecificCode(long productId,String previousCode,String specificCode,String productName,String actor){
+        if(!"product_line".equals(jdbc.queryForObject("select product_type from plm_product where product_id=?",String.class,productId)
+            )||specificCode==null)return;
+        if (codeRegistry != null) {
+            codeRegistry.changeReservedCode(productId,previousCode,specificCode,"plm_master",String.valueOf(productId),actor,productName);
+        }
     }
     private Map<String,Object> phone(Long id){
         if(id==null)return Map.of();
@@ -122,7 +161,7 @@ public class ProductMoldLifecycleService {
     public Map<String,Object> inspect(String kind,long id){read(kind);return inspection(kind,id,row(kind,id,false,false));}
     private Map<String,Object> inspection(String kind,long id,Map<String,Object> record){
         var refs=references(kind,id);boolean used=!refs.groups.isEmpty()||refs.restricted;
-        boolean active="active".equals(record.get("master_data_status"));boolean maintain=access.canMaintainEngineeringData();var out=new LinkedHashMap<String,Object>();
+        boolean active="active".equals(record.get("master_data_status"));boolean maintain=access.hasPermission(kind.equals("product")?"product:write":"mold:write")&&access.canMaintainEngineeringData();var out=new LinkedHashMap<String,Object>();
         out.put("id",id);out.put("name",name(kind,record));out.put("code",code(kind,record));out.put("status",active?"active":"inactive");out.put("version",record.get("master_data_version"));out.put("canDelete",maintain&&!used);out.put("canDeactivate",maintain&&active);out.put("canActivate",maintain&&!active);out.put("references",refs.groups);out.put("hasRestrictedReferences",refs.restricted);if(used)out.put("blockedReason","已有业务或历史引用，请停用并保留原记录");return out;
     }
     @Transactional public Map<String,Object> perform(String kind,long id,String action,Action dto,HttpServletRequest request){

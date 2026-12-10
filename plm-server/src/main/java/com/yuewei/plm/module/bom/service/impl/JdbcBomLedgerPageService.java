@@ -8,6 +8,7 @@ import com.yuewei.plm.module.bom.entity.ProductBom;
 import com.yuewei.plm.module.bom.service.BomLedgerService;
 import com.yuewei.plm.module.bom.vo.BomLedgerRowVO;
 import com.yuewei.plm.module.bom.vo.BomProductRowVO;
+import com.yuewei.plm.module.pilot.PilotAccessService;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +22,8 @@ import org.springframework.util.StringUtils;
 public class JdbcBomLedgerPageService {
     private final JdbcTemplate jdbc;
     private final BomLedgerService ledger;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PilotAccessService access;
 
     // The visibility predicate is identical to the existing formal ledger, including imported versions.
     private static final String CTE = """
@@ -33,7 +36,7 @@ public class JdbcBomLedgerPageService {
            where p.deleted_flag = 0 and not (p.product_id = any(o.path))
         ), formal as (
           select b.* from plm_product_bom b
-           where b.deleted_flag = 0 and b.bom_scope = 'formal' and b.status = 'released'
+           where b.deleted_flag = 0 and b.bom_scope = 'formal' and b.status = 'released' and (%s)
              and (b.source_type = 'import' or b.released_by = 'history-import' or exists (
                select 1 from plm_product_bom_route_formal_selection s
                 where s.product_bom_id = b.product_bom_id and s.status = 'active' and s.deleted_flag = 0
@@ -43,15 +46,17 @@ public class JdbcBomLedgerPageService {
 
     public PageVO<BomProductRowVO> products(BomLedgerQueryDTO query) {
         List<Object> args = new ArrayList<>();
-        String filter = "";
+        String filter = " and (" + visible("p.product_id")
+            + " or exists(select 1 from owners allowed join formal fb on fb.product_id=allowed.product_id"
+            + " where allowed.root_id=p.product_id))";
         if (StringUtils.hasText(query.getKeyword())) {
-            filter = """
+            filter += """
                 and (p.product_code ilike ? or p.product_name ilike ? or exists (
                   select 1 from owners ox join plm_product child on child.product_id = ox.product_id
                     left join formal bf on bf.product_id = ox.product_id
-                   where ox.root_id = p.product_id and (bf.bom_code ilike ? or child.model ilike ?)
+                   where ox.root_id = p.product_id and (%s) and (bf.bom_code ilike ? or child.model ilike ?)
                 ))
-                """;
+                """.formatted(visible("child.product_id"));
             for (int i = 0; i < 4; i++) args.add(pattern(query.getKeyword()));
         }
         String summary = """
@@ -63,9 +68,10 @@ public class JdbcBomLedgerPageService {
                   left join formal f on f.product_id = o.product_id
                where p.deleted_flag = 0 and p.product_type = 'product_line'
             """ + filter + " group by p.product_id, p.product_code, p.product_name, p.updated_at) ";
-        Long total = jdbc.queryForObject(CTE + summary + "select count(*) from summary", Long.class, args.toArray());
+        String scoped = CTE.formatted(visible("b.product_id")) + summary;
+        Long total = jdbc.queryForObject(scoped + "select count(*) from summary", Long.class, args.toArray());
         addPageArgs(query, args);
-        List<BomProductRowVO> values = jdbc.query(CTE + summary
+        List<BomProductRowVO> values = jdbc.query(scoped
             + "select * from summary order by updated_at desc, product_id desc limit ? offset ?",
             (rs, row) -> new BomProductRowVO(rs.getLong("product_id"), rs.getString("product_code"),
                 rs.getString("product_name"), rs.getLong("bom_count"), time(rs.getTimestamp("updated_at"))), args.toArray());
@@ -73,8 +79,11 @@ public class JdbcBomLedgerPageService {
     }
 
     public PageVO<BomLedgerRowVO> boms(Long productId, BomLedgerQueryDTO query) {
-        Integer exists = jdbc.queryForObject("select count(*) from plm_product where product_id = ?"
-            + " and deleted_flag = 0 and product_type = 'product_line'", Integer.class, productId);
+        String scoped = CTE.formatted(visible("b.product_id"));
+        Integer exists = jdbc.queryForObject(scoped + "select count(*) from plm_product p where p.product_id = ?"
+            + " and p.deleted_flag = 0 and p.product_type = 'product_line' and (" + visible("p.product_id")
+            + " or exists(select 1 from owners o join formal b on b.product_id=o.product_id where o.root_id=p.product_id))",
+            Integer.class, productId);
         if (exists == null || exists == 0)
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "产品线不存在");
         List<Object> args = new ArrayList<>();
@@ -85,9 +94,9 @@ public class JdbcBomLedgerPageService {
             from += " and (b.bom_code ilike ? or p.product_code ilike ? or p.product_name ilike ? or p.model ilike ?)";
             for (int i = 0; i < 4; i++) args.add(pattern(query.getKeyword()));
         }
-        Long total = jdbc.queryForObject(CTE + "select count(*)" + from, Long.class, args.toArray());
+        Long total = jdbc.queryForObject(scoped + "select count(*)" + from, Long.class, args.toArray());
         addPageArgs(query, args);
-        List<ProductBom> values = jdbc.query(CTE + "select b.*" + from
+        List<ProductBom> values = jdbc.query(scoped + "select b.*" + from
             + " order by b.updated_at desc, b.product_bom_id desc limit ? offset ?", (rs, row) -> {
                 ProductBom bom = new ProductBom();
                 bom.setProductBomId(rs.getLong("product_bom_id"));
@@ -100,6 +109,10 @@ public class JdbcBomLedgerPageService {
                 return bom;
             }, args.toArray());
         return page(ledger.describeFormal(values), query, total);
+    }
+
+    private String visible(String productId) {
+        return access == null ? "true" : access.visibleSqlClauseFor("bom:view", "product", productId);
     }
 
     private static String pattern(String value) {

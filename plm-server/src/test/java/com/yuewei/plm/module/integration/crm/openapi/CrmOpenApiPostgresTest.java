@@ -16,6 +16,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.grant;
 
 /** Dedicated empty schema clone only; never accepts the running PLM database. */
 @EnabledIfEnvironmentVariable(named="PLM_CRM_OPENAPI_TEST_DB_URL",matches="jdbc:postgresql://127\\.0\\.0\\.1:15519/crm_openapi_it\\?currentSchema=plm")
@@ -27,9 +28,10 @@ class CrmOpenApiPostgresTest {
     static CurrentUser actor=new CurrentUser(USER,"crm-it","CRM IT",false);
     @BeforeAll static void setup(){
         var ds=new DriverManagerDataSource(System.getenv("PLM_CRM_OPENAPI_TEST_DB_URL"),"postgres","");jdbc=new JdbcTemplate(ds);manager=new DataSourceTransactionManager(ds);
+        jdbc.update("insert into plm_crm_openapi_control(singleton) values(true) on conflict do nothing");
         jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,status) values(?,'CRM-IT','CRM IT','crm-it','crm-it','CRM IT','active')",USER);
-        jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'domestic','[\"schedule:read\",\"schedule:write\",\"collaboration:view\",\"project:view\",\"product:view\"]'::jsonb,true,'it','it')",USER);
-        jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('logistics',?),('mexico',?)",USER,USER);
+        jdbc.update("insert into plm_pilot_account(user_id,role_code,created_by,updated_by) values(?,'domestic','it','it')",USER);
+        serviceRole(true);
         brand=jdbc.queryForObject("insert into plm_phone_brand(name,created_by,updated_by) values('CRM IT brand','it','it') returning id",Long.class);
         phone=jdbc.queryForObject("insert into plm_phone_model_member(brand_id,model_name,created_by,updated_by) values(?,'CRM IT phone','it','it') returning id",Long.class,brand);
         jdbc.update("insert into plm_product(product_id,product_code,product_name,product_type,version_no,created_by,updated_by) values(99119002,'MBA','CRM IT product','product_line',1,'it','it')");
@@ -47,6 +49,9 @@ class CrmOpenApiPostgresTest {
         query=new CrmQueryService(jdbc,schedules,store,codec,properties,manager);jobs=new CrmChangeJobs(jdbc,properties,manager);dates=new CrmScheduleDateService(jdbc,collaboration,store,query,properties,json,manager);
     }
     @BeforeEach void identity(){CurrentUserContext.set(actor);}
+    private static void serviceRole(boolean allData) {
+        grant(jdbc,USER,"internal",List.of("schedule:read","schedule:write"),List.of("logistics","mexico"),allData);
+    }
     @AfterEach void clear(){CurrentUserContext.clear();}
     MockHttpServletRequest request(){var r=new MockHttpServletRequest();r.setAttribute(CrmServicePrincipal.ATTRIBUTE,new CrmServicePrincipal("crm",USER,Set.copyOf(properties.getScopes())));return r;}
     String body(String fields){return "{\"dates\":{"+fields+"},\"reason\":\"test change\",\"crmReference\":\"it\"}";}
@@ -159,11 +164,11 @@ class CrmOpenApiPostgresTest {
         var filter=new CrmOpenApiSecurityConfig.ServiceFilter(properties,jdbc,json);
         var r=new MockHttpServletRequest("GET",CrmOpenApiSecurityConfig.PREFIX+"/phone-models");r.addHeader("Authorization","Bearer test-token");var response=new org.springframework.mock.web.MockHttpServletResponse();
         filter.doFilter(r,response,(req,res)->assertThat(CrmServicePrincipal.from((jakarta.servlet.http.HttpServletRequest)req).userId()).isEqualTo(USER));assertThat(response.getStatus()).isEqualTo(200);
-        jdbc.update("update plm_pilot_account set all_objects=false where user_id=?",USER);
+        serviceRole(false);
         try {
             var denied=new MockHttpServletRequest("GET",CrmOpenApiSecurityConfig.PREFIX+"/phone-models");denied.addHeader("Authorization","Bearer test-token");var failure=new org.springframework.mock.web.MockHttpServletResponse();
             filter.doFilter(denied,failure,(req,res)->fail("Restricted account must not reach CRM data"));assertThat(failure.getStatus()).isEqualTo(401);
-        }finally{jdbc.update("update plm_pilot_account set all_objects=true where user_id=?",USER);}
+        }finally{serviceRole(true);}
     }
     @Test @Order(12) void splitProductsAndLegacyOrExplicitSkusUsesOnlyExplicitItemRelations(){
         new TransactionTemplate(manager).executeWithoutResult(tx->{

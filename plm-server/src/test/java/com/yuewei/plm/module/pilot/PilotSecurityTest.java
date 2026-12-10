@@ -4,14 +4,49 @@ import java.util.*;import org.junit.jupiter.api.*;import org.springframework.jdb
 import static org.assertj.core.api.Assertions.*;import static org.mockito.Mockito.*;import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class PilotSecurityTest {
- JdbcTemplate jdbc;ObjectMapper json=new ObjectMapper().findAndRegisterModules();PilotAccessService access;MockMvc mvc;String role;List<String> permissions;boolean allObjects,pilot,active;
- @BeforeEach void start(){jdbc=mock(JdbcTemplate.class);role="supplier";permissions=PilotAccessService.ROLE_PERMISSIONS.get(role);allObjects=false;pilot=true;active=true;
-  when(jdbc.queryForList(anyString(),eq(7L))).thenAnswer(i->{String sql=i.getArgument(0);if(sql.contains("from sys_user"))return active?List.of(Map.of("user_id",7L,"username","real-supplier","display_name","真实供应商","all_permissions",false)):List.of();return pilot?List.of(Map.of("role_code",role,"permissions",json.writeValueAsString(permissions),"all_objects",allObjects)):List.of();});
+ JdbcTemplate jdbc;ObjectMapper json=new ObjectMapper().findAndRegisterModules();PilotAccessService access;MockMvc mvc;String role;List<String> permissions;boolean allObjects,pilot,active;List<String> responsibilities=List.of();
+ @BeforeEach void start(){jdbc=mock(JdbcTemplate.class);role="supplier";permissions=List.of("pilot:tasks","file:read","task:arrival");allObjects=false;pilot=true;active=true;
+  when(jdbc.queryForList(anyString(),eq(7L))).thenAnswer(i->{String sql=i.getArgument(0);if(sql.contains("from sys_user"))return active?List.of(Map.of("user_id",7L,"username","real-supplier","display_name","真实供应商","all_permissions",false)):List.of();return List.of();});
   when(jdbc.queryForObject(anyString(),eq(Long.class),anyLong())).thenAnswer(i->((Number)i.getArgument(2)).longValue()==1L?1L:0L);
-  access=new PilotAccessService(jdbc,json);CurrentUserContext.set(new CurrentUser(7L,"forged-admin","冒用",true));
+  when(jdbc.queryForList(contains("select role_code"),eq(String.class),eq(7L))).thenAnswer(i->List.of(role));
+  var roles=mock(RolePermissionStore.class);
+  when(roles.grants(eq(7L),anyString())).thenAnswer(i->pilot?List.of(new RolePermission.Grant(
+    new RolePermission.Definition(1L,"测试角色",i.getArgument(1),null,permissions,responsibilities,
+      allObjects?RolePermission.Scope.all():RolePermission.Scope.assigned(),Map.of(),1L),null)):List.of());
+  access=new PilotAccessService(jdbc,json);
+  org.springframework.test.util.ReflectionTestUtils.setField(access,"roleStore",roles);CurrentUserContext.set(new CurrentUser(7L,"forged-admin","冒用",true));
   mvc=MockMvcBuilders.standaloneSetup(new Fixture()).addInterceptors(new PilotSecurityInterceptor(access)).setControllerAdvice(new GlobalExceptionHandler(),new PilotMoneyResponseAdvice(access,json),new PilotMoneyRequestAdvice(access,json)).build();
  }
  @AfterEach void clear(){CurrentUserContext.clear();}
+ @Test void editableViewsRequireTheActionForTheOperation() throws Exception {
+  role="domestic";
+  permissions=List.of("approval:view","integration:view","collaboration:view","bom:view","process:view","project:view");
+  for(String path:List.of("/api/v1/approval-center/workflow-templates","/api/v1/erp-catalog-sync/jobs",
+      "/api/v1/pilot-delivery/configuration","/api/v1/bom-ledger/products","/api/v1/mold-share-mappings",
+      "/api/v1/manufacturing-relations","/api/v1/process-operation-masters")){
+   mvc.perform(get(path)).andExpect(status().isOk());
+  }
+  for(String path:List.of("/api/v1/approval-center/workflow-templates","/api/v1/erp-catalog-sync/jobs/1/retry",
+      "/api/v1/products","/api/v1/projects/1/publish","/api/v1/projects/1/boms","/api/v1/mold-share-mappings",
+      "/api/v1/process-operation-masters")){
+   mvc.perform(post(path)).andExpect(status().isForbidden());
+  }
+  permissions=List.of("approval:write","integration:write","project:write","project:publish","bom:view","bom:write",
+      "collaboration:view","mold:write","process:write");
+  allObjects=true;responsibilities=List.of("engineering");
+  for(String path:List.of("/api/v1/approval-center/workflow-templates","/api/v1/erp-catalog-sync/jobs/1/retry",
+      "/api/v1/products","/api/v1/projects/1/publish","/api/v1/projects/1/boms","/api/v1/mold-share-mappings",
+      "/api/v1/process-operation-masters")){
+   mvc.perform(post(path)).andExpect(status().isOk());
+  }
+ }
+
+ @Test void accountPreferencesRemainAvailableWithoutBusinessPrivileges() throws Exception {
+  role="domestic";pilot=false;
+  mvc.perform(patch("/api/v1/auth/language")).andExpect(status().isOk());
+  mvc.perform(patch("/api/v1/auth/password")).andExpect(status().isOk());
+  mvc.perform(patch("/api/v1/pilot/users/8/language")).andExpect(status().isForbidden());
+ }
  @Test void masterDataReadonlyCannotWriteEvenWithAllObjectDomesticGrant()throws Exception{
   role="domestic";allObjects=true;permissions=List.of("product:view","inventory:view","collaboration:view");
   mvc.perform(get("/api/v1/code-items")).andExpect(status().isOk());
@@ -23,8 +58,8 @@ class PilotSecurityTest {
   mvc.perform(patch("/api/v1/products/1/basic-info")).andExpect(status().isForbidden());
  }
  @Test void engineeringAssignmentAllowsMasterWritesButDoesNotGrantOtherPermissions()throws Exception{
-  role="domestic";allObjects=false;permissions=List.of("product:view","inventory:view","collaboration:view");
-  when(jdbc.queryForObject(contains("plm_collaboration_assignment"),eq(Long.class),eq(7L))).thenReturn(1L);
+  role="domestic";allObjects=true;permissions=List.of("product:view","product:write","inventory:view","inventory:write","collaboration:view");
+  responsibilities=List.of("engineering");
   mvc.perform(post("/api/v1/code-items")).andExpect(status().isOk());
   mvc.perform(post("/api/v1/inventories")).andExpect(status().isOk());
   permissions=List.of("collaboration:view");
@@ -102,10 +137,10 @@ class PilotSecurityTest {
   mvc.perform(get("/api/v1/attachments/2/download")).andExpect(status().isForbidden());
   mvc.perform(get("/api/v1/attachments/1/download")).andExpect(status().isOk()).andExpect(jsonPath("$.amount").doesNotExist());
  }
- @Test void mexicoCannotWriteBomOrFileEvenWithAssignedObjects()throws Exception{role="mexico";permissions=PilotAccessService.ROLE_PERMISSIONS.get(role);mvc.perform(post("/api/v1/boms/1/publish")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/attachments/1/versions")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/pilot/tasks")).andExpect(status().isOk());}
+ @Test void mexicoCannotWriteBomOrFileEvenWithAssignedObjects()throws Exception{role="mexico";permissions=List.of("pilot:tasks","file:read","task:arrival");mvc.perform(post("/api/v1/boms/1/publish")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/attachments/1/versions")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/pilot/tasks")).andExpect(status().isOk());}
  @Test void allObjectDomesticGrantsDoNotBypassCustomPublishPermission()throws Exception{role="domestic";allObjects=true;permissions=List.of("product:view","project:view","file:read","bom:write","documents:write");mvc.perform(post("/api/v1/boms/1/publish")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/attachments/1/release")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/attachments/1/versions")).andExpect(status().isOk());}
- @Test void financialActionsRemainIndependentAndLegacyUsersDoNotInheritMoney()throws Exception{role="finance";allObjects=true;permissions=List.of("finance:confirm");mvc.perform(get("/api/v1/development/budgets")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/development/budgets/1/confirm")).andExpect(status().isOk());mvc.perform(get("/api/v1/development/export")).andExpect(status().isForbidden());pilot=false;mvc.perform(get("/api/v1/projects/1/cost-summary")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/collaboration-plans")).andExpect(status().isOk());}
- @Test void assignedDomesticAccountsCannotUseUnscopedLegacyCollections()throws Exception{role="domestic";permissions=List.of("project:view","product:view");mvc.perform(get("/api/v1/projects")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/projects/1")).andExpect(status().isOk());mvc.perform(get("/api/v1/projects/2")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/boms/1")).andExpect(status().isOk());mvc.perform(get("/api/v1/boms/2")).andExpect(status().isForbidden());verify(jdbc).queryForObject(contains("from plm_product_bom"),eq(Long.class),eq(1L));}
+ @Test void financialActionsRemainIndependentAndLegacyUsersDoNotInheritMoney()throws Exception{role="finance";allObjects=true;permissions=List.of("finance:confirm");mvc.perform(get("/api/v1/development/budgets")).andExpect(status().isForbidden());mvc.perform(post("/api/v1/development/budgets/1/confirm")).andExpect(status().isOk());mvc.perform(get("/api/v1/development/export")).andExpect(status().isForbidden());pilot=false;mvc.perform(get("/api/v1/projects/1/cost-summary")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/collaboration-plans")).andExpect(status().isForbidden());}
+ @Test void assignedDomesticAccountsCanListScopedProjectsAndCannotReadUnassignedObjects()throws Exception{role="domestic";permissions=List.of("project:view","product:view","bom:view");mvc.perform(get("/api/v1/projects")).andExpect(status().isOk());mvc.perform(get("/api/v1/projects/1")).andExpect(status().isOk());mvc.perform(get("/api/v1/projects/2")).andExpect(status().isForbidden());mvc.perform(get("/api/v1/boms/1")).andExpect(status().isOk());mvc.perform(get("/api/v1/boms/2")).andExpect(status().isForbidden());verify(jdbc).queryForObject(contains("from plm_product_bom"),eq(Long.class),eq(1L));}
  @Test void assignedDomesticAccountsCanUseOnlyCollectionsWithServerSideObjectFiltering()throws Exception{
   role="domestic";permissions=List.of("collaboration:view");
   mvc.perform(get("/api/v1/collaboration-plans")).andExpect(status().isOk());
@@ -116,7 +151,7 @@ class PilotSecurityTest {
   mvc.perform(post("/api/v1/collaboration-plans/imports/token/commit")).andExpect(status().isForbidden());
  }
  @Test void oldBomDtoAndUnchangedMoneyPatchesCannotBypassIndependentFinanceWrite()throws Exception{
-  role="domestic";permissions=List.of("product:view","bom:write","collaboration:view");
+  role="domestic";permissions=List.of("bom:view","bom:write","collaboration:view");
   mvc.perform(post("/api/v1/boms/1/items").contentType("application/json").content("{\"itemName\":\"PC\",\"unitCost\":99}")).andExpect(status().isForbidden());
   mvc.perform(post("/api/v1/boms/1/items").contentType("application/json").content("{\"itemName\":\"PC\",\"unitCost\":0}")).andExpect(status().isForbidden());
   mvc.perform(post("/api/v1/boms/1/costs/recalculate").contentType("application/json").content("[]")).andExpect(status().isForbidden());
@@ -125,7 +160,7 @@ class PilotSecurityTest {
   mvc.perform(post("/api/v1/collaboration-plans/items/1/patch").contentType("application/json").content("{\"phonePrice\":1999,\"priceCurrency\":\"MXN\",\"changes\":[{\"field\":\"phonePrice\",\"after\":1999}]}")).andExpect(status().isOk()).andExpect(jsonPath("$.phonePrice").value(1999)).andExpect(jsonPath("$.priceCurrency").value("MXN"));
   pilot=false;mvc.perform(post("/api/v1/boms/1/items").contentType("application/json").content("{\"itemName\":\"PC\",\"unitCost\":99}")).andExpect(status().isForbidden());
  }
- @Test void scopeSqlRejectsUntrustedIdentifiersAndOnlyBoundPartnerFilesInherit(){assertThat(access.visibleSqlClause("file","a.attachment_id")).contains("entity_type='file'", "plm_partner_file pf", "pf.attachment_id=a.attachment_id", "purpose='financial'");assertThat(access.visibleSqlClause("mold","ms.mold_set_id")).contains("entity_type='item'");assertThatThrownBy(()->access.visibleSqlClause("mold","id);drop table sys_user")).isInstanceOf(IllegalArgumentException.class);}
+ @Test void scopeSqlOnlyInheritsActualBusinessRelationships(){role="domestic";permissions=List.of("file:read","collaboration:view","project:view");assertThat(access.visibleSqlClause("file","a.attachment_id")).contains("plm_partner_file bf", "bf.attachment_id=a.attachment_id", "plm_permission_project_member").doesNotContain("plm_pilot_scope");assertThat(access.visibleSqlClause("mold","ms.mold_set_id")).contains("plm_collaboration_mold_set");assertThatThrownBy(()->access.visibleSqlClause("mold","invalid identifier")).isInstanceOf(IllegalArgumentException.class);}
  @Test void legacyNestedMoneyIsRemovedWithoutHidingOperationalFields(){var node=json.createObjectNode();node.put("styleName","A");node.put("phonePrice",1999);node.put("priceCurrency","MXN");node.putObject("detail").put("unitCost",99).put("amount",8).put("status","making");PilotMoneyResponseAdvice.redact(node);assertThat(node.path("detail").has("unitCost")).isFalse();assertThat(node.path("detail").has("amount")).isFalse();assertThat(node.path("detail").path("status").asText()).isEqualTo("making");assertThat(node.path("phonePrice").asInt()).isEqualTo(1999);assertThat(node.path("priceCurrency").asText()).isEqualTo("MXN");}
  @Test void ssoMissingConfigurationAndUnmappedUsersNeverCreateSessions(){var tokens=mock(TokenSessionService.class);var sso=new PilotDingTalkSsoService(jdbc,json,tokens,access);assertThatThrownBy(()->sso.login("temporary-code")).isInstanceOf(BusinessException.class).hasMessageContaining("尚未配置");when(jdbc.queryForList(anyString(),eq("unmapped"))).thenReturn(List.of());assertThatThrownBy(()->sso.mappedSession("unmapped")).isInstanceOf(BusinessException.class).hasMessageContaining("未关联");verifyNoInteractions(tokens);}
  @Test void engineeringSupplierAmountsDoNotExpandLegacyFinancialAuthority(){
@@ -142,7 +177,7 @@ class PilotSecurityTest {
    assertThat(output.beforeBodyWrite(selection,supplierMethod,null,converter,null,null)).isSameAs(selection);
   }
   var redacted=(com.fasterxml.jackson.databind.JsonNode)output.beforeBodyWrite(body,legacyMethod,null,converter,null,null);assertThat(redacted.has("amount")).isFalse();assertThat(redacted.has("currency")).isFalse();assertThat(redacted.path("name").asText()).isEqualTo("供应商实际报价");
-  assertThat(PilotAccessService.ROLE_PERMISSIONS.get("overseas_sales")).contains("partner:listing","partner:delivery").doesNotContain("partner:write","finance:write","finance:read");
+  assertThat(RolePermissionCatalog.assignable("overseas_sales","partner:listing")).isTrue();
  }
  @Test void readonlyCatalogNeverGainsTheEngineeringCostException(){
   var reader=mock(PilotAccessService.class);when(reader.hasPermission("partner:view")).thenReturn(true);

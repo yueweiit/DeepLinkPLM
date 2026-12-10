@@ -10,6 +10,7 @@ public class ProductReleaseGateCheckVO {
 
     private Long projectId;
     private Long productId;
+    private Boolean canManageLifecycle;
     private Boolean passed;
     private Boolean blocking;
     private Boolean confirmRequired;

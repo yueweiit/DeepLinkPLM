@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.pilotdelivery;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
@@ -88,7 +89,7 @@ class PilotDeliveryLocalIntegrationTest {
         assertThat(data.get("files/"+revision+"/drawing-V2.step")).isEqualTo(original);assertThat(data.get("files/"+pdf+"/drawing.pdf")).isEqualTo(original);
         var manifest=json.readTree(data.get("manifest.json"));for(var file:manifest.path("files")){byte[] bytes=data.get(file.path("path").asText());assertThat(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))).isEqualTo(file.path("sha256").asText());}assertThat(jdbc.queryForObject("select count(*) from plm_inventory",Long.class)).isEqualTo(baseInventory);
         jdbc.update("update plm_attachment set deleted_flag=1 where attachment_id=?",attachment);clearInvocations(storage);assertThatThrownBy(()->exports.export(trial,null)).hasMessageContaining("族根");verifyNoInteractions(storage);jdbc.update("update plm_attachment set deleted_flag=0 where attachment_id=?",attachment);
-        long auditor=next("sys_user","user_id");String auditorName=tag+"-auditor";jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,department_name,password_hash,status,all_permissions,created_by,updated_by) values(?,?,?,?,?,?,'QA','unused-test-password','active',false,?,?)",auditor,auditorName,"回滚导出审计账号",auditorName,auditorName,"回滚导出审计账号",admin.username(),admin.username());jdbc.update("insert into plm_pilot_account(user_id,role_code,permissions,all_objects,created_by,updated_by) values(?,'finance','[\"finance:export\"]'::jsonb,false,?,?)",auditor,admin.username(),admin.username());for(long project:List.of(platform,selected))jdbc.update("insert into plm_pilot_scope(user_id,entity_type,entity_id) values(?,'product',?)",auditor,project);
+        long auditor=next("sys_user","user_id");String auditorName=tag+"-auditor";jdbc.update("insert into sys_user(user_id,user_code,user_name,login_name,username,display_name,department_name,password_hash,status,all_permissions,created_by,updated_by) values(?,?,?,?,?,?,'QA','unused-test-password','active',false,?,?)",auditor,auditorName,"回滚导出审计账号",auditorName,auditorName,"回滚导出审计账号",admin.username(),admin.username());grant(jdbc,auditor,"internal",List.of("finance:export"),List.of(),false);for(long project:List.of(platform,selected))include(jdbc,auditor,"product",project);
         clearInvocations(storage);CurrentUserContext.set(new CurrentUser(auditor,tag+"-auditor","回滚导出审计账号",false));assertThatThrownBy(()->exports.export(trial,null)).hasMessageContaining("未授权");verifyNoInteractions(storage);CurrentUserContext.set(admin);
     }
 }

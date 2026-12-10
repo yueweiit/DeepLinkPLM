@@ -64,8 +64,8 @@ class ProductDesignReadinessTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false, false", "true, false", "true, true"})
-    void savingInitiationOnlyClearsStoredCostForFinanceEditors(boolean canReadCost, boolean canEditCost) {
+    @CsvSource({"false, false, false", "true, false, false", "true, true, false", "true, true, true"})
+    void savingInitiationOnlyClearsStoredCostForFinanceEditors(boolean canReadCost, boolean canEditCost, boolean otherProjectOnly) {
         var state = new LinkedHashMap<String, Object>();
         var cost = new BigDecimal("15.50");
         state.put("version", 1L);
@@ -73,17 +73,19 @@ class ProductDesignReadinessTest {
         product(state);
         when(access.hasPermission("finance:read")).thenReturn(canReadCost);
         when(access.hasPermission("finance:write")).thenReturn(canEditCost);
+        when(access.usesRoleScopes()).thenReturn(otherProjectOnly);
 
         var submitted = profile(List.of(), 7L);
         var plan = Map.<String, Object>of("method", "supplier", "needsMold", true);
         service.saveDesignDraft(42, new DevelopmentModels.DesignDraftInput(submitted, plan));
 
-        var expectedCost = canEditCost ? null : cost;
+        boolean editThisProject = canEditCost && !otherProjectOnly;
+        var expectedCost = editThisProject ? null : cost;
         assertThat(DevelopmentWorkflowStore.map(state.get("profileDraft")))
             .containsEntry("requirements", submitted.requirements())
             .containsEntry("targetCost", expectedCost)
-            .containsEntry("currency", canEditCost ? null : "USD")
-            .containsEntry("costUnit", canEditCost ? null : "每件");
+            .containsEntry("currency", editThisProject ? null : "USD")
+            .containsEntry("costUnit", editThisProject ? null : "每件");
         verify(store).save(42L, state);
         verify(jdbc).update(startsWith("update plm_product set"), eq(submitted.productName()), eq(submitted.model()),
             eq(submitted.requirements()), eq(expectedCost), isNull(), eq(7L), eq("产品开发负责人"), eq(42L));

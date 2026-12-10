@@ -67,12 +67,16 @@ public class CollaborationService {
     }
     Set<String> groups(CurrentUser actor) {
         if(actor.allPermissions()) return new LinkedHashSet<>(GROUPS);
-        return new LinkedHashSet<>(jdbc.queryForList("select field_group from plm_collaboration_assignment where user_id=?",String.class,actor.userId()));
+        return access.fieldGroups();
     }
     void requireGroup(CurrentUser actor,String group) {
         if(!groups(actor).contains(group)) throw new BusinessException(40103,"没有该字段组的填写权限："+group);
     }
-    private void admin(CurrentUser actor) {if(!actor.allPermissions()) throw new BusinessException(40103,"仅管理员可以配置协作职责");}
+    private void requireGroupOn(CurrentUser actor,String group,String type,long id) {
+        requireGroup(actor,group);
+        if(access.usesRoleScopes()&&!access.canFill(group,type,id))
+            throw new BusinessException(40103,"当前对象没有该字段组的填写权限："+group);
+    }
     public PageVO<Map<String,Object>> page(Query query) {read();if(query.getProjectId()!=null)access.requireProduct(query.getProjectId());if(!Set.of("market","delivery","production").contains(query.getView())) throw invalid("请选择协作资料视图");query.setMoldLedger(query.getView().equals("delivery"));var page=repository.page(query,groups(actor()),scope(query));protectQuote(page.getContent());return page;}
     public PageVO<Map<String,Object>> moldPage(Query query) {
         read();if(query.getProjectId()!=null)access.requireProduct(query.getProjectId());if(query.getView().equals("master")) {
@@ -111,7 +115,7 @@ public class CollaborationService {
             List<CellChange> changes=new ArrayList<>();changes.add(new CellChange("moldName",json.nullNode(),json.valueToTree(dto.moldName()),"新增模具档案"));
             if(dto.engravedCode()!=null) changes.add(new CellChange("engravedCode",json.nullNode(),json.valueToTree(dto.engravedCode()),"保留原实物刻码，待确认"));
             if(dto.brandId()!=null) changes.add(new CellChange("brandId",json.nullNode(),json.valueToTree(dto.brandId()),"明确选择品牌资料"));
-            var result=saveRow(actor,groups(actor),new RowPatch("item",id,changes),request);
+            var result=saveRow(actor,groups(actor),new RowPatch("item",id,changes),request,"collaboration:view");
             if(!result.status().equals("saved")) throw invalid(result.message());return result.row();
         });
     }
@@ -122,9 +126,10 @@ public class CollaborationService {
         }
         return save(dto,request);
     }
-    public Map<String,Object> options() {
-        read();CurrentUser actor=actor();Set<String> allowed=groups(actor);
-        return Map.of("productLines",repository.productLines(access.visibleSqlClause("product","p.product_id")),"itemFields",ITEM,"moldFields",MOLD,
+    public Map<String,Object> options() {return optionsFor("collaboration:view");}
+    Map<String,Object> optionsFor(String action) {
+        access.requireDomesticView();access.requirePermission(action);CurrentUser actor=actor();Set<String> allowed=groups(actor);
+        return Map.of("productLines",repository.productLines(access.visibleSqlClauseFor(action,"product","p.product_id")),"itemFields",ITEM,"moldFields",MOLD,
             "writableGroups",allowed,"administrator",actor.allPermissions(),"userId",actor.userId(),
             "users",repository.users().stream().map(u->Map.of("userId",u.get("userId"),"username",u.get("username"),"displayName",Objects.toString(u.get("displayName"),u.get("username").toString()))).toList());
     }
@@ -152,6 +157,11 @@ public class CollaborationService {
             Object notes=normalise(field("item","notes"),json.valueToTree(dto.notes()));
             if(brand==null) brand=brandFromModel(model);
             validateLine(dto.productLineId());requireNewLine(dto.productLineId());
+            if(access.usesRoleScopes()){
+                String group=market?"market":"engineering";
+                if(dto.productLineId()!=null)requireGroupOn(actor,group,"product",dto.productLineId());
+                else if(!access.canFillUnscoped(group))throw invalid("请选择可维护的产品平台");
+            }
             Long phoneId=dto.phoneModelCodeItemId()!=null?dto.phoneModelCodeItemId():resolveLegacyPhoneCode(code,model);
             String linkedCode=validatePhoneLink(phoneId,true);
             requireCodeBrand(dto.brandId(),phoneId);
@@ -169,14 +179,14 @@ public class CollaborationService {
         });
     }
     public Map<String,Object> createMoldSet(long itemId,CreateMoldSet dto,HttpServletRequest request) {
-        read();CurrentUser actor=actor();requireGroup(actor,"engineering");access.requireItem(itemId);
+        read();CurrentUser actor=actor();requireGroupOn(actor,"engineering","item",itemId);access.requireItem(itemId);
         if(!dto.existingPhysical())throw invalid("新制作或重新开模须先发起PLM开模申请；此入口只登记已有实物");
         if(dto.reason()==null||dto.reason().isBlank())throw invalid("登记已有实物须填写清点、历史凭证或其他事实依据");
         return registerSet(itemId,dto,request,actor,"已有实物登记依据："+dto.reason().strip());
     }
     /** Existing reviewed historical import is the sole internal compatibility caller. */
     Map<String,Object> importMoldSet(long itemId,CreateMoldSet dto,HttpServletRequest request) {
-        read();CurrentUser actor=actor();requireGroup(actor,"engineering");access.requireItem(itemId);
+        read();CurrentUser actor=actor();requireGroupOn(actor,"engineering","item",itemId);access.requireItem(itemId);
         return registerSet(itemId,dto,request,actor,"历史导入登记；原始来源及核对依据见导入批次");
     }
     private Map<String,Object> registerSet(long itemId,CreateMoldSet dto,HttpServletRequest request,CurrentUser actor,String registrationBasis) {
@@ -214,9 +224,12 @@ public class CollaborationService {
         });
     }
     public List<RowResult> save(BatchSave dto,HttpServletRequest request) {
+        return save(dto,request,"collaboration:view");
+    }
+    List<RowResult> save(BatchSave dto,HttpServletRequest request,String action) {
         CurrentUser actor=actor();Set<String> allowed=groups(actor);List<RowResult> results=new ArrayList<>();
         for(RowPatch row:dto.rows()) {
-            try {results.add(new TransactionTemplate(transactionManager).execute(tx->saveRow(actor,allowed,row,request)));}
+            try {results.add(new TransactionTemplate(transactionManager).execute(tx->saveRow(actor,allowed,row,request,action)));}
             catch(BusinessException e) {results.add(new RowResult(row.entityType(),row.id(),e.getCode()==40103?"forbidden":"invalid",e.getMessage(),List.of(),null));}
             catch(org.springframework.dao.DataIntegrityViolationException e) {results.add(new RowResult(row.entityType(),row.id(),"invalid","关联或数据约束冲突，请刷新核对",List.of(),null));}
         }
@@ -236,7 +249,7 @@ public class CollaborationService {
                                          String reason,LockedRowPrecondition precondition,HttpServletRequest request) {
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("CRM date save requires an enclosing transaction");
-        access.requireDomesticView();access.requirePermission("schedule:write");access.requireMold(id);
+        access.requireDomesticView();access.requireActionOn("schedule:write","mold",id);
         if(dates==null||dates.isEmpty()||!Set.of("actualMexicoArrivalDate","plannedAcceptanceDate","plannedProductionDate").containsAll(dates.keySet()))
             throw invalid("CRM 仅可修改实际抵墨、计划验收和计划试模量产");
         if(reason==null||reason.isBlank()||precondition==null)throw invalid("缺少修改原因或保存前置条件");
@@ -251,10 +264,11 @@ public class CollaborationService {
             if(!same(current.get(entry.getKey()),after))changes.add(new CellChange(entry.getKey(),json.valueToTree(current.get(entry.getKey())),entry.getValue(),reason));
         }
         if(changes.isEmpty())return new RowResult("mold_set",id,"saved","数据未变化",List.of(),current);
-        return saveRow(actor,allowed,new RowPatch("mold_set",id,changes),request);
+        return saveRow(actor,allowed,new RowPatch("mold_set",id,changes),request,"schedule:write");
     }
-    private RowResult saveRow(CurrentUser actor,Set<String> allowed,RowPatch patch,HttpServletRequest request) {
-        requireRecord(patch.entityType(),patch.id());
+    private RowResult saveRow(CurrentUser actor,Set<String> allowed,RowPatch patch,HttpServletRequest request,String action) {
+        String objectType=patch.entityType().equals("item")?"item":"mold";
+        access.requireActionOn(action,objectType,patch.id());
         if(patch.entityType().equals("mold_set")) workflow.lockExecution(patch.id());
         lock(patch.entityType(),patch.id());Map<String,Object> current=repository.row(patch.entityType(),patch.id());
         if(patch.entityType().equals("item")&&patch.changes().stream().anyMatch(c->c.field().equals("compatiblePhones")))
@@ -262,11 +276,20 @@ public class CollaborationService {
         long itemId=((Number)current.get("itemId")).longValue();
         Map<String,Object> next=new LinkedHashMap<>(current);List<Map<String,Object>> conflicts=new ArrayList<>();
         Set<String> seen=new HashSet<>();String reason="";
+        boolean scoped=access.usesRoleScopes();
+        String writeAction=action.equals("collaboration:view")?"mold:write":action;
         for(CellChange change:patch.changes()) {
             Field f=field(patch.entityType(),change.field());
             if(!seen.add(f.key())) throw invalid("同一字段不能重复提交");
-            if(f.group().equals("finance")) {if(f.key().equals("quoteConfirmed")) access.requireFinanceConfirm();else access.requireFinanceWrite();}
-            else if(!allowed.contains(f.group())&&!(f.key().equals("brandId")&&allowed.contains("market"))) throw new BusinessException(40103,"没有填写权限："+f.label());
+            if(f.group().equals("finance")) {
+                if(scoped)access.requireActionOn(f.key().equals("quoteConfirmed")?"finance:confirm":"finance:write",objectType,patch.id());
+                else if(f.key().equals("quoteConfirmed")) access.requireFinanceConfirm();
+                else access.requireFinanceWrite();
+            } else {
+                String group=f.key().equals("brandId")&&allowed.contains("market")?"market":f.group();
+                if(!allowed.contains(group)||scoped&&!access.canFillFor(writeAction,group,objectType,patch.id()))
+                    throw new BusinessException(40103,"没有填写权限："+f.label());
+            }
             Object before=normalise(f,change.before());Object after=normalise(f,change.after());
             Object stored=f.kind().equals("compatibilities")?normalise(f,json.valueToTree(current.get(f.key()))):current.get(f.key());
             if(!same(stored,before)) {
@@ -316,7 +339,7 @@ public class CollaborationService {
                 if(jdbc.queryForObject("select count(*) from sys_user where user_id=? and deleted_flag=0 and status='active'",Long.class,next.get("ownerUserId"))==0) throw invalid("请选择有效账号作为模具负责人");
             }
             if(workflow.isPaused(patch.id())) MoldExecutionPolicy.validate(current,next,patch.changes(),MoldSchedulePolicy.today());
-            validateParts(actor,current,next,patch.changes());
+            validateParts(patch.id(),current,next,patch.changes());
             MoldScheduleTypes.validate(current,next,patch.changes());
             for(String key:List.of("logisticsOwnerUserId","mexicoOwnerUserId","productionOwnerUserId")) {
                 if(seen.contains(key)&&next.get(key)!=null&&jdbc.queryForObject("select count(*) from sys_user where user_id=? and deleted_flag=0 and status='active'",Long.class,next.get(key))==0) throw invalid("请选择有效账号作为排程负责人");
@@ -358,7 +381,7 @@ public class CollaborationService {
         List<CellChange> derived=new ArrayList<>();
         if(seen.contains("brandId")&&!same(current.get("brandId"),next.get("brandId"))&&next.get("brandId")!=null) phones.validateBrand((Long)next.get("brandId"));
         if(Boolean.TRUE.equals(current.get("engravedCodeConfirmed"))&&(!same(current.get("engravedCode"),next.get("engravedCode"))||!Boolean.TRUE.equals(next.get("engravedCodeConfirmed")))) {
-            if(!actor.allPermissions()) throw new BusinessException(40103,"已确认实物刻码锁定，仅管理员可更正录入错误");
+            access.requireActionOn("mold:correct-engraving","item",patch.id());
             if(patch.changes().stream().filter(c->Set.of("engravedCode","engravedCodeConfirmed").contains(c.field())).anyMatch(c->c.reason()==null||c.reason().isBlank())) throw invalid("更正已确认原刻码须填写录入错误原因");
         }
         if(next.get("engravedCodeConfirmed")==null) throw invalid("原刻码确认状态不能为空");
@@ -463,7 +486,7 @@ public class CollaborationService {
         } else if(value instanceof Collection<?> rows) rows.forEach(this::redactQuote);
     }
     private PageVO<Map<String,Object>> protectHistory(PageVO<Map<String,Object>> page) {protectQuote(page.getContent());return page;}
-    private void validateParts(CurrentUser actor,Map<String,Object> current,Map<String,Object> next,List<CellChange> changes) {
+    private void validateParts(long moldSetId,Map<String,Object> current,Map<String,Object> next,List<CellChange> changes) {
         for(String prefix:List.of("pc","tpu")) {
             String status=Objects.toString(next.get(prefix+"AcceptanceStatus"),"pending");
             Object arrived=next.get(prefix+"FactoryArrivalDate"),accepted=next.get(prefix+"AcceptanceDate");
@@ -474,7 +497,7 @@ public class CollaborationService {
             Object masterId=next.get(prefix+"MoldCodeId"),raw=next.get(prefix+"OriginalMoldCode"),inventoryId=next.get(prefix+"InventoryId");
             if(Boolean.TRUE.equals(current.get("engravedCodeConfirmed"))) for(String key:List.of(prefix+"MoldCodeId",prefix+"OriginalMoldCode")) {
                 if(!same(current.get(key),next.get(key))) {
-                    if(!actor.allPermissions()) throw new BusinessException(40103,"已确认实物刻码固定保留，只有管理员可更正录入错误");
+                    access.requireActionOn("mold:correct-engraving","mold",moldSetId);
                     if(changes.stream().filter(c->c.field().equals(key)).noneMatch(c->c.reason()!=null&&!c.reason().isBlank())) throw invalid("更正已确认原刻码须说明录入错误原因；不会改变实物刻码");
                 }
             }
@@ -492,7 +515,7 @@ public class CollaborationService {
         }
     }
     public Map<String,Object> linkProjects(long itemId,LinkProjects dto,HttpServletRequest request) {
-        read();CurrentUser actor=actor();requireGroup(actor,"market");access.requireItem(itemId);
+        read();CurrentUser actor=actor();requireGroupOn(actor,"market","item",itemId);access.requireItem(itemId);
         return new TransactionTemplate(transactionManager).execute(tx-> {
             lock("item",itemId);Map<String,Object> item=repository.row("item",itemId);
             List<Long> currentIds=((List<Map<String,Object>>)item.get("projects")).stream().map(p->((Number)p.get("projectId")).longValue()).sorted().toList();
@@ -542,57 +565,15 @@ public class CollaborationService {
             log(actor,itemId,"COLLABORATION_LINK",ids,request);return repository.row("item",itemId);
         });
     }
-    public Map<String,Object> assignments() {
-        CurrentUser actor=actor();admin(actor);
-        return Map.of("groups",assignmentMap(),"users",repository.users());
-    }
-    public List<Map<String,Object>> accounts() {admin(actor());return repository.users();}
+    public List<Map<String,Object>> accounts() {access.requirePermission("pilot:admin");return repository.users();}
     public Map<String,Object> initialiseExplicitBrands(HttpServletRequest request) {
-        admin(actor());List<RowPatch> changes=new ArrayList<>();
+        access.requirePermission("admin:import");List<RowPatch> changes=new ArrayList<>();
         for(Map<String,Object> row:repository.previewRows("item")) {
             if(row.get("brand")!=null) continue;String brand=brandFromModel(Objects.toString(row.get("compatibleModels"),null));
             if(brand!=null) changes.add(new RowPatch("item",((Number)row.get("itemId")).longValue(),List.of(new CellChange("brand",json.nullNode(),json.valueToTree(brand),"根据型号名称中的明确品牌初始化；不改动已有品牌或历史项目"))));
         }
         List<RowResult> results=changes.isEmpty()?List.of():save(new BatchSave(changes),request);
         return Map.of("updated",results.stream().filter(r->r.status().equals("saved")).count(),"notSaved",results.stream().filter(r->!r.status().equals("saved")).count());
-    }
-    private Map<String,List<Long>> assignmentMap() {
-        Map<String,List<Long>> assignments=new LinkedHashMap<>();GROUPS.forEach(g->assignments.put(g,new ArrayList<>()));
-        jdbc.queryForList("select field_group,user_id from plm_collaboration_assignment order by field_group,user_id")
-            .forEach(row->assignments.get(row.get("field_group").toString()).add(((Number)row.get("user_id")).longValue()));
-        return assignments;
-    }
-    public Map<String,Object> saveAssignments(Assignments dto,HttpServletRequest request) {
-        CurrentUser actor=actor();admin(actor);
-        return new TransactionTemplate(transactionManager).execute(tx-> {
-            jdbc.queryForObject("select pg_advisory_xact_lock(610091001)",(rs,n)->true);
-            Map<String,List<Long>> before=assignmentMap();
-            if(!normalAssignment(before).equals(normalAssignment(dto.before()))) throw invalid("职责配置已被其他管理员修改，请刷新后重新配置");
-            Map<String,List<Long>> next=normalAssignment(dto.groups());
-            Set<Long> active=new HashSet<>(repository.users().stream().map(u->((Number)u.get("userId")).longValue()).toList());
-            if(next.values().stream().flatMap(List::stream).anyMatch(id->!active.contains(id))) throw invalid("只能分配给有效的真实账号");
-            Set<Long> changedUsers=new TreeSet<>();
-            for(String group:GROUPS) {
-                Set<Long> previous=new HashSet<>(before.getOrDefault(group,List.of())),current=new HashSet<>(next.get(group));
-                previous.stream().filter(id->!current.contains(id)).forEach(changedUsers::add);
-                current.stream().filter(id->!previous.contains(id)).forEach(changedUsers::add);
-            }
-            jdbc.update("delete from plm_collaboration_assignment");
-            next.forEach((g,ids)->ids.forEach(id->jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values(?,?)",g,id)));
-            if(!changedUsers.isEmpty()) {
-                List<Object> arguments=new ArrayList<>();arguments.add(actor.username());arguments.addAll(changedUsers);
-                jdbc.update("update plm_pilot_account set version_no=version_no+1,updated_at=now(),updated_by=? where user_id in ("+
-                    String.join(",",Collections.nCopies(changedUsers.size(),"?"))+")",arguments.toArray());
-            }
-            log(actor,0,"COLLABORATION_ASSIGNMENTS",Map.of("before",before,"after",next),request);
-            return Map.of("groups",next,"users",repository.users());
-        });
-    }
-    private Map<String,List<Long>> normalAssignment(Map<String,List<Long>> input) {
-        if(input.keySet().stream().anyMatch(g->!GROUPS.contains(g))) throw invalid("未知字段组");
-        Map<String,List<Long>> out=new LinkedHashMap<>();
-        for(String group:GROUPS) {List<Long> ids=input.getOrDefault(group,List.of());if(ids==null||ids.size()>100) throw invalid("账号列表无效");out.put(group,ids.stream().filter(Objects::nonNull).distinct().sorted().toList());}
-        return out;
     }
     private void validateLine(Long line) {
         if(line!=null&&jdbc.queryForObject("select count(*) from plm_product where product_id=? and deleted_flag=0 and product_type='product_line'",Long.class,line)==0) throw invalid("产品线不存在");
@@ -602,7 +583,8 @@ public class CollaborationService {
     }
     private void requireNewLine(Long line) {
         if(line!=null)com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(jdbc,"product",line);
-        if(access.isRestricted()&&!access.access().allObjects()&&line==null) throw new BusinessException(40103,"限定对象账号的新档案须选择已授权产品平台");
+        if(access.isRestricted()&&!access.access().allObjects()&&line==null
+            &&(!access.usesRoleScopes()||!access.canUseUnscoped("collaboration:view"))) throw new BusinessException(40103,"限定对象账号的新档案须选择已授权产品平台");
         if(line!=null) access.requireProduct(line);
     }
     private Long resolveLegacyPhoneCode(Object code,String model) {

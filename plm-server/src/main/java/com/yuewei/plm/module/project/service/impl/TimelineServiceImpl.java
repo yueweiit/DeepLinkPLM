@@ -31,6 +31,8 @@ public class TimelineServiceImpl implements TimelineService {
     private final AttachmentRepository attachmentRepository;
     private final MoldTransferExpressService moldTransferExpressService;
     private final RequirementFormRepository requirementFormRepository;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @Override
     public TimelineDetailVO getTimeline(Long projectId) {
@@ -175,11 +177,15 @@ public class TimelineServiceImpl implements TimelineService {
     }
 
     private int countDocuments(Long productId, String nodeCode) {
-        Long count = attachmentRepository.selectCount(new LambdaQueryWrapper<Attachment>()
+        var query = new LambdaQueryWrapper<Attachment>()
             .eq(Attachment::getOwnerObjectType, AttachmentOwnerTypeConstants.PRODUCT)
             .eq(Attachment::getOwnerObjectId, productId)
             .eq(Attachment::getTimelineNodeKey, nodeCode)
-            .eq(Attachment::getDeletedFlag, 0));
+            .eq(Attachment::getDeletedFlag, 0);
+        if (access!=null&&com.yuewei.plm.common.security.CurrentUserContext.get().isPresent()&&access.usesRoleScopes()) {
+            query.apply(access.visibleSqlClauseFor("file:read","file","plm_attachment.attachment_id"));
+        }
+        Long count=attachmentRepository.selectCount(query);
         return count == null ? 0 : count.intValue();
     }
 

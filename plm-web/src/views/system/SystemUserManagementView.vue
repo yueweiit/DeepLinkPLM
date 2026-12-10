@@ -1,110 +1,299 @@
 <script setup lang="ts">
-import { t as uiText } from '@/locales'
-
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useElementSize } from '@vueuse/core'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getSystemUsers, getSystemRoles, saveSystemUser, getSystemScopeOptions } from '@/api/modules/system'
-import PageContainer from '@/components/PageContainer/index.vue'
-import PhoneObjectIdSelect from '@/components/PhoneObjectSelect/IdSelect.vue'
-import type { PhoneObjectOption, ObjectPhone } from '@/components/PhoneObjectSelect/types'
-import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
-import type { PilotUser, PilotUserInput, PilotRoleDefinition, PilotEntity } from '@/types/pilot'
-import { pilotPermissionNames, pilotRoleNames } from '@/types/pilot'
 import { languages, normalizeLanguage, t } from '@/locales'
-import { saveUserLanguage } from '@/api/modules/pilot'
 import { useUserStore } from '@/stores/user'
+import PageContainer from '@/components/PageContainer/index.vue'
+import RoleScopePicker from './RoleScopePicker.vue'
+import { saveUserLanguage } from '@/api/modules/pilot'
+import {
+  accountTypeNames, assignedScope, getAccountRoles, getOrganizationAccounts, getRoleDefinitions,
+  isProtectedAccount, isProtectedRole, rolePermissionError, saveAccountConfiguration, type AccountIdentity, type AccountRoles,
+  type AccountType, type OrganizationAccount, type RoleDefinition, type RoleScope,
+} from '@/api/modules/rolePermissions'
+
 const userStore = useUserStore()
-const listElement=ref<HTMLElement|null>(null)
-const {width:listWidth}=useElementSize(listElement)
-const compact=computed(()=>listWidth.value>0&&listWidth.value<1000)
-const languageSaving = ref<number|null>(null)
-async function changeUserLanguage(user:PilotUser,event:Event){
- const select=event.target as HTMLSelectElement,language=normalizeLanguage(select.value),before=normalizeLanguage(user.preferredLanguage)
- select.value=before
- if(language===before)return
- languageSaving.value=user.userId
- try{const saved=await saveUserLanguage(user.userId,language,before);user.preferredLanguage=saved.preferredLanguage;if(userStore.profile?.userId===user.userId)await userStore.restore();ElMessage.success(t('language.saved'))}
- catch{ElMessage.error(t('language.saveFailed'))}
- finally{languageSaving.value=null}
-}
-const users=ref<PilotUser[]>([]),roles=ref<PilotRoleDefinition[]>([]),loading=ref(false),saving=ref(false),drawer=ref(false),keyword=ref(''),editing=ref<number|null>(null)
-watch(() => userStore.profile?.preferredLanguage, language => {
- const current = users.value.find(user => user.userId === userStore.profile?.userId)
- if (current) current.preferredLanguage = normalizeLanguage(language)
+const accounts = ref<OrganizationAccount[]>([])
+const roles = ref<RoleDefinition[]>([])
+const keyword = ref('')
+const department = ref('')
+const loading = ref(false)
+const saving = ref(false)
+const error = ref('')
+const editError = ref('')
+const rolesError = ref('')
+const drawerOpen = ref(false)
+const editing = ref<OrganizationAccount>()
+const password = ref('')
+const languageSaving = ref<number>()
+const rolesLoading = ref(false)
+const form = ref<AccountIdentity>(accountFields())
+const grants = ref<AccountRoles>()
+const selectedRoles = ref<number[]>([])
+const roleScopes = ref<Record<number, RoleScope>>({})
+const accountTypes: AccountType[] = ['internal', 'supplier', 'mexico', 'overseas_sales']
+let rolesRequest = 0
+
+const departments = computed(() => [...new Set(accounts.value.map(account => account.departmentName).filter(Boolean))].sort((a, b) => a.localeCompare(b)))
+const filtered = computed(() => {
+  const query = keyword.value.trim().toLowerCase()
+  return accounts.value.filter(account => (!department.value || account.departmentName === department.value)
+    && [account.username, account.displayName, account.departmentName].some(value => value?.toLowerCase().includes(query)))
 })
-const error=ref(''),scopeType=ref<PilotEntity>('mold'),scopeSearch=ref(''),scopeId=ref<number|null>(null),scopeOptions=ref<{id:number;label:string;phoneModels?:ObjectPhone[]}[]>([])
-const form=reactive<PilotUserInput>({username:'',displayName:'',departmentName:'',roleCode:'domestic',status:'active',allObjects:true,dingtalkUserId:'',permissions:[],fieldGroups:[],scopes:[],password:'',beforeVersion:null})
-const filtered=computed(()=>users.value.filter(u=>[u.username,u.displayName,u.departmentName].join(' ').toLowerCase().includes(keyword.value.trim().toLowerCase())))
-const administrator=computed(()=>form.roleCode==='administrator')
-const external=computed(()=>['supplier','mexico'].includes(form.roleCode))
-const currentRole=computed(()=>roles.value.find(r=>r.roleCode===form.roleCode))
-const rolePermissionOptions=computed(()=>[...(currentRole.value?.permissions||[]),...(currentRole.value?.optionalPermissions||[])])
-const groups:Record<string,string>={market:'市场',engineering:'工程',logistics:'物流',mexico:'墨西哥',production:'产量'}
-const entityNames:Record<string,string>={item:'协作档案',mold:'模具套',product:'产品项目',file:'文件附件',partner:'合作产品／销售／样品',customer:'客户',supplier_profile:'供应商'}
-const phoneScopeObjects=computed<PhoneObjectOption[]>(()=>scopeOptions.value.map(o=>({type:scopeType.value,id:o.id,name:o.label,code:`#${o.id}`,phoneModels:o.phoneModels||[]})))
-async function load(){loading.value=true;error.value='';try{[users.value,roles.value]=await Promise.all([getSystemUsers(),getSystemRoles()])}catch{error.value='真实账号加载失败，请重试'}finally{loading.value=false}}
-function setRole(){form.permissions=[...(currentRole.value?.permissions||[])];form.allObjects=!external.value;form.fieldGroups=administrator.value?Object.keys(groups):form.roleCode==='supplier'?['engineering','logistics']:form.roleCode==='mexico'?['mexico']:form.roleCode==='domestic'?['market','engineering','logistics','production']:[]}
-function open(user?:PilotUser){editing.value=user?.userId||null;Object.assign(form,{username:user?.username||'',displayName:user?.displayName||'',departmentName:user?.departmentName||'',roleCode:user?.allPermissions?'administrator':user?.roleCode||'domestic',status:user?.status||'active',allObjects:user?.allObjects??true,dingtalkUserId:user?.dingtalkUserId||'',permissions:[...(user?.permissions||[])],fieldGroups:[...(user?.fieldGroups||[])],scopes:user?.scopes.map(s=>({...s}))||[],password:'',beforeVersion:user?.version||null});if(administrator.value||!user?.roleCode)setRole();scopeId.value=null;scopeOptions.value=[];drawer.value=true}
-async function searchScopes(){scopeOptions.value=await getSystemScopeOptions(scopeType.value,scopeSearch.value)}
-function addScope(){if(scopeId.value&&!form.scopes.some(s=>s.entityType===scopeType.value&&s.entityId===scopeId.value))form.scopes.push({entityType:scopeType.value,entityId:scopeId.value})}
-async function save(){if(!form.username.trim()||!form.displayName.trim()||!form.departmentName.trim())return ElMessage.warning(uiText('请填写账号、姓名和部门'));if(!editing.value&&form.password.length<12)return ElMessage.warning(uiText('新账号密码至少12位'));saving.value=true;try{await saveSystemUser(editing.value,{...form,allObjects:external.value?false:form.allObjects});form.password='';drawer.value=false;await load();ElMessage.success(uiText('真实账号与授权已保存'))}catch{error.value='保存失败或授权已被他人修改，请核对后重试'}finally{saving.value=false}}
+const availableRoles = computed(() => roles.value.filter(role => (userStore.hasPermission('*') || !isProtectedRole(role))
+  && (role.accountType === form.value.accountType || (role.accountType === 'administrator' && form.value.accountType === 'internal'))))
+const scopedRoles = computed(() => availableRoles.value.filter(role => role.accountType !== 'administrator'
+  && selectedRoles.value.includes(role.roleId)))
+const roleVersionConflict = computed(() => !!editing.value && !!grants.value && editing.value.version !== grants.value.version)
+const editorReady = computed(() => !editing.value || (!!grants.value && !roleVersionConflict.value))
+
+function accountFields(account?: OrganizationAccount): AccountIdentity {
+  return {
+    username: account?.username ?? '', displayName: account?.displayName ?? '', departmentName: account?.departmentName ?? '',
+    status: account?.status ?? 'active', dingtalkUserId: account?.dingtalkUserId ?? '', accountType: account?.accountType ?? 'internal',
+  }
+}
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [currentAccounts, currentRoles] = await Promise.all([getOrganizationAccounts(), getRoleDefinitions()])
+    accounts.value = currentAccounts
+    roles.value = currentRoles
+  } catch (cause) {
+    error.value = rolePermissionError(cause, t('组织账号加载失败'))
+  } finally {
+    loading.value = false
+  }
+}
+function openEditor(account?: OrganizationAccount) {
+  editing.value = account
+  form.value = accountFields(account)
+  password.value = ''
+  editError.value = ''
+  rolesError.value = ''
+  rolesRequest++
+  rolesLoading.value = false
+  grants.value = undefined
+  selectedRoles.value = []
+  roleScopes.value = {}
+  drawerOpen.value = true
+  if (account) void loadRoles()
+}
+async function loadRoles() {
+  const account = editing.value
+  if (!account || grants.value || rolesLoading.value) return
+  const request = ++rolesRequest
+  rolesLoading.value = true
+  rolesError.value = ''
+  try {
+    const current = await getAccountRoles(account.userId)
+    if (!drawerOpen.value || request !== rolesRequest) return
+    grants.value = current
+    selectedRoles.value = current.assignments.map(assignment => assignment.roleId)
+    for (const { roleId, scope } of current.assignments) {
+      if (scope) roleScopes.value[roleId] = scope
+    }
+  } catch (cause) {
+    if (drawerOpen.value && request === rolesRequest) {
+      rolesError.value = rolePermissionError(cause, t('账号角色加载失败'))
+    }
+  } finally {
+    if (request === rolesRequest) rolesLoading.value = false
+  }
+}
+function toggleNarrowing(roleId: number, enabled: boolean) {
+  if (enabled) roleScopes.value[roleId] = assignedScope()
+  else delete roleScopes.value[roleId]
+}
+async function saveEditor() {
+  if (saving.value || !editorReady.value) return
+  const account = editing.value
+  const values = form.value
+  const identityChanged = !account || password.value !== '' || JSON.stringify(values) !== JSON.stringify(accountFields(account))
+  if (identityChanged && (!values.username.trim() || !values.displayName.trim() || !values.departmentName.trim())) {
+    editError.value = t('请填写账号、姓名和部门')
+    return
+  }
+  if ((!account || password.value) && password.value.length < 12) {
+    editError.value = t('新密码须至少12位')
+    return
+  }
+  const assignments = selectedRoles.value.map(roleId => ({ roleId, scope: roleScopes.value[roleId] ?? null }))
+  const before = grants.value
+  const previous = new Map(before?.assignments.map(assignment => [assignment.roleId, assignment.scope]))
+  const rolesChanged = assignments.length !== previous.size
+    || assignments.some(assignment => JSON.stringify(assignment.scope) !== JSON.stringify(previous.get(assignment.roleId)))
+  if (!identityChanged && !rolesChanged) {
+    drawerOpen.value = false
+    return
+  }
+  saving.value = true
+  editError.value = ''
+  try {
+    const { userId } = await saveAccountConfiguration(account?.userId ?? null, {
+      beforeVersion: account?.version ?? null,
+      account: identityChanged ? { ...values, username: values.username.trim(), password: password.value } : null,
+      roles: rolesChanged ? { assignments } : null,
+    })
+    drawerOpen.value = false
+    ElMessage.success(t('账号已保存'))
+    await Promise.allSettled([
+      load(),
+      userStore.profile?.userId === userId && values.status === 'active' ? userStore.restore() : undefined,
+    ])
+  } catch (cause) {
+    editError.value = rolePermissionError(cause, t('账号保存失败'))
+  } finally {
+    saving.value = false
+  }
+}
+async function changeLanguage(account: OrganizationAccount, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const before = normalizeLanguage(account.preferredLanguage)
+  const next = normalizeLanguage(select.value)
+  select.value = before
+  if (before === next) return
+  languageSaving.value = account.userId
+  try {
+    const saved = await saveUserLanguage(account.userId, next, before)
+    account.preferredLanguage = saved.preferredLanguage
+    select.value = saved.preferredLanguage
+    if (userStore.profile?.userId === account.userId) await userStore.restore()
+    ElMessage.success(t('language.saved'))
+  } catch {
+    ElMessage.error(t('language.saveFailed'))
+  } finally {
+    languageSaving.value = undefined
+  }
+}
+
+watch(() => userStore.profile?.preferredLanguage, language => {
+  const current = accounts.value.find(account => account.userId === userStore.profile?.userId)
+  if (current) current.preferredLanguage = normalizeLanguage(language)
+})
+watch(() => form.value.accountType, () => {
+  if (editing.value) return
+  selectedRoles.value = []
+  roleScopes.value = {}
+})
+watch(drawerOpen, open => {
+  if (!open) password.value = ''
+})
 onMounted(load)
 </script>
+
 <template>
- <PageContainer :title='uiText("账号与权限")' :description='uiText("复用真实登录账号；固定试点角色、字段职责、独立金额操作及逐对象授权。")'>
-  <template #actions><el-button @click="load">{{ uiText("刷新") }}</el-button><el-button type="primary" @click="open()">{{ uiText("新增真实账号") }}</el-button></template>
-  <el-alert v-if="error" :title="uiText(error)" type="error" :closable="false"/>
-  <el-input v-model="keyword" :placeholder='uiText("搜索真实账号 / 姓名 / 部门")' clearable/>
-  <section ref="listElement" class="users-list">
-  <FixedTableViewport v-if="!compact" v-slot="{tableHeight}" :refresh-key="filtered"><el-table :data="filtered" :height="tableHeight" v-loading="loading" border>
-   <el-table-column prop="username" :label="t('登录账号')" min-width="140"/><el-table-column prop="displayName" :label="t('姓名')" min-width="140"/><el-table-column prop="departmentName" :label="t('部门')" min-width="130"/>
-   <el-table-column :label="t('language.default')" min-width="120"><template #default="{row}"><select :value="row.preferredLanguage||'zh-CN'" :aria-label="t('language.default')+' '+row.displayName" :disabled="languageSaving===row.userId" @change="changeUserLanguage(row,$event)"><option v-for="language in languages" :key="language.value" :value="language.value">{{language.label}}</option></select></template></el-table-column>
-   <el-table-column :label='uiText("固定角色")' width="140"><template #default="{row}">{{row.allPermissions?uiText('管理员'):row.roleCode?uiText(pilotRoleNames[row.roleCode as keyof typeof pilotRoleNames]):uiText('历史兼容账号')}}</template></el-table-column>
-   <el-table-column :label='uiText("启用状态")' width="100"><template #default="{row}">{{uiText(row.status==='active'?'启用':'停用')}}</template></el-table-column><el-table-column :label='uiText("对象范围")' min-width="190"><template #default="{row}">{{row.allObjects||row.allPermissions?uiText('全部授权对象'):row.scopes.length+uiText(' 个指定对象')}}</template></el-table-column>
-   <el-table-column :label='uiText("操作")' width="140" fixed="right"><template #default="{row}"><el-button link type="primary" @click="open(row)">{{ uiText("编辑 / 授权") }}</el-button></template></el-table-column>
-  </el-table></FixedTableViewport>
-  <div v-else class="users-cards" v-loading="loading">
-   <article v-for="user in filtered" :key="user.userId" class="user-card">
-    <div class="user-card__heading"><div><strong>{{user.displayName}}</strong><span>{{user.username}} · {{user.departmentName}}</span></div><el-button link type="primary" @click="open(user)">{{uiText('编辑 / 授权')}}</el-button></div>
-    <div class="user-card__meta"><span>{{user.allPermissions?uiText('管理员'):user.roleCode?uiText(pilotRoleNames[user.roleCode]):uiText('历史兼容账号')}}</span><span>{{uiText(user.status==='active'?'启用':'停用')}}</span><span>{{user.allObjects||user.allPermissions?uiText('全部授权对象'):user.scopes.length+uiText(' 个指定对象')}}</span></div>
-    <label class="user-card__language">{{t('language.default')}}<select :value="user.preferredLanguage||'zh-CN'" :aria-label="t('language.default')+' '+user.displayName" :disabled="languageSaving===user.userId" @change="changeUserLanguage(user,$event)"><option v-for="language in languages" :key="language.value" :value="language.value">{{language.label}}</option></select></label>
-   </article>
-   <el-empty v-if="!loading&&!filtered.length" :description="uiText('暂无数据')"/>
-  </div>
-  </section>
-  <el-drawer v-model="drawer" :title="editing?uiText('编辑真实账号与授权'):uiText('新增真实账号')" size="min(1000px,95vw)" :close-on-click-modal="false">
-   <el-form label-position="top" class="account-form">
-    <el-form-item :label='uiText("登录账号（创建后固定）")'><el-input v-model="form.username" :disabled="!!editing" autocomplete="off"/></el-form-item>
-    <el-form-item :label='uiText("姓名")'><el-input v-model="form.displayName"/></el-form-item><el-form-item :label='uiText("部门 / 公司")'><el-input v-model="form.departmentName"/></el-form-item>
-    <el-form-item :label='uiText("固定角色")'><el-select v-model="form.roleCode" @change="setRole"><el-option v-for="r in roles" :key="r.roleCode" :value="r.roleCode" :label="uiText(pilotRoleNames[r.roleCode])"/></el-select></el-form-item>
-    <el-alert v-if="administrator" class="wide" type="info" :closable="false" :title='uiText("管理员拥有全部对象、所有字段、全部金额操作及账号配置权限；要收权请先切换为其他固定角色。")'/>
-    <el-form-item :label='uiText("启用 / 停用")'><el-select v-model="form.status"><el-option value="active" :label='uiText("启用")'/><el-option value="inactive" :label='uiText("停用（已有会话亦失效）")'/></el-select></el-form-item>
-    <el-form-item :label="editing?uiText('重设密码（留空不修改）'):uiText('初始密码（至少12位）')"><el-input v-model="form.password" type="password" show-password autocomplete="new-password"/></el-form-item>
-    <el-form-item :label='uiText("真实钉钉 UserID（管理员核对映射）")'><el-input v-model="form.dingtalkUserId"/></el-form-item>
-    <el-form-item v-if="!external" :label='uiText("对象范围")'><el-checkbox v-model="form.allObjects" :disabled="administrator">{{administrator?uiText('全部对象（管理员固定）'):uiText('全部对象（国内 / 财务）')}}</el-checkbox></el-form-item>
-    <el-form-item :label='uiText("独立操作权限")' class="wide">
-     <el-checkbox-group v-model="form.permissions" :disabled="administrator">
-      <el-checkbox v-for="permission in rolePermissionOptions" :key="permission" :value="permission">
-       {{ uiText(pilotPermissionNames[permission] ?? permission) }}
-      </el-checkbox>
-     </el-checkbox-group>
-     <small v-if="!administrator">{{ uiText('金额查看、编辑、确认、导出可分别取消，不能超出固定角色。') }}</small>
-    </el-form-item>
-    <el-form-item :label='uiText("字段填写职责")' class="wide"><el-checkbox-group v-model="form.fieldGroups" :disabled="administrator"><el-checkbox v-for="(label,g) in groups" :key="g" :value="g">{{uiText(label)}}</el-checkbox></el-checkbox-group><small>{{administrator?uiText('管理员可填写所有字段组，固定角色切换后才可配置较小职责范围。'):uiText('供应商工程 / 物流；墨西哥仅签收验收，仍受手机动作白名单限制。')}}</small></el-form-item>
-    <el-form-item :label='uiText("指定对象授权（附件须逐份开放）")' class="wide"><div class="scope-picker"><el-select v-model="scopeType" :disabled="administrator" @change="scopeOptions=[];scopeId=null"><el-option v-for="(label,v) in entityNames" :key="v" :value="v" :label="uiText(label)"/></el-select><el-input v-model="scopeSearch" :disabled="administrator" :placeholder='uiText("搜索名称或编码")' @keyup.enter="searchScopes"/><el-button :disabled="administrator" @click="searchScopes">{{ uiText("查询") }}</el-button></div><div class="scope-picker"><PhoneObjectIdSelect v-if="['item','mold','product'].includes(scopeType)" v-model="scopeId" :disabled="administrator" :options="phoneScopeObjects" :type="scopeType" :label='uiText("授权业务对象")' :scope-key="scopeType"/><el-select v-else v-model="scopeId" :disabled="administrator" :placeholder='uiText("选择真实对象")' filterable><el-option v-for="o in scopeOptions" :key="o.id" :value="o.id" :label="o.label"/></el-select><el-button :disabled="administrator" @click="addScope">{{ uiText("加入授权") }}</el-button></div><el-tag v-for="(s,index) in form.scopes" :key="s.entityType+'-'+s.entityId" :closable="!administrator" @close="form.scopes.splice(index,1)">{{uiText(entityNames[s.entityType])}} #{{s.entityId}}</el-tag><small v-if="administrator">{{ uiText("管理员访问全部对象及附件，已有指定对象记录不限制其访问。") }}</small></el-form-item>
-   </el-form><template #footer><el-button @click="drawer=false;form.password=''">{{ uiText("取消未保存修改") }}</el-button><el-button type="primary" :loading="saving" @click="save">{{ uiText("保存真实账号与授权") }}</el-button></template>
-  </el-drawer>
- </PageContainer>
+  <PageContainer :title="t('组织账号')">
+    <template #actions>
+      <el-button :loading="loading" @click="load">{{ t('刷新') }}</el-button>
+      <el-button type="primary" @click="openEditor()">{{ t('新增账号') }}</el-button>
+    </template>
+    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <div class="accounts-filters">
+      <el-input v-model="keyword" :placeholder="t('搜索账号、姓名或部门')" clearable />
+      <el-select v-model="department" :placeholder="t('全部部门')" :aria-label="t('部门')" clearable filterable>
+        <el-option v-for="name in departments" :key="name" :label="name" :value="name" />
+      </el-select>
+    </div>
+    <el-table v-loading="loading" :data="filtered" row-key="userId" border>
+      <el-table-column prop="username" :label="t('登录账号')" min-width="120" />
+      <el-table-column prop="displayName" :label="t('姓名')" min-width="120" />
+      <el-table-column prop="departmentName" :label="t('部门 / 公司')" min-width="130" />
+      <el-table-column :label="t('账号类型')" min-width="114">
+        <template #default="{ row }">{{ t(accountTypeNames[row.accountType as AccountType]) }}</template>
+      </el-table-column>
+      <el-table-column :label="t('角色')" min-width="225">
+        <template #default="{ row }">
+          <div class="account-roles">
+            <el-tag v-for="role in row.roles" :key="role.roleId" effect="plain">{{ t(role.name) }}</el-tag>
+            <span v-if="!row.roles.length" class="quiet">{{ t('未分配角色') }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('启用状态')" width="85">
+        <template #default="{ row }"><el-tag :type="row.status === 'active' ? 'success' : 'info'">{{ t(row.status === 'active' ? '启用' : '停用') }}</el-tag></template>
+      </el-table-column>
+      <el-table-column :label="t('language.default')" width="104">
+        <template #default="{ row }">
+          <select :value="normalizeLanguage(row.preferredLanguage)" :disabled="(!userStore.hasPermission('*') && isProtectedAccount(row, roles)) || languageSaving === row.userId"
+            :aria-label="t('language.default') + ' ' + row.displayName" @change="changeLanguage(row, $event)">
+            <option v-for="language in languages" :key="language.value" :value="language.value">{{ language.label }}</option>
+          </select>
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('操作')" width="76" fixed="right">
+        <template #default="{ row }">
+          <el-button v-if="userStore.hasPermission('*') || !isProtectedAccount(row, roles)" type="primary" link @click="openEditor(row)">{{ t('编辑') }}</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-drawer v-model="drawerOpen" size="min(780px, 100vw)"
+      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close
+      :title="t(editing ? '编辑账号' : '新增账号')">
+      <el-alert v-if="editError" :title="editError" type="error" :closable="false" class="form-alert" />
+      <el-form class="account-editor" label-position="top" :disabled="saving" @submit.prevent="saveEditor">
+        <el-form-item :label="t('登录账号')" required>
+          <el-input v-model="form.username" :disabled="!!editing" autocomplete="off" />
+        </el-form-item>
+        <el-form-item :label="t('姓名')" required><el-input v-model="form.displayName" /></el-form-item>
+        <el-form-item :label="t('部门 / 公司')" required><el-input v-model="form.departmentName" /></el-form-item>
+        <el-form-item :label="t('账号类型')">
+          <el-select v-model="form.accountType" :disabled="!!editing">
+            <el-option v-for="type in accountTypes" :key="type" :value="type" :label="t(accountTypeNames[type])" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('启用状态')">
+          <el-radio-group v-model="form.status"><el-radio value="active">{{ t('启用') }}</el-radio><el-radio value="inactive">{{ t('停用') }}</el-radio></el-radio-group>
+        </el-form-item>
+        <el-form-item :label="t('钉钉 UserID')"><el-input v-model="form.dingtalkUserId" /></el-form-item>
+        <el-form-item :label="t(editing ? '重设密码（留空不修改）' : '初始密码（至少12位）')" :required="!editing">
+          <el-input v-model="password" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item :label="t('角色')">
+          <el-select v-if="editorReady" v-model="selectedRoles" multiple filterable :placeholder="t('选择一个或多个角色')" :aria-label="t('角色')">
+            <el-option v-for="role in availableRoles" :key="role.roleId" :value="role.roleId" :label="t(role.name)" />
+          </el-select>
+          <span v-else-if="rolesLoading" class="quiet">{{ t('正在加载角色') }}</span>
+          <el-alert v-else-if="roleVersionConflict" :title="t('配置已被修改，请刷新后重试')" type="warning" :closable="false" />
+          <div v-else-if="rolesError" class="role-load-error">
+            <el-alert :title="rolesError" type="error" :closable="false" />
+            <el-button @click="loadRoles">{{ t('重试') }}</el-button>
+          </div>
+        </el-form-item>
+        <div v-if="editorReady && scopedRoles.length" class="assignment-form">
+          <div v-for="role in scopedRoles" :key="role.roleId" class="assignment-row">
+            <strong>{{ t(role.name) }}</strong>
+            <el-checkbox :model-value="!!roleScopes[role.roleId]"
+              @update:model-value="(value: boolean) => toggleNarrowing(role.roleId, value)">{{ t('缩小此账号的数据范围') }}</el-checkbox>
+            <RoleScopePicker v-if="roleScopes[role.roleId]" v-model="roleScopes[role.roleId]" :disabled="saving" />
+          </div>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="saving" @click="drawerOpen = false">{{ t('关闭') }}</el-button>
+        <el-button type="primary" :disabled="!editorReady" :loading="saving" @click="saveEditor">{{ t('保存') }}</el-button>
+      </template>
+    </el-drawer>
+  </PageContainer>
 </template>
+
 <style scoped>
-.users-list{flex:1;min-height:0;display:flex;flex-direction:column}
-.users-cards{overflow-y:auto;display:grid;gap:10px;align-content:start}
-.user-card{padding:12px;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:8px;overflow-wrap:anywhere}
-.user-card__heading{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
-.user-card__heading strong,.user-card__heading span{display:block}
-.user-card__heading span,.user-card__meta{color:var(--el-text-color-secondary);font-size:13px}
-.user-card__meta{display:flex;gap:6px 14px;flex-wrap:wrap;margin:8px 0}
-.user-card__language{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.users-list select{font:inherit;min-height:30px;padding:3px 8px;border:1px solid var(--el-border-color);border-radius:4px;color:var(--el-text-color-primary);background:var(--el-bg-color)}
-.account-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px}.wide{grid-column:1/-1}.scope-picker{display:flex;gap:8px;width:100%;margin-bottom:10px}.scope-picker .el-select{min-width:180px;flex:1}.el-tag{margin:4px}.el-checkbox-group{display:flex;gap:8px;flex-wrap:wrap}small{display:block;color:#64748b;line-height:1.6}@media(max-width:650px){.account-form{grid-template-columns:1fr}.scope-picker{flex-wrap:wrap}}</style>
+.accounts-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.accounts-filters .el-input { width: min(100%, 360px); }
+.accounts-filters .el-select { width: 200px; }
+.account-roles { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 2px 0; }
+.quiet { color: var(--el-text-color-secondary); }
+.account-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+.account-editor .el-select { width: 100%; }
+.role-load-error { display: flex; gap: 8px; width: 100%; align-items: center; }
+.assignment-form { grid-column: 1 / -1; display: grid; gap: 10px; }
+.assignment-row { border: 1px solid var(--el-border-color-lighter); border-radius: 6px; padding: 10px 14px; }
+.assignment-row > strong { display: block; }
+.form-alert { margin-bottom: 12px; }
+select { max-width: 100%; border: 1px solid var(--el-border-color); border-radius: 4px; color: inherit; padding: 2px 4px; background: var(--el-bg-color); }
+@media (max-width: 620px) {
+  .account-editor { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

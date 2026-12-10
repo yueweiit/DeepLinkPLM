@@ -17,9 +17,10 @@ public class InventoryMaintenanceService {
  private void read(){access.requireDomesticView();access.requirePermission("inventory:view");}
  private void write(){read();access.requireEngineeringMaintenance();}
  private String table(boolean group){return group?"plm_material_group":"plm_inventory";}private String pk(boolean group){return group?"material_group_id":"inventory_id";}
- private Map<String,Object> row(long id,boolean group,boolean lock){var rows=jdbc.queryForList("select * from "+table(group)+" where "+pk(group)+"=?"+(lock?" for update":""),id);require(rows.size()==1,"资料不存在");return rows.get(0);}
+ private String scope(boolean group,String id){return access.usesRoleScopes()?" and ("+access.visibleSqlClause(group?"material_group":"inventory",id)+")":"";}
+ private Map<String,Object> row(long id,boolean group,boolean lock){var rows=jdbc.queryForList("select * from "+table(group)+" where "+pk(group)+"=?"+scope(group,table(group)+"."+pk(group))+(lock?" for update":""),id);require(rows.size()==1,"资料不存在或未获授权");return rows.get(0);}
  public Map<String,Object> detail(long id,boolean group){read();var r=row(id,group,false);require(n(r.get("deleted_flag"))==0,"资料已删除");return view(r,group);}
- public List<Map<String,Object>> groups(){read();return jdbc.queryForList("select * from plm_material_group where deleted_flag=0 and group_level=1 order by sort_order,display_name,material_group_id").stream().map(r->view(r,true)).toList();}
+ public List<Map<String,Object>> groups(){read();return jdbc.queryForList("select * from plm_material_group where deleted_flag=0 and group_level=1"+scope(true,"plm_material_group.material_group_id")+" order by sort_order,display_name,material_group_id").stream().map(r->view(r,true)).toList();}
  private Map<String,Object> view(Map<String,Object> r,boolean group){
   var out=new LinkedHashMap<String,Object>();out.put("id",r.get(pk(group)));out.put("code",r.get(group?"group_code":"inventory_code"));out.put("name",r.get(group?"display_name":"inventory_name"));out.put("version",r.get("version"));out.put("status",r.get(group?"status":"lifecycle_status"));out.put("deleted",n(r.get("deleted_flag"))!=0);out.put("remark",s(r.get("remark")));out.put("updatedAt",s(r.get("updated_at")));
   if(group){out.put("parentId",r.get("parent_material_group_id"));out.put("sourceSystem",s(r.get("source_system")));}
@@ -44,6 +45,8 @@ public class InventoryMaintenanceService {
   var prior=map(metadata.get("requests")).get(reqKey);if(prior!=null){var p=map(prior);require(signature.equals(p.get("signature")),"提交标识已用于其他保存");return map(p.get("after"));}
   if(id!=null){check(before,input);require(code.equals(s(before.get(group?"group_code":"inventory_code"))),"原编码不可修改");required(input.get("reason"),"本次修改原因");}
   String actor=access.actor().username();Long groupId=nullableId(input.get(group?"parentId":"groupId"));
+  if(access.usesRoleScopes()&&groupId!=null)access.requireObject("material_group",groupId);
+  if(access.usesRoleScopes()&&id==null&&groupId==null)access.requireGlobalEngineeringMaintenance();
   if(groupId!=null){require(!group||id==null||!id.equals(groupId),"不能选择自身为父级");var parents=jdbc.queryForList("select material_group_id from plm_material_group where material_group_id=? and deleted_flag=0 and "+(id!=null&&!group&&groupId.equals(nullableId(before.get("material_group_id")))?"":"status='active' and ")+"group_level=1 for share",groupId);require(parents.size()==1,"物料组不存在或已停用");if(group)throw invalid("物料组采用现有一级目录，不能新增嵌套分组");}
   if(group){
    if(id==null)id=jdbc.queryForObject("insert into plm_material_group(group_key,group_code,group_name,display_name,group_level,source_system,status,created_by,updated_by) values(?,?,?,?,1,'PLM','active',?,?) returning material_group_id",Long.class,"PLM:"+code,code,name,name,actor,actor);

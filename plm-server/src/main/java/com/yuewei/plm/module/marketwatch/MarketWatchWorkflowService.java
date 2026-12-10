@@ -37,13 +37,14 @@ public class MarketWatchWorkflowService {
     private final AtomicBoolean refreshing=new AtomicBoolean();
 
     private void read() {
-        access.requireDomesticView();access.requirePermission("collaboration:view");
+        access.requireDomesticView();access.requirePermission("market-watch:view");
     }
     private boolean canMatch() {
-        return access.actor().allPermissions()||jdbc.queryForObject("select count(*) from plm_collaboration_assignment where user_id=? and field_group in ('market','engineering')",Long.class,access.actorId())>0;
+        var groups=access.fieldGroups();
+        return access.hasPermission("market-watch:write")&&(groups.contains("market")||groups.contains("engineering"));
     }
     public Map<String,Object> refreshPrices(boolean start){read();if(!client.enabled())throw new BusinessException(40001,"市场来源同步已关闭，保留现有报价缓存");if(start&&!canMatch())throw new BusinessException(40103,"仅市场、工程职责可补采报价");return client.priceRefresh(start);}
-    public Map<String,Object> refresh() {read();if(!client.enabled())throw new BusinessException(40001,"市场来源同步已关闭，仍可查看缓存及手动申请");return refreshInternal();}
+    public Map<String,Object> refresh() {read();access.requirePermission("market-watch:write");if(!client.enabled())throw new BusinessException(40001,"市场来源同步已关闭，仍可查看缓存及手动申请");return refreshInternal();}
     /** Reuses the current identity resolver against cached sources; never changes a manual decision. */
     public Map<String,Object> reconcile(HttpServletRequest request) {
         read();if(!canMatch())throw new BusinessException(40103,"只有市场、工程职责或管理员可以关联已有资料");
@@ -177,7 +178,7 @@ public class MarketWatchWorkflowService {
     }
     /** Full-set aggregation precedes every filter/count/page, so statuses never filter only a fetched page. */
     public Map<String,Object> page(ModelQuery query) {
-        read();validate(query);var sync=syncStatus();if(client.enabled()&&sync.get("lastAttemptAt")==null){refreshInternal();sync=syncStatus();}
+        read();validate(query);var sync=syncStatus();if(client.enabled()&&canMatch()&&sync.get("lastAttemptAt")==null){refreshInternal();sync=syncStatus();}
         var rows=models(false);
         if(query.getProductLineId()!=null){access.requireProduct(query.getProductLineId());for(var row:rows)row.put("selectedProductLineId",query.getProductLineId());}
         rows.forEach(MoldOpportunityProjection::apply);
@@ -266,7 +267,7 @@ public class MarketWatchWorkflowService {
         var states=new LinkedHashMap<String,Long>();for(String state:PhoneModelCoverageService.STATES)states.put(state,rows.stream().filter(r->((List<?>)r.get("coverageStates")).contains(state)).count());result.put("states",states);var opportunities=new LinkedHashMap<String,Long>();for(String view:MoldOpportunityProjection.VIEWS)opportunities.put(view,rows.stream().filter(r->MoldOpportunityProjection.matches(r,view)).count());result.put("opportunities",opportunities);return result;
     }
     public Map<String,Object> moldPlan(long phoneId,MoldPlan input,HttpServletRequest request){
-        read();var actor=access.requireEngineeringMaintenance();
+        read();access.requirePermission("market-watch:write");var actor=access.requireEngineeringMaintenance();
         return new TransactionTemplate(transactions).execute(tx->{
             jdbc.queryForList("select id from plm_phone_model_member where id=? for update",phoneId);
             var row=detail("phone:"+phoneId);

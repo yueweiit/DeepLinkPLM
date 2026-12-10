@@ -48,13 +48,17 @@ public class BomLedgerServiceImpl implements BomLedgerService {
     private final ProductBomRouteFormalSelectionRepository formalSelectionRepository;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.yuewei.plm.module.bom.service.BomStructureService structure;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @Override
     public List<BomLedgerRowVO> listFormal() {
-        List<ProductBom> boms = safe(bomRepository.selectList(new LambdaQueryWrapper<ProductBom>()
+        var query = new LambdaQueryWrapper<ProductBom>()
             .eq(ProductBom::getBomScope, "formal").eq(ProductBom::getDeletedFlag, 0)
             .eq(ProductBom::getStatus, "released")
-            .orderByDesc(ProductBom::getUpdatedAt)));
+            .orderByDesc(ProductBom::getUpdatedAt);
+        if (access != null) query.apply(access.visibleSqlClauseFor("bom:view","product","product_id"));
+        List<ProductBom> boms = safe(bomRepository.selectList(query));
         Set<Long> activeFormalBomIds = activeFormalBomIds();
         return describeFormal(boms.stream().filter(bom -> isLedgerVisible(bom, activeFormalBomIds)).toList());
     }
@@ -176,6 +180,7 @@ public class BomLedgerServiceImpl implements BomLedgerService {
         if (route == null || Integer.valueOf(1).equals(route.getDeletedFlag())) {
             throw new BusinessException(ErrorCodeConstants.RESOURCE_NOT_FOUND, "工艺路线不存在");
         }
+        if (access != null) access.requireReadableBom(route.getProductBomId());
         return listSkus(route.getProductBomId()).stream()
             .filter(sku -> routeId.equals(sku.getProductBomRouteId())).toList();
     }

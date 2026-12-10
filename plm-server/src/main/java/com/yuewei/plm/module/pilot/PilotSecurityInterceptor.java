@@ -11,7 +11,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   new ObjectRule(Pattern.compile("/api/v1/attachments/(\\d+)(?:/.*)?"),"file","file:read"),
   new ObjectRule(Pattern.compile("/api/v1/molds/(\\d+)(?:/.*)?"),"mold","collaboration:view"),
   new ObjectRule(Pattern.compile("/api/v1/collaboration-plans/items/(\\d+)(?:/.*)?"),"item","collaboration:view"),
-  new ObjectRule(Pattern.compile("/api/v1/boms/(\\d+)(?:/.*)?"),"bom","product:view"),
+  new ObjectRule(Pattern.compile("/api/v1/boms/(\\d+)(?:/.*)?"),"bom","bom:view"),
   new ObjectRule(Pattern.compile("/api/v1/process-routes/(\\d+)(?:/.*)?"),"process","process:view"),
   new ObjectRule(Pattern.compile("/api/v1/(?:products|projects)/(\\d+)(?:/.*)?"),"product","project:view"));
  private static final Map<String,String> COLLECTIONS=Map.ofEntries(
@@ -20,59 +20,177 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   Map.entry("/api/v1/suppliers","supplier:view"),Map.entry("/api/v1/orders","order:view"),Map.entry("/api/v1/production-orders","production-order:view"),
   Map.entry("/api/v1/collaboration-plans","collaboration:view"),Map.entry("/api/v1/molds","collaboration:view"),Map.entry("/api/v1/code-items","product:view"),
   Map.entry("/api/v1/file-center","file:read"),Map.entry("/api/v1/reports","report:view"));
- private static final List<String> SAFE=List.of("/api/v1/auth/profile","/api/v1/auth/logout","/api/v1/pilot/me");
+ private static final Set<String> SELF=Set.of("/api/v1/auth/profile","/api/v1/auth/logout","/api/v1/auth/language",
+    "/api/v1/auth/password","/api/v1/pilot/me");
  @Override public boolean preHandle(HttpServletRequest r,HttpServletResponse response,Object handler){
   if(CurrentUserContext.get().isEmpty())return true;
   var a=access.access();CurrentUserContext.set(a.actor());if(a.actor().allPermissions())return true;
   String path=r.getRequestURI();boolean read=Set.of("GET","HEAD").contains(r.getMethod());
-  if(path.contains("cost-summary")||path.contains("cost-items")||path.contains("/costs/")||path.endsWith("/costs")||path.startsWith("/api/v1/cost"))access.requirePermission(financeAction(path,read));
+  if(SELF.contains(path))return true;
+  if(path.startsWith("/api/v1/pilot/role-permissions/")){access.requirePermission("pilot:admin");return true;}
+  if(read&&Set.of("/api/v1/operation-logs","/api/v1/operation-logs/operators").contains(path)){
+   access.requirePermission("admin:log");return true;
+  }
+  if(path.startsWith("/api/v1/import-export/")){access.requirePermission("admin:import");return true;}
+  if(path.startsWith("/api/v1/approval-center/"))return domesticPermission(read?"approval:view":"approval:write");
+  if(r.getMethod().equals("PATCH")&&path.matches("/api/v1/pilot/users/\\d+/language"))return domesticPermission("pilot:admin");
+  if(resource(path,"/api/v1/integrations/crm/mold-schedules")||resource(path,"/api/v1/erp-catalog-sync")
+      ||path.equals("/api/v1/pilot-delivery/configuration")||resource(path,"/api/v1/pilot-delivery/tasks")){
+   return domesticPermission(read?"integration:view":"integration:write");
+  }
+  if(path.equals("/api/v1/pilot-delivery/options")||path.matches("/api/v1/pilot-delivery/trials/\\d+(?:/(?:start|review))?")
+      ||!read&&path.equals("/api/v1/pilot-delivery/trials"))return domesticPermission("trial:manage");
+  if(read&&path.equals("/api/v1/pilot-delivery/trials")&&access.hasPermission("trial:manage"))return true;
+  if(resource(path,"/api/v1/crm-product-sync")){
+   access.requireDomesticView();
+   if(read){if(!access.hasPermission("project:view"))access.requirePermission("collaboration:view");}
+   else access.requirePermission("product:write");
+   return true;
+  }
+  boolean cost=path.contains("cost-summary")||path.contains("cost-items")||path.contains("/costs/")||path.endsWith("/costs")||path.startsWith("/api/v1/cost");
+  if(cost)access.requirePermission(financeAction(path,read));
+  boolean scoped=access.usesRoleScopes();
+  if(path.matches("/api/v1/projects/[0-9]+/permissions/(?:members|member-options)")){
+   access.requireDomesticView();access.requirePermission("project:view");
+   access.requireProduct(Long.parseLong(path.split("/")[4]));
+   return true;
+  }
   // Master data is a global dictionary for authorized domestic readers. Writes always
   // require the existing engineering responsibility, including non-pilot accounts.
   if(path.equals("/api/v1/code-items")||path.startsWith("/api/v1/code-items/")){
    access.requireDomesticView();
    if(read){if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");}
-   else access.requireEngineeringMaintenance();
+   else{access.requirePermission("product:write");access.requireGlobalEngineeringMaintenance();}
    return true;
   }
   if((path.equals("/api/v1/inventories")||path.startsWith("/api/v1/inventories/"))&&!path.startsWith("/api/v1/inventories/suppliers")){
    access.requireDomesticView();access.requirePermission("inventory:view");
-   if(!read)access.requireEngineeringMaintenance();
+   if(!read){access.requirePermission("inventory:write");access.requireEngineeringMaintenance();}
    return true;
   }
   if(path.equals("/api/v1/products/master-data")||path.startsWith("/api/v1/products/master-data/")){
    access.requireDomesticView();access.requirePermission("product:view");
-   if(!read)access.requireEngineeringMaintenance();
+   if(!read){access.requirePermission("product:write");access.requireEngineeringMaintenance();}
    return true;
   }
   if(path.matches("/api/v1/products/\\d+/master-data-(?:references|actions/[^/]+)")){
    access.requireDomesticView();access.requirePermission("product:view");
-   if(!read)access.requireEngineeringMaintenance();
+   if(!read){access.requirePermission("product:write");access.requireEngineeringMaintenance();}
    return true; // Service enforces object scope and permits an identical tombstone retry.
   }
   if(path.matches("/api/v1/molds/\\d+/(?:references|actions/[^/]+)")){
    access.requireDomesticView();access.requirePermission("collaboration:view");
-   if(!read)access.requireEngineeringMaintenance();
+   if(!read){access.requirePermission("mold:write");access.requireEngineeringMaintenance();}
    return true;
   }
   if(!read&&(path.equals("/api/v1/products")||path.matches("/api/v1/products/\\d+(?:/basic-info)?"))){
-   access.requireDomesticView();access.requirePermission("documents:write");
+   access.requireDomesticView();access.requirePermission("project:write");
    if(!path.equals("/api/v1/products"))access.requireProduct(Long.parseLong(path.split("/")[4]));
    return true;
   }
   if(samplePath(path))return sampleBoundary(path,r.getMethod(),a.role());
-  if(!a.pilot())return true; // Historical non-financial workflows retain their behavior.
-  if(SAFE.contains(path))return true;
-  if(path.startsWith("/api/v1/master-data/")){access.requireDomesticView();if(path.equals("/api/v1/master-data/status")&&read){if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");}else access.requireAdministrator();return true;}
+  if(read&&resource(path,"/api/v1/bom-ledger"))return domesticPermission("bom:view");
+  if(read&&path.matches("/api/v1/products/\\d+/bom-summary")){
+   access.requireDomesticView();
+   access.requireActionOn("bom:view","product",Long.parseLong(path.split("/")[4]));return true;
+  }
+  if(read&&path.matches("/api/v1/process-routes/\\d+/skus"))return domesticPermission("bom:view");
+  if(resource(path,"/api/v1/boms/history")){
+   access.requireDomesticView();access.requireUnscoped("bom:write");
+   if(path.endsWith("/auto")||path.endsWith("/commit"))access.requireUnscoped("bom:publish");
+   access.requireFinanceWrite();
+   return true;
+  }
+  if(read&&path.equals("/api/v1/process-center/snapshot")){
+   access.requireDomesticView();access.requireUnscoped("process:view");return true;
+  }
+  if(path.equals("/api/v1/process-route-templates")&&read)return domesticPermission("process:view");
+  if(resource(path,"/api/v1/process-operation-masters")){
+   access.requireDomesticView();
+   if(read)access.requirePermission("process:view");
+   else{access.requireUnscoped("process:write");access.requireGlobalEngineeringMaintenance();}
+   return true;
+  }
+  if(path.matches("/api/v1/projects/\\d+/process-routes")){
+   access.requireDomesticView();access.requirePermission(read?"process:view":"process:write");
+   access.requireProduct(Long.parseLong(path.split("/")[4]));return true;
+  }
+  if(path.matches("/api/v1/(?:projects|products)/\\d+/(?:freeze|publish|archive|abandon)")&&!read){
+   access.requireDomesticView();access.requirePermission("project:publish");
+   access.requireProduct(Long.parseLong(path.split("/")[4]));return true;
+  }
+  if(resource(path,"/api/v1/mold-share-mappings")||resource(path,"/api/v1/manufacturing-relations")
+      ||resource(path,"/api/v1/finished-product-mappings")){
+   access.requireDomesticView();access.requirePermission("collaboration:view");
+   if(!read&&!path.endsWith("/resolve"))access.requirePermission("mold:write");
+   return true;
+  }
+  if(!read&&path.equals("/api/v1/molds/source-codes/erp-previews"))return domesticPermission("admin:import");
+  if(!read&&path.matches("/api/v1/integrations/dingtalk/model-variant-projects/\\d+/ship-mold/trigger")){
+   access.requireDomesticView();access.requirePermission("integration:write");access.requirePermission("project:view");
+   access.requireProduct(Long.parseLong(path.split("/")[6]));return true;
+  }
+  if(!read&&path.equals("/api/v1/manufacturing-order-snapshots/preview"))return domesticPermission("project:view");
+  if(path.equals("/api/v1/production-metadata/options")&&read){
+   access.requireDomesticView();
+   if(!access.hasPermission("bom:view")&&!access.hasPermission("project:view"))access.requirePermission("product:view");
+   return true;
+  }
+  if(path.equals("/api/v1/products/production-status/batch")&&!read){
+   access.requireDomesticView();access.requirePermission("product:write");access.requireEngineeringMaintenance();return true;
+  }
+  if(path.matches("/api/v1/collaboration-plans/(?:imports/[^/]+/(?:preview|commit)|templates/[^/]+|brands/initialise)")){
+   return domesticPermission("admin:import");
+  }
+  if(scoped&&read){
+   if(path.matches("/api/v1/workbench/home/(?:summary|projects|tasks|approvals|exceptions)")){
+    access.requirePermission("dashboard:view");return true;
+   }
+   if(Set.of("/api/v1/workbench/projects","/api/v1/workbench/projects/in-progress","/api/v1/projects").contains(path)){
+    access.requireDomesticView();access.requirePermission("project:view");return true;
+   }
+   if(path.equals("/api/v1/orders")){
+    access.requireDomesticView();access.requirePermission("order:view");return true;
+   }
+   if(Set.of("/api/v1/file-center","/api/v1/file-center/attachments").contains(path)){
+    access.requireDomesticView();access.requirePermission("file:read");return true;
+   }
+  }
+  if(scoped&&(read&&(path.equals("/api/v1/boms/import/template")||path.matches("/api/v1/boms/import/[^/]+/errors"))
+      ||r.getMethod().equals("POST")&&path.matches("/api/v1/boms/import/[^/]+/commit"))){
+   access.requireDomesticView();access.requirePermission("bom:write");return true;
+  }
+  if(path.equals("/api/v1/master-data/status")&&read){
+   access.requireDomesticView();
+   if(!access.hasPermission("bom:view")&&!access.hasPermission("process:view")&&!access.hasPermission("product:view"))
+    access.requirePermission("collaboration:view");
+   return true;
+  }
+  if(path.startsWith("/api/v1/master-data/"))return domesticPermission("admin:import");
+  if(read&&path.matches("/api/v1/products/current-catalog/(?:bom-products|bom-groups|[^/]+/bom-(?:scope|details))"))
+   return domesticPermission("bom:view");
   if(path.equals("/api/v1/products/current-catalog")||path.startsWith("/api/v1/products/current-catalog/")){access.requireDomesticView();if(!read)throw denied();if(!access.hasPermission("product:view"))access.requirePermission("collaboration:view");return true;}
   if(read&&path.matches("/api/v1/process-routes/\\d+/graph")){access.requireDomesticView();access.requirePermission("process:view");return true;}
   if(read&&path.equals("/api/v1/process-routes/current")){access.requireDomesticView();access.requirePermission("process:view");return true;}
   if(path.startsWith("/api/v1/partner-products")||path.startsWith("/api/v1/partner-sales")||path.startsWith("/api/v1/samples")||path.startsWith("/api/v1/partner-options")||path.equals("/api/v1/partner-selections")||path.startsWith("/api/v1/partner-selections/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(path.equals("/api/v1/partner-catalog")||path.startsWith("/api/v1/partner-catalog/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
-  if(r.getMethod().equals("GET")&&path.equals("/api/v1/market-watch/config")){access.requireDomesticView();access.requirePermission("collaboration:view");return true;}
+  if(r.getMethod().equals("GET")&&path.equals("/api/v1/market-watch/config")){
+   access.requireDomesticView();if(!access.hasPermission("market-watch:view"))access.requirePermission("collaboration:view");return true;
+  }
+  if(path.matches("/api/v1/market-watch/(?:health|summary|items(?:/(?:bulk|[^/]+(?:/[^/]+(?:/phone-model)?)?))?|refresh|prices/refresh|reconcile-preview|reconcile|phones/\\d+/mold-plan|export\\.csv)")){
+   access.requireDomesticView();
+   access.requirePermission(path.endsWith("/export.csv")?"market-watch:export":read?"market-watch:view":"market-watch:write");
+   return true;
+  }
   if(path.startsWith("/api/v1/partner-operations/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(path.startsWith("/api/v1/customers")){access.requireDomesticView();access.requirePermission("customer:view");return true;}
-  if(path.startsWith("/api/v1/inventories/suppliers")){access.requireDomesticView();access.requirePermission(read?"supplier:view":"partner:write");return true;}
-  if(path.equals("/api/v1/product-research")||path.startsWith("/api/v1/product-research/")){access.requireDomesticView();access.requirePermission(read?"project:view":"documents:write");return true;}
+  if(path.startsWith("/api/v1/inventories/suppliers")){access.requireDomesticView();access.requirePermission(read||path.endsWith("/resolve")?"supplier:view":"supplier:write");return true;}
+  if(path.equals("/api/v1/product-research")||path.startsWith("/api/v1/product-research/")){
+   access.requireDomesticView();
+   boolean readiness=r.getMethod().equals("POST")&&path.matches("/api/v1/product-research/[0-9]+/(design|stage)-readiness");
+   access.requirePermission(read||readiness?"project:view":"project:write");
+   return true;
+  }
   if(path.equals("/api/v1/mold-sales")||path.startsWith("/api/v1/mold-sales/")){access.requireDomesticView();access.requirePermission("collaboration:view");return true;}
   if(path.startsWith("/api/v1/mold-applications")){access.requirePermission("collaboration:view");return true;}
   if(read&&path.equals("/api/v1/file-center/photo-albums")){access.requireDomesticView();access.requirePermission("file:read");return true;}
@@ -84,31 +202,47 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    throw denied();
   }
   if(path.startsWith("/api/v1/pilot-delivery/")){
-   if(path.startsWith("/api/v1/pilot-delivery/tasks")||!read){access.requireAdministrator();return true;}
+   if(!read)throw denied();
    access.requirePermission(path.contains("export")?"finance:export":"report:view");return true;
   }
   if(path.startsWith("/api/v1/development")){access.requirePermission(financeAction(path,read));return true;}
-  if(path.startsWith("/api/v1/collaboration-plans/schedules")){access.requirePermission(path.endsWith("/remind")?"schedule:remind":read?"schedule:read":"schedule:write");return true;}
+  if(path.startsWith("/api/v1/collaboration-plans/schedules")||scoped&&path.startsWith("/api/v1/mold-schedules")){access.requirePermission(path.endsWith("/remind")?"schedule:remind":read?"schedule:read":"schedule:write");return true;}
   if(read&&Set.of("/api/v1/molds/reference-data/phone-models","/api/v1/molds/reference-data/phone-models/options").contains(path)){access.requirePhoneSelectionRead();return true;}
   // Master detail and reference services enforce their own field and object boundaries.
   if(path.startsWith("/api/v1/molds/reference-data/")||path.startsWith("/api/v1/molds/masters")){
-   access.requireDomesticView();access.requirePermission("collaboration:view");return true;
+   access.requireDomesticView();access.requirePermission("collaboration:view");
+   if(!read){access.requirePermission("mold:write");if(path.startsWith("/api/v1/molds/reference-data/"))access.requireGlobalEngineeringMaintenance();}
+   return true;
   }
   // These collections now enforce their object scope inside the shared service/repository.
   if(read&&Set.of("/api/v1/collaboration-plans","/api/v1/collaboration-plans/options","/api/v1/collaboration-plans/project-options","/api/v1/collaboration-plans/mold-code-options","/api/v1/molds","/api/v1/molds/options").contains(path)
     ||!read&&Set.of("/api/v1/collaboration-plans/items","/api/v1/collaboration-plans/batch-save","/api/v1/molds","/api/v1/molds/batch-save").contains(path)){
-   access.requireDomesticView();access.requirePermission("collaboration:view");return true;
+   access.requireDomesticView();access.requirePermission("collaboration:view");
+   if(!read&&!path.endsWith("/batch-save"))access.requirePermission("mold:write");return true;
   }
   if(path.matches(".*(?:export|templates|download-xlsx).*"))access.requireFinanceExport();
   for(var rule:OBJECTS){var m=rule.path().matcher(path);if(m.matches()){
-   access.requirePermission(rule.permission());long id=Long.parseLong(m.group(1));switch(rule.type()){case "file"->access.requireFile(id);case "mold"->access.requireMold(id);case "item"->access.requireItem(id);case "product"->access.requireProduct(id);case "bom"->access.requireBom(id);case "process"->access.requireProcess(id);default->throw denied();}
+   boolean product=rule.type().equals("product");
+   boolean productBom=product&&path.matches("/api/v1/(?:projects|products)/[0-9]+/(?:boms|test-bom)(?:/.*)?");
+   String readAction=productBom?"bom:view":product&&path.startsWith("/api/v1/products/")&&!path.endsWith("/attachments")
+      ?"product:view":rule.permission();
+   access.requirePermission(readAction);
+   if(scoped&&!read&&product&&!cost)access.requirePermission(productBom?(path.endsWith("/confirm")?"bom:publish":"bom:write"):
+       path.endsWith("/attachments")?"documents:write":"project:write");
+   if(!read&&rule.type().equals("process"))access.requirePermission("process:write");
+   if(!read&&Set.of("mold","item").contains(rule.type())&&path.matches(".*/(?:mold-sets|projects|copies|actions/[^/]+)"))
+    access.requirePermission("mold:write");
    if(rule.type().equals("file")&&!read)access.requirePermission(path.endsWith("/release")?"documents:publish":"documents:write");
-   if(path.contains("/boms")&&!read)access.requirePermission(path.endsWith("/publish")?"bom:publish":"bom:write");
+   if(path.contains("/boms")&&!read)access.requirePermission(path.matches(".*/(?:publish|freeze|confirm-current-version|cancel-confirmation)")?"bom:publish":"bom:write");
+   long id=Long.parseLong(m.group(1));switch(rule.type()){case "file"->access.requireFile(id);case "mold"->access.requireMold(id);case "item"->access.requireItem(id);case "product"->access.requireProduct(id);case "bom"->access.requireBom(id);case "process"->access.requireProcess(id);default->throw denied();}
    if(!read&&!a.role().equals("domestic")&&!path.contains("cost-items"))throw denied();return true;}}
-  // Old collection endpoints cannot apply object scopes; only explicitly unrestricted domestic users may use them.
-  if(a.allObjects()&&a.role().equals("domestic"))for(var entry:COLLECTIONS.entrySet())if(path.startsWith(entry.getKey())){access.requirePermission(entry.getValue());if(path.startsWith("/api/v1/boms")&&!read)access.requirePermission(path.endsWith("/publish")?"bom:publish":"bom:write");return true;}
+  if(scoped&&read&&a.role().equals("domestic"))for(var entry:COLLECTIONS.entrySet())if(path.equals(entry.getKey())||path.startsWith(entry.getKey()+"/")){
+   access.requireUnscoped(entry.getValue());return true;
+  }
   throw denied();
  }
+ private static boolean resource(String path,String root){return path.equals(root)||path.startsWith(root+"/");}
+ private boolean domesticPermission(String permission){access.requireDomesticView();access.requirePermission(permission);return true;}
  /** These new routes have scoped services; admit only their reviewed methods and paths. */
  private static boolean samplePath(String path){return path.equals("/api/v1/sample-locations")||path.startsWith("/api/v1/sample-locations/")||path.equals("/api/v1/sample-identities")||path.startsWith("/api/v1/sample-identities/")||path.equals("/api/v1/sample-shipments")||path.startsWith("/api/v1/sample-shipments/")||path.equals("/api/v1/sample-scan")||path.startsWith("/api/v1/sample-scan/");}
  private boolean sampleBoundary(String path,String method,String role){
@@ -123,7 +257,9 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   boolean locationRead=get&&(path.equals("/api/v1/sample-locations")||path.equals("/api/v1/sample-locations/options")||path.matches("/api/v1/sample-locations/[0-9]+(?:/references)?"));
   boolean locationWrite=post&&path.equals("/api/v1/sample-locations")||Set.of("PUT","DELETE").contains(method)&&path.matches("/api/v1/sample-locations/[0-9]+");
   boolean identityRead=post&&path.equals("/api/v1/sample-identities/query")||get&&(path.equals("/api/v1/sample-identities")||path.matches("/api/v1/sample-identities/(?:[0-9]+|options|resolve|candidates)")||path.matches("/api/v1/sample-identities/[0-9]+/photos/[0-9]+/preview"));
-  boolean identityWrite=post&&(path.equals("/api/v1/sample-identities")||path.matches("/api/v1/sample-identities/bulk-actions/(?:loan|return|move)")||path.matches("/api/v1/sample-identities/[0-9]+/actions/(?:loan|return|move|retain|gift|consume|scrap|loss|count|undo|custody)")||path.matches("/api/v1/sample-identities/batches/[0-9]+/identity"));
+  boolean colorCorrection=path.matches("/api/v1/sample-identities/[0-9]+/(?:colors|color-correction-preview)")
+      &&(get&&path.endsWith("/colors")||post&&path.endsWith("/color-correction-preview"));
+  boolean identityWrite=colorCorrection||post&&(path.equals("/api/v1/sample-identities")||path.matches("/api/v1/sample-identities/bulk-actions/(?:loan|return|move|void_receipt)")||path.matches("/api/v1/sample-identities/[0-9]+/actions/(?:loan|return|move|retain|gift|consume|scrap|loss|count|undo|custody|correct_receipt|void_receipt|correct_color)")||path.matches("/api/v1/sample-identities/batches/[0-9]+/identity"));
   boolean shipmentRead=get&&(path.equals("/api/v1/sample-shipments")||path.matches("/api/v1/sample-shipments/(?:[0-9]+|options)"));
   boolean shipmentWrite=post&&(path.equals("/api/v1/sample-shipments")||path.matches("/api/v1/sample-shipments/[0-9]+/(?:files|actions/(?:dispatched|tracking|receive|loss|cancel|undo))"))||Set.of("PUT","DELETE").contains(method)&&path.matches("/api/v1/sample-shipments/[0-9]+");
   if(locationRead||identityRead||shipmentRead||get&&path.equals("/api/v1/sample-scan")){access.requirePermission("partner:view");return true;}

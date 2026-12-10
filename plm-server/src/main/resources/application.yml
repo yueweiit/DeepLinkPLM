@@ -25,6 +25,9 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
     baseline-version: "20260703.0000"
+    placeholders:
+      role_crm_service_user_id: ${PLM_INTEGRATIONS_CRM_OPENAPI_SERVICEUSERID:${PLM_INTEGRATIONS_CRM_OPENAPI_SERVICE_USER_ID:0}}
+      role_mes_service_user_id: ${PLM_INTEGRATIONS_MES_OPENAPI_SERVICEUSERID:${PLM_INTEGRATIONS_MES_OPENAPI_SERVICE_USER_ID:0}}
 
 server:
   port: ${SERVER_PORT:8080}
@@ -62,9 +65,11 @@ app:
     enabled: ${APP_MOLD_APPLICATION_ENABLED:false}
     read-sync-enabled: ${APP_MOLD_APPLICATION_READ_SYNC_ENABLED:false}
     write-enabled: ${APP_MOLD_APPLICATION_WRITE_ENABLED:false}
-    central-code-enabled: ${APP_MOLD_APPLICATION_CENTRAL_CODE_ENABLED:false}
+    central-code-enabled: ${APP_MOLD_APPLICATION_CENTRAL_CODE_ENABLED:true}
+    phone-code-auto-issue: ${PLM_PHONE_CODE_AUTO_ISSUE:false}
     allowed-submitters: ${APP_MOLD_APPLICATION_ALLOWED_SUBMITTERS:}
     process-code: ${APP_MOLD_APPLICATION_PROCESS_CODE:PROC-89949932-19DE-48EB-A20B-2595CB0F804D}
+    connector-process-code: ${APP_MOLD_APPLICATION_CONNECTOR_PROCESS_CODE:PROC-3C7897B6-E01C-4C22-9DE8-7042EBAF47FD}
     connector-token: ${APP_MOLD_APPLICATION_CONNECTOR_TOKEN:}
     callback-signature-token: ${APP_MOLD_APPLICATION_CALLBACK_SIGNATURE_TOKEN:}
     callback-aes-key: ${APP_MOLD_APPLICATION_CALLBACK_AES_KEY:}
@@ -81,6 +86,12 @@ app:
 
 plm:
   integrations:
+    erp:
+      catalog-sync:
+        enabled: ${PLM_ERP_CATALOG_SYNC_ENABLED:false}
+        base-url: ${PLM_ERP_CATALOG_SYNC_BASE_URL:}
+        api-key: ${PLM_ERP_CATALOG_SYNC_API_KEY:}
+        api-secret: ${PLM_ERP_CATALOG_SYNC_API_SECRET:}
     crm:
       catalog-sync:
         enabled: ${PLM_CRM_CATALOG_SYNC_ENABLED:false}

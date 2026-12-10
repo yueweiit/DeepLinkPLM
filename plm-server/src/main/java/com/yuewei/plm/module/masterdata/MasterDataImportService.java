@@ -36,7 +36,7 @@ public class MasterDataImportService {
     public record CommitRequest(UUID importId,String sourceHash,String originalHash,String reason) {}
 
     @Transactional public Map<String,Object> preview(PreviewRequest input) {
-        access.requireAdministrator();var loaded=store.load(input.snapshotName());var snapshot=loaded.snapshot();
+        access.requirePermission("admin:import");var loaded=store.load(input.snapshotName());var snapshot=loaded.snapshot();
         require(jdbc.queryForObject("select count(*) from plm_master_data_source where organization_id<>?",Long.class,snapshot.organization())==0,"本地已存在其他组织来源；首期不支持跨组织合并");
         var scope=scope(snapshot,input.seriesCodes());String original=fingerprint();var report=report(loaded,scope);
         UUID id=UUID.randomUUID();
@@ -49,7 +49,7 @@ public class MasterDataImportService {
     }
 
     @Transactional public Map<String,Object> commit(CommitRequest input,HttpServletRequest request) {
-        access.requireAdministrator();store.requireEnabled();require(input!=null&&input.importId()!=null&&input.reason()!=null&&!input.reason().isBlank()&&input.reason().length()<=1000,"请填写本地导入原因");
+        access.requirePermission("admin:import");store.requireEnabled();require(input!=null&&input.importId()!=null&&input.reason()!=null&&!input.reason().isBlank()&&input.reason().length()<=1000,"请填写本地导入原因");
         jdbc.execute("select pg_advisory_xact_lock(66817416)");
         jdbc.execute("select pg_advisory_xact_lock(66817399)");
         var rows=jdbc.queryForList("select * from plm_master_data_import where import_id=? and actor_id=? for update",input.importId(),access.actorId());require(rows.size()==1,"导入预览不存在或不属于当前用户");var batch=rows.get(0);

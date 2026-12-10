@@ -18,6 +18,7 @@ const editing=ref<ScopedRecipe>(),editVisible=ref(false),editChanged=ref(false)
 const nodes=computed(()=>new Map(props.recipes.flatMap(r=>r.graph.nodes.map(n=>[n.id,n.name] as const))))
 const confirming=ref<ScopedRecipe>()
 const user=useUserStore()
+const canEditRecipe=computed(()=>permissions.canMaintain && user.hasPermission('bom:write'))
 function confirmed(){confirming.value=undefined;emit('changed')}
 </script>
 <template>
@@ -31,7 +32,7 @@ function confirmed(){confirming.value=undefined;emit('changed')}
         <ol class="nodes"><li v-for="node in recipe.graph.nodes" :key="node.id"><strong>{{node.stepNo}} · {{node.name}}</strong><code>{{node.nodeCode}}</code><span>{{node.operationCode}}</span></li></ol>
         <div class="edge" v-for="edge in recipe.graph.edges" :key="edge.id"><span>{{nodes.get(edge.fromNodeId)}}</span><b>→</b><span>{{nodes.get(edge.toNodeId)}}</span><small>{{edge.relationType}}{{edge.label?' · '+edge.label:''}}</small></div>
       </el-collapse-item></el-collapse>
-      <footer><small>{{recipe.confirmedBy?uiText('确认：{value0} · {value1}',{value0:(recipe.confirmedBy),value1:(recipe.confirmedAt)}):uiText('未冒用 MES 已生效状态作为 PLM 审核事实')}}</small><div><el-button v-if="permissions.canMaintain" size="small" @click="editing=recipe;editChanged=false;editVisible=true">{{ uiText("维护配方／复制新版本") }}</el-button><el-button v-if="permissions.canMaintain && user.hasPermission('bom:publish') && recipe.engineeringState==='pending' && recipe.items.length" size="small" @click="confirming=recipe">{{ uiText("工程确认此版本") }}</el-button></div></footer>
+      <footer><small>{{recipe.confirmedBy?uiText('确认：{value0} · {value1}',{value0:(recipe.confirmedBy),value1:(recipe.confirmedAt)}):uiText('未冒用 MES 已生效状态作为 PLM 审核事实')}}</small><div><el-button v-if="canEditRecipe" size="small" @click="editing=recipe;editChanged=false;editVisible=true">{{ uiText("维护配方／复制新版本") }}</el-button><el-button v-if="permissions.canMaintain && user.hasPermission('bom:publish') && recipe.engineeringState==='pending' && recipe.items.length" size="small" @click="confirming=recipe">{{ uiText("工程确认此版本") }}</el-button></div></footer>
     </article>
     <BomEngineeringConfirm v-if="confirming" :row="row" :recipe="confirming" :ambiguous="recipes.filter(v=>versionLabel(v)===versionLabel(confirming!)).length>1" @close="confirming=undefined" @confirmed="confirmed"/>
     <el-drawer v-model="editVisible" :title='uiText("工程用料与版本（复用原 BOM 维护）")' size="min(1060px,98vw)" destroy-on-close append-to-body @closed="editChanged&&emit('changed')"><ProjectBomPanel v-if="editing" :project-id="editing.projectId" :initial-bom-id="editing.bomId" @changed="editChanged=true"/></el-drawer>

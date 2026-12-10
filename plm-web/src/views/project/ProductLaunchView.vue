@@ -58,6 +58,7 @@ import type {EngineeringPlan} from '@/api/modules/moldApplications';
 import {getManufacturingRelation} from '@/api/modules/manufacturing';
 import MoldApplicationEditor from "@/views/mold-applications/components/MoldApplicationEditor.vue";
 import CrmCatalogSyncDialog from './components/CrmCatalogSyncDialog.vue';
+import ProjectPermissions from './components/ProjectPermissions.vue';
 import MoldApplicationDetailDrawer from "@/views/mold-applications/components/MoldApplicationDetailDrawer.vue";
 import PhoneModelMultiSelect from "@/components/PhoneModelMultiSelect/index.vue";
 import MoldApplicationFile from "@/views/mold-applications/components/MoldApplicationFile.vue";
@@ -181,7 +182,7 @@ const profile = reactive<Form>({}),
   sample = reactive<Form>({details:{phoneModelIds:[]}}),
   release = reactive<Form>({}),
   node = reactive<Form>({});
-const canMoney = computed(() => user.hasPermission("finance:read"));
+const canMoney = computed(() => user.hasPermission("finance:read") && detail.value?.canFinanceRead !== false);
 const canFinanceWrite = computed(
   () => canMoney.value && user.hasPermission("finance:write") && detail.value?.canFinanceWrite !== false,
 );
@@ -227,8 +228,12 @@ function chooseMoldSupplier(code:string){
  plan.supplierAssignments=[...rows.filter(a=>a!==existing),...(code?[{mode:'supplier',supplierCode:code,role:'mold',scope:'本次开发',basis:''}]:[])];
 }
 function openSystemLogs(){void router.push({path:'/system/operation-log',query:{projectId:String(id.value)}});}
+const projectPermissions = ref<InstanceType<typeof ProjectPermissions>>();
+const canManageProjectPermissions = computed(() => user.hasPermission('*')
+  || Boolean(detail.value?.ownerUserId && detail.value.ownerUserId === user.profile?.userId));
 function projectCommand(command:string){
   if(command==='logs')openSystemLogs();
+  else if(command==='permissions')void projectPermissions.value?.open();
   else if(command==='rename')void renameProject();
   else if(command==='materials')void showMaterials();
   else if(command==='delete')void deleteProjectDraft();
@@ -1449,7 +1454,7 @@ function resultLabel(value: string) {
           "
           >{{ uiText("搜索") }}</el-button
         ><el-button
-          v-if="user.hasPermission('documents:write')"
+          v-if="user.hasPermission('project:write')"
           type="primary"
           @click="newOpen = true"
           >{{ uiText("新建新品") }}</el-button
@@ -1490,7 +1495,7 @@ function resultLabel(value: string) {
               </div>
             </div>
           </section>
-          <div class="row-actions project-list-actions"><el-button class="project-list-open" type="primary" @click="routeTo(row.currentStepNo||1,row.productId)">{{uiText('查看／办理')}}</el-button><el-button v-if="row.moldApplicationSummary?.canCreate" link type="primary" :disabled="otherPhoneOpening" @click="openOtherPhone(row.productId)">{{uiText(row.moldApplicationSummary.totalCount?'办理其他模具需求':'发起LEMOS开模申请')}}</el-button><el-button v-if="row.currentStepNo===1&&row.status==='draft'&&user.hasPermission('documents:write')" link type="danger" @click="deleteProjectDraft(row)">{{uiText('删除草稿')}}</el-button></div>
+          <div class="row-actions project-list-actions"><el-button class="project-list-open" type="primary" @click="routeTo(row.currentStepNo||1,row.productId)">{{uiText('查看／办理')}}</el-button><el-button v-if="row.moldApplicationSummary?.canCreate" link type="primary" :disabled="otherPhoneOpening" @click="openOtherPhone(row.productId)">{{uiText(row.moldApplicationSummary.totalCount?'办理其他模具需求':'发起LEMOS开模申请')}}</el-button><el-button v-if="row.currentStepNo===1&&row.status==='draft'&&user.hasPermission('project:write')" link type="danger" @click="deleteProjectDraft(row)">{{uiText('删除草稿')}}</el-button></div>
         </article>
       </div>
       <el-pagination
@@ -1519,6 +1524,7 @@ function resultLabel(value: string) {
           <el-dropdown trigger="click" placement="bottom-end" @command="projectCommand">
             <el-button :aria-label='uiText("项目操作")'>{{ uiText("项目操作") }}<el-icon class="project-menu-arrow"><ArrowDown/></el-icon></el-button>
             <template #dropdown><el-dropdown-menu class="research-project-menu">
+              <el-dropdown-item v-if="canManageProjectPermissions" command="permissions">{{ uiText("项目成员") }}</el-dropdown-item>
               <el-dropdown-item command="logs">{{ uiText("系统日志") }}</el-dropdown-item>
               <el-dropdown-item v-if="!blocked&&(detail.status!=='released'||workflow.revision)" command="rename">{{uiText('修改产品名称')}}</el-dropdown-item>
               <el-dropdown-item v-if="!workspace" command="materials">{{ uiText("定位资料（") }}{{currentMaterials.filter(m=>m.type==='file').length}}）</el-dropdown-item>
@@ -1527,6 +1533,8 @@ function resultLabel(value: string) {
               <el-dropdown-item v-if="!workspace && editable && actualStage===1 && !workflow.requirement" divided command="delete" class="delete-project-command">{{ uiText("删除新品草稿") }}</el-dropdown-item>
             </el-dropdown-menu></template>
           </el-dropdown>
+          <ProjectPermissions v-if="canManageProjectPermissions" ref="projectPermissions" menu-trigger
+            :key="detail.productId" :project-id="detail.productId" />
         </div>
       </header>
       <section v-if="stage.step!==5&&showMoldApplicationEntry&&applications.length" class="research-mold-entry" :aria-label='uiText("LEMOS开模申请")'>

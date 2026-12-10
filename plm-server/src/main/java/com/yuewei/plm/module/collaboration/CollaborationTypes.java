@@ -71,7 +71,6 @@ public final class CollaborationTypes {
                                @Positive Long brandId,@Size(max=512) String compatibleModels) {}
     public record LinkProjects(@NotNull @Size(max=300) List<@Positive Long> projectIds, boolean confirmCompatibility,
                                @Size(max=300) List<@Positive Long> beforeProjectIds, boolean append) {}
-    public record Assignments(@NotNull Map<String,List<Long>> groups, @NotNull Map<String,List<Long>> before) {}
     public record ImportDecision(@Positive int rowNo, @NotBlank @Size(max=128) String sheetName, boolean skip, Long itemId, Long moldSetId, Long productLineId,
                                  String styleName, String brand, String compatibleModels, boolean newMoldSet,
                                  @NotNull Map<String,JsonNode> values, @NotNull Map<String,JsonNode> before,

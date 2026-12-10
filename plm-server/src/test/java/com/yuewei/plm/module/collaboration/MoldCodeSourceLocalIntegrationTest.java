@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.collaboration;
 
+import static com.yuewei.plm.module.pilot.RoleTestAssignments.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.CurrentUser;
@@ -26,7 +27,7 @@ class MoldCodeSourceLocalIntegrationTest {
         var data=new DriverManagerDataSource(System.getenv("PLM_COLLAB_TEST_DB_URL"),"postgres",System.getenv("PLM_COLLAB_TEST_DB_PASSWORD"));
         jdbc=new JdbcTemplate(data);tx=new DataSourceTransactionManager(data);scope=tx.getTransaction(new DefaultTransactionDefinition());
         MoldMasterTestSchema.apply(jdbc);
-        collaboration=new CollaborationService(jdbc,json,new CollaborationRepository(jdbc,json),tx,mock(OperationLogService.class));service=new MoldCodeSourceService(jdbc,json,collaboration);
+        collaboration=new CollaborationService(jdbc,json,new CollaborationRepository(jdbc,json),tx,mock(OperationLogService.class));service=new MoldCodeSourceService(jdbc,json,collaboration,new com.yuewei.plm.module.pilot.PilotAccessService(jdbc,json));
         var row=jdbc.queryForList("select user_id,username,display_name from sys_user where deleted_flag=0 and status='active' and all_permissions=true order by user_id limit 1").get(0);
         admin=new CurrentUser(((Number)row.get("user_id")).longValue(),row.get("username").toString(),row.get("display_name").toString(),true);CurrentUserContext.set(admin);
     }
@@ -78,7 +79,7 @@ class MoldCodeSourceLocalIntegrationTest {
         CurrentUserContext.set(new CurrentUser(id,"forged-admin","forged",true));
         var dto=new DingTalkCodeEvent(eventId(),null,null,item("raw-"+eventId(),"型号"));
         assertThatThrownBy(()->service.receive(dto)).hasMessageContaining("权限");
-        jdbc.update("insert into plm_collaboration_assignment(field_group,user_id) values('engineering',?)",id);
+        grant(jdbc,id,"internal",List.of("collaboration:view"),List.of("engineering"),true);
         service.receive(dto);
         assertThat(jdbc.queryForObject("select created_by from plm_mold_code_source where source_system='dingtalk' and mold_code=?",String.class,dto.item().itemCode())).isEqualTo("source-real-"+id);
         assertThatThrownBy(()->service.previewErp(new ErpPreview(snapshotId(),List.of(dto.item())))).hasMessageContaining("管理员");

@@ -30,6 +30,8 @@ public class JdbcInventoryCenterService implements InventoryCenterService {
 
     private final JdbcTemplate jdbcTemplate;
     private final Clock clock;
+    @Autowired(required = false)
+    private com.yuewei.plm.module.pilot.PilotAccessService access;
 
     @Autowired
     public JdbcInventoryCenterService(JdbcTemplate jdbcTemplate) {
@@ -52,7 +54,8 @@ public class JdbcInventoryCenterService implements InventoryCenterService {
     @Override
     public List<InventoryTreeNode> groups() {
         List<GroupRow> groups = materialGroupTableExists() ? queryGroups() : List.of();
-        Long count = jdbcTemplate.queryForObject("select count(*) from plm_inventory where deleted_flag = 0", Long.class);
+        Long count = jdbcTemplate.queryForObject("select count(*) from plm_inventory i where deleted_flag = 0"
+            + scope("inventory","i.inventory_id"), Long.class);
         return List.of(buildRoot(groups, Math.toIntExact(count == null ? 0 : count)));
     }
 
@@ -60,7 +63,7 @@ public class JdbcInventoryCenterService implements InventoryCenterService {
     public PageVO<InventoryListRow> page(InventoryCenterQueryDTO query) {
         boolean hasGroups = materialGroupTableExists();
         List<Object> args = new ArrayList<>();
-        StringBuilder filter = new StringBuilder(" where i.deleted_flag = 0");
+        StringBuilder filter = new StringBuilder(" where i.deleted_flag = 0").append(scope("inventory","i.inventory_id"));
         if (StringUtils.hasText(query.getKeyword())) {
             String pattern = "%" + query.getKeyword().trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
             filter.append(" and (coalesce(nullif(trim(i.inventory_code), ''), '--') ilike ?"
@@ -145,19 +148,25 @@ public class JdbcInventoryCenterService implements InventoryCenterService {
                    'category' as node_type,
                    source_record_count,
                    group_code
-             from plm_material_group
+             from plm_material_group mg
              where deleted_flag = 0
                and status = 'active'
                and group_level = 1
-             order by group_level, sort_order, display_name, material_group_id
-            """,
+            """ + scope("material_group","mg.material_group_id")
+                + " order by group_level, sort_order, display_name, material_group_id",
             this::mapGroupRow
         );
     }
 
     private List<InventoryListRow> queryItems(boolean materialGroupTableExists) {
         return jdbcTemplate.query(inventorySelect(materialGroupTableExists) + inventoryFrom(materialGroupTableExists)
-            + " where i.deleted_flag = 0 order by i.updated_at desc, i.inventory_id desc", this::mapInventoryRow);
+            + " where i.deleted_flag = 0" + scope("inventory","i.inventory_id")
+            + " order by i.updated_at desc, i.inventory_id desc", this::mapInventoryRow);
+    }
+
+    private String scope(String type, String id) {
+        if (access == null || com.yuewei.plm.common.security.CurrentUserContext.get().isEmpty() || !access.usesRoleScopes()) return "";
+        return " and (" + access.visibleSqlClauseFor("inventory:view",type,id) + ")";
     }
 
     private String inventorySelect(boolean materialGroupTableExists) {

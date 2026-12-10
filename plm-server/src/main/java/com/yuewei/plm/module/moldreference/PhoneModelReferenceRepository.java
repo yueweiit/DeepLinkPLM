@@ -37,7 +37,7 @@ public class PhoneModelReferenceRepository {
         """;
     private static final String PHONE = """
         select m.id,m.id as "phoneModelId",m.brand_id as "brandId",b.name as "brandName",b.status as "brandStatus",b.aliases as "brandAliases",
-          b.prefixes::text as "brandPrefixes",%s as "searchTexts",m.model_name as "modelName",coalesce(to_jsonb(m)->>'mold_plan_status','planned') as "moldPlanStatus",
+          b.prefixes::text as "brandPrefixes",%s as "searchTexts",m.model_name as "modelName",m.network_type as "networkType",coalesce(to_jsonb(m)->>'mold_plan_status','planned') as "moldPlanStatus",
           to_jsonb(m)->>'mold_plan_reason' as "moldPlanReason",(to_jsonb(m)->>'mold_plan_updated_at')::timestamptz as "moldPlanUpdatedAt",
           to_jsonb(m)->>'mold_plan_updated_by' as "moldPlanUpdatedBy",m.aliases,m.code_item_id as "codeItemId",c.code_value as "phoneModelCode",
           c.code_value as "codeValue",c.code_name as "originalCodeName",c.status as "codeStatus",
