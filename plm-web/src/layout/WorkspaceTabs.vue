@@ -29,7 +29,7 @@ async function close(tab:WorkTab) {
   </nav>
 </template>
 <style scoped>
-.work-tabs{position:relative;z-index:1;display:flex;align-items:stretch;gap:4px;overflow-x:auto;flex:none;padding:4px 12px 0;background:var(--el-bg-color);border-bottom:1px solid var(--el-border-color-light)}
+.work-tabs{display:flex;align-items:stretch;gap:4px;overflow-x:auto;flex:none;padding:4px 12px 0;background:var(--el-bg-color);border-bottom:1px solid var(--el-border-color-light)}
 .work-tabs div{display:flex;align-items:center;flex:none;border-bottom:2px solid transparent}
 .work-tabs .current{color:var(--el-color-primary);border-color:currentColor}
 .work-tabs button{display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:inherit;background:transparent;border:0;padding:6px 8px;font:inherit;font-size:12px}
