@@ -789,7 +789,8 @@ public class UnifiedDingTalkCodingService {
               from plm_product p
               left join plm_mold_application_config c on c.product_line_id=p.product_id and c.active=true
              where p.deleted_flag=0 and p.product_type='product_line'
-               and coalesce(p.status,'') not in ('archived','abandoned')
+               and coalesce(p.master_data_status,'active')='active'
+               and coalesce(p.status,'')<>'abandoned'
                and coalesce(p.lock_status,'') not in ('frozen','abandoned')
                and (lower(btrim(c.tipo))=lower(?) or lower(btrim(p.product_name))=lower(?)
                     or lower(?)=any(select lower(btrim(alias)) from unnest(p.application_aliases) alias))
@@ -807,7 +808,8 @@ public class UnifiedDingTalkCodingService {
             List<Long> matches = jdbc.queryForList("""
                 select product_id from plm_product
                  where product_type='product_line' and deleted_flag=0
-                   and coalesce(status,'') not in ('archived','abandoned')
+                   and coalesce(master_data_status,'active')='active'
+                   and coalesce(status,'')<>'abandoned'
                    and coalesce(lock_status,'') not in ('frozen','abandoned')
                    and upper(btrim(product_specific_code))=?
                  order by product_id
