@@ -85,7 +85,10 @@ export async function getMoldOptions(context?:{projectId?:number;applicationId?:
 export async function getMoldApplications(query:MoldQuery):Promise<PageResponse<MoldApplication>> { return unwrapResponse(await request.get(root,{params:query})) }
 export async function getMoldSummary(scope?:{projectId?:number;unlinked?:boolean}):Promise<MoldSummary> { return unwrapResponse(await request.get(`${root}/summary`,{params:scope})) }
 export async function getMoldApplication(id:number):Promise<MoldApplication> { return unwrapResponse(await request.get(`${root}/${id}`)) }
-export async function saveMoldApplication(id:number|null,data:MoldDraftInput):Promise<MoldApplication> { return unwrapResponse(id?await request.put(`${root}/${id}`,data):await request.post(root,data)) }
+export async function saveMoldApplication(id:number|null,data:MoldDraftInput):Promise<MoldApplication> {
+  const config = { suppressErrorToast: true }
+  return unwrapResponse(id ? await request.put(`${root}/${id}`, data, config) : await request.post(root, data, config))
+}
 export interface MoldReuseSelection {phoneModelId:number;itemId?:number;moldSetId?:number;compatibilityDigest?:string}
 export async function reserveMoldCodes(id:number,version:number,reuse?:MoldReuseSelection):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/codes`,{version,...reuse}))}
 export async function uploadMoldFile(id:number,category:string,file:File,selectionId?:string):Promise<MoldApplication> {const data=new FormData();data.append('file',file);data.append('category',category);if(selectionId)data.append('selectionId',selectionId);return unwrapResponse(await request.post(`${root}/${id}/files`,data))}

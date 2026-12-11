@@ -894,6 +894,55 @@ class MoldApplicationLocalIntegrationTest {
         assertThat(repo.row(priorId,false)).isEqualTo(original);
         verifyNoInteractions(client,files);
     }
+    @Test void modelApplicationCanUploadWhileItsHoleIsUnknownAndStillRejectOverlappingConfirmedSpecs() {
+        String requestId = "it-model-upload-" + UUID.randomUUID();
+        var started = service.startFromPhone(new MoldApplicationService.SourceDraft(phoneModel, null, null, null,
+            50L, "new", null, null, null, null, requestId, false), null);
+        long draftId = id(started);
+        long priorId = jdbc.queryForObject("""
+            insert into plm_mold_application(source_system,process_code,external_instance_id,form_data,
+                product_line_id,phone_model_id,status,remote_status,created_by,updated_by)
+            values('dingtalk',?,?,?::jsonb,50,?,'submitted','RUNNING','it','it')
+            returning application_id
+            """, Long.class, props.getProcessCode(), "it-model-prior-" + UUID.randomUUID(),
+            repo.json(Map.of("holeType", "大孔")), phoneModel);
+        var form = json.valueToTree(Map.of("tipo", tipo, "expectedDeliveryDate", "2026-12-20"));
+        var pending = engineeringScope("new", "", List.of(phoneModel)).put("codePhoneModelId", phoneModel);
+        var saved = service.save(draftId, new MoldApplicationService.Draft(form, 50L, phone, version(started), phoneModel,
+            "new", null, null, null, null, requestId, false, pending), null);
+        assertThat(saved).containsEntry("applicationId", draftId).containsEntry("status", "draft");
+
+        byte[] png = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6BuMAAAAASUVORK5CYII=");
+        var photo = new MockMultipartFile("file", "model.png", "image/png", png);
+        String selection = UUID.randomUUID().toString();
+        service.selectFiles(draftId, List.of(new MoldApplicationMedia.Selection(selection, "key_photo",
+            photo.getOriginalFilename(), photo.getSize(), photo.getContentType())), null);
+        var uploaded = service.upload(draftId, "key_photo", photo, selection, null);
+        assertThat(media.list(draftId)).singleElement().satisfies(file ->
+            assertThat(file).containsEntry("fileName", "model.png").containsEntry("downloadStatus", "downloaded"));
+        assertThat(media.list(priorId)).isEmpty();
+
+        var unknownScope = engineeringScope("pending", "", List.of());
+        var otherDraft = service.save(null, new MoldApplicationService.Draft(form, 50L, null, null, null,
+            "new", null, null, null, null, "it-model-incomplete-" + UUID.randomUUID(), false, unknownScope), null);
+        assertThat(id(otherDraft)).isNotIn(draftId, priorId);
+        var anotherHole = engineeringScope("new", "precision", List.of(phoneModel)).put("codePhoneModelId", phoneModel);
+        var confirmed = service.save(draftId, new MoldApplicationService.Draft(form, 50L, phone, version(uploaded), phoneModel,
+            "new", null, null, null, null, requestId, false, anotherHole), null);
+        assertThat(confirmed).containsEntry("applicationId", draftId);
+
+        var sameHole = engineeringScope("new", "large", List.of(phoneModel)).put("codePhoneModelId", phoneModel);
+        assertThatThrownBy(() -> service.save(draftId, new MoldApplicationService.Draft(form, 50L, phone, version(confirmed), phoneModel,
+            "new", null, null, null, null, requestId, false, sameHole), null)).hasMessageContaining("重叠开模申请");
+
+        jdbc.update("update plm_mold_application set form_data=?::jsonb where application_id=?",
+            repo.json(Map.of("holeType", "精孔")), priorId);
+        allowWrite();
+        assertThatThrownBy(() -> service.submit(draftId, new MoldApplicationService.Submit(version(confirmed), null, true), null))
+            .hasMessageContaining("申请规格与已有有效申请重叠");
+        assertThat(repo.row(draftId,false)).containsEntry("status","draft").containsEntry("version",version(confirmed));
+        verify(client, never()).submit(anyMap());
+    }
     @Test void anUnspecifiedHoleCanBeSavedButCannotCallAnyExternalSubmissionService()throws Exception {
         researchFixture(false);var created=service.save(null,scopedDraft(engineeringScope("pending","",List.of(phoneModel)),"it-hole-pending-"+UUID.randomUUID()),null);allowWrite();var original=repo.row(id(created),false);
         assertThat(created).containsEntry("status","draft");assertThatThrownBy(()->service.submit(id(created),new MoldApplicationService.Submit(version(created),null,true),null)).hasMessageContaining("孔型");

@@ -713,7 +713,7 @@ public class MoldApplicationService implements ApplicationRunner {
             String executionReason=text(draft.executionReason()),requestId=text(draft.draftRequestId());
             validateExecutionRequest(intent,executionReason,explicit,requestId,id==null);
             if(id==null){var retried=requestDraft(requestId,phoneId,draft.productLineId());if(retried!=null){sameEngineeringReplay(retried,engineeringPlan);return sourceResult(retried,null,true,request);}}
-            if(MoldEngineeringPlan.present(engineeringPlan)&&!explicit&&(!research||MoldEngineeringPlan.hasCompleteScope(engineeringPlan))) {
+            if(!explicit&&MoldEngineeringPlan.present(engineeringPlan)&&MoldEngineeringPlan.hasCompleteScope(engineeringPlan)) {
                 var same=engineeringApplications(draft.productLineId(),engineeringPlan,id);
                 if(!same.isEmpty()) {
                     var prior=same.get(0);if(id==null&&Objects.equals(MoldEngineeringPlan.normalize(json,MoldEngineeringPlan.from(prior)),engineeringPlan))return sourceResult(prior,null,true,request);
@@ -754,18 +754,17 @@ public class MoldApplicationService implements ApplicationRunner {
         if(exclude!=null){where+=" and a.application_id<>?";args.add(exclude);}
         var matches=repo.jdbc().queryForList(MoldApplicationRepository.SELECT+where+" order by a.application_id",args.toArray()).stream()
             .map(repo::view)
-            .filter(application->!incompleteResearchDraft(application)&&MoldEngineeringPlan.overlaps(plan,application))
+            .filter(application->!incompleteEngineeringDraft(application)&&MoldEngineeringPlan.overlaps(plan,application))
             .toList();
         if(matches.isEmpty())return matches;
         var ids=matches.stream().map(raw->((Number)raw.get("applicationId")).longValue()).toArray(Long[]::new);
         if(repo.jdbc().queryForObject("select count(*) from plm_mold_application a where a.application_id=any(?::bigint[]) and not ("+visible()+")",Long.class,(Object)ids)>0)throw new BusinessException(40901,"已有相关规格申请未获授权，请工程核对");
         return matches;
     }
-    private boolean incompleteResearchDraft(Map<String,Object> application) {
-        if(!"draft".equals(application.get("status"))||!(application.get("sourceSnapshot") instanceof JsonNode source)
-            ||!source.path("research").isObject())return false;
-        var plan=MoldEngineeringPlan.from(application);
-        return MoldEngineeringPlan.present(plan)&&!MoldEngineeringPlan.hasCompleteScope(plan);
+    private static boolean incompleteEngineeringDraft(Map<String,Object> application) {
+        if (!"draft".equals(application.get("status")) || application.get("instanceId") != null) return false;
+        var plan = MoldEngineeringPlan.from(application);
+        return MoldEngineeringPlan.present(plan) && !MoldEngineeringPlan.hasCompleteScope(plan);
     }
     private void requireReferencedTargets(Map<String,Object> row,JsonNode plan) {
         if(!MoldEngineeringPlan.present(plan)||!"new_set".equals(plan.path("handling").asText()))return;

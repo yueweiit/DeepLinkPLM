@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t as uiText } from '@/locales'
 
+import { isAxiosError } from 'axios'
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {onBeforeRouteLeave,useRouter} from 'vue-router'
@@ -26,7 +27,18 @@ const user=useUserStore(),workspace=useCollaborationWorkspace(),router=useRouter
 const busy=ref(false),error=ref('')
 let opening=0
 const controls=computed(()=>options.value?.controls.filter(c=>!['DDPhotoField','DDAttachment'].includes(c.type)&&!['generatedCodes','informationComplete'].includes(c.key)).map(c=>c.key==='expectedDeliveryDate'?{...c,required:true}:c)||[])
-async function attempt(action:()=>Promise<unknown>){const auth=user.token,epoch=opening;try{await action()}catch(e){if(auth!==user.token||epoch!==opening||e==='cancel'||e==='close')return;error.value=e instanceof Error?e.message:'操作失败，请核对后重试';ElMessage.error(error.value)}}
+async function attempt(action: () => Promise<unknown>) {
+  const auth = user.token, epoch = opening
+  try {
+    await action()
+  } catch (cause) {
+    if (auth !== user.token || epoch !== opening || cause === 'cancel' || cause === 'close') return
+    const message = isAxiosError<{ message?: string }>(cause) ? cause.response?.data?.message : undefined
+    const fallback = cause instanceof Error ? cause.message : '操作失败，请核对后重试'
+    error.value = typeof message === 'string' && message.trim() ? message : fallback
+    ElMessage.error(error.value)
+  }
+}
 type EditorDraft=api.MoldApplication|api.MoldResearchContext
 const projectInputUnsaved=ref(false)
 const editor=ref(false),editing=ref<EditorDraft>(),form=reactive<Record<string,string|null>>({}),phoneCodeItemId=ref<number|null>(null),productLineId=ref<number|null>(null)

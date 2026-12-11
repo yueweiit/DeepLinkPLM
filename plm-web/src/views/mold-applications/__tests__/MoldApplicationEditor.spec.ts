@@ -1,7 +1,7 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
-import ElementPlus, { ElPagination, ElSelect, ElInput, ElMessageBox, ElCheckbox, ElDialog, ElDrawer } from 'element-plus'
+import ElementPlus, { ElPagination, ElSelect, ElInput, ElMessage, ElMessageBox, ElCheckbox, ElDialog, ElDrawer } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const api=vi.hoisted(()=>Object.fromEntries(['startResearchMoldApplication','getResearchMoldApplicationContext','previewMoldHistoricalAssociation','associateMoldHistory','getMoldTargetOptions','startMoldApplication','retryMoldProvision','resolveMoldExecution','correctMoldTargets','selectMoldFiles','discardMoldSelection','getMoldApplicationConfig','getMoldOptions','getMoldApplications','getMoldSummary','getMoldApplication','saveMoldApplication','reserveMoldCodes','uploadMoldFile','downloadMoldFile','submitMoldApplication','withdrawMoldApplication','syncMoldApplication','syncMoldApplications','saveMoldConfig'].map(k=>[k,vi.fn()])))
 vi.mock('@/api/modules/moldApplications',()=>({...api,moldBusinessStatusNames:{draft:'草稿',submitting:'提交中',submission_unknown:'提交待核对',awaiting_approval:'待 Tiffany 审核',approved:'Tiffany 已同意',rejected:'已拒绝',withdrawn:'已撤回',terminated:'已终止',approval_unknown:'审批待核对'}}))
@@ -278,6 +278,30 @@ describe('shared application editor on the application homepage',()=>{
   it('requires saving new changes and blocks submission when the write switch is off',async()=>{await start(await api.getMoldApplication());expect(button('提交钉钉审批').attributes('disabled')).toBeDefined();await wrapper!.get('textarea[aria-label="remark"]').setValue('修改内容');expect(button('提交钉钉审批').attributes('disabled')).toBeDefined();expect(api.submitMoldApplication).not.toHaveBeenCalled()})
   it('retains failed selected files and never silently submits without them',async()=>{api.getMoldOptions.mockResolvedValue({controls,configs:[],productLines:[],canCreate:true,canConvert:true,administrator:false,canSubmit:true,originators:[]});api.uploadMoldFile.mockRejectedValue(new Error('图片上传失败'));await start(await api.getMoldApplication());const input=wrapper!.get('input[aria-label="上传关键图片"]');Object.defineProperty(input.element,'files',{value:[new File(['image'],'image.png',{type:'image/png'})],configurable:true});await input.trigger('change');await flushPromises();expect(wrapper!.text()).toContain('有文件上传失败，审批提交已暂停');expect(wrapper!.text()).toContain('image.png');expect(button('提交钉钉审批').attributes('disabled')).toBeDefined();expect(api.submitMoldApplication).not.toHaveBeenCalled()})
   it('keeps previously selected but unarchived files blocking submission after a reload',async()=>{api.getMoldApplication.mockResolvedValue({...draft(),files:[{attachmentId:18,category:'key_photo',fileName:'selected.png',fileSize:10,contentType:'image/png',downloadStatus:'pending_upload',selectionId:'persisted-selection'}]});await start(await api.getMoldApplication());expect(wrapper!.text()).toContain('已登记但未归档');expect(button('提交钉钉审批').attributes('disabled')).toBeDefined();expect(api.submitMoldApplication).not.toHaveBeenCalled()})
+  it('keeps the selected photo and shows the business message if draft saving conflicts', async () => {
+    const message = '该款式及规格已有重叠开模申请，请查看原申请'
+    const conflict = Object.assign(new Error('Request failed with status code 409'), {
+      isAxiosError: true, response: { status: 409, data: { message } },
+    })
+    api.saveMoldApplication.mockRejectedValueOnce(conflict)
+    const notify = vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
+    try {
+      await start(draft())
+      await wrapper!.get('textarea[aria-label="remark"]').setValue('更新申请说明')
+      const input = wrapper!.get('input[aria-label="上传关键图片"]')
+      Object.defineProperty(input.element, 'files', {
+        value: [new File(['photo'], 'model.png', { type: 'image/png' })], configurable: true,
+      })
+      await input.trigger('change')
+      await flushPromises()
+      expect(notify).toHaveBeenCalledExactlyOnceWith(message)
+      expect(wrapper!.text()).toContain('model.png')
+      expect(api.selectMoldFiles).not.toHaveBeenCalled()
+      expect(api.submitMoldApplication).not.toHaveBeenCalled()
+    } finally {
+      notify.mockRestore()
+    }
+  })
   it('preserves historical reuse data without treating its old single-phone selection as a new engineering confirmation',async()=>{const saved={...draft(),phoneModelId:72,phoneCodeItemId:317,executionIntent:'reuse',targetItemId:45,targetMoldSetId:67,model:sharedPhone.modelName,form:{...draft().form,model:sharedPhone.modelName},reservedCompatibility:sharedMold};await start(saved);expect(reference.getPhoneModelOptions).toHaveBeenCalledWith([72]);expect(wrapper!.get('input[aria-label="model"]').element).toHaveProperty('value',sharedPhone.modelName);expect(button('确认沿用，不发起新审批').attributes('disabled')).toBeDefined();expect(wrapper!.text()).toContain('请为一款手机选择已确认的生产与模具关系');expect(saved.reservedCompatibility).toEqual(sharedMold);expect(api.saveMoldApplication).not.toHaveBeenCalled();expect(api.reserveMoldCodes).not.toHaveBeenCalled();expect(api.submitMoldApplication).not.toHaveBeenCalled()})
 
   it('closes an untouched manual form without asking to discard nonexistent work',async()=>{const confirm=vi.spyOn(ElMessageBox,'confirm');await start();await wrapper!.get('.el-drawer__close-btn').trigger('click');await flushPromises();expect(confirm).not.toHaveBeenCalled();expect(wrapper!.emitted('closed')).toHaveLength(1);expect(api.saveMoldApplication).not.toHaveBeenCalled()})
