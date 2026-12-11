@@ -41,6 +41,35 @@ watch(()=>route.fullPath,()=>app.closeMobileNavigation())
   min-height: 0;
   flex-direction: column;
 }
+
+@media (forced-colors: none) {
+  :deep(:is(.sidebar__menus, .work-tabs))::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+    background: transparent;
+  }
+
+  :deep(:is(.sidebar__menus, .work-tabs))::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  :deep(:is(.sidebar__menus, .work-tabs))::-webkit-scrollbar-thumb {
+    border-radius: 6px;
+    background: rgba(100, 116, 139, 0.36);
+  }
+
+  :deep(:is(.sidebar__menus, .work-tabs))::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.6);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    :deep(:is(.sidebar__menus, .work-tabs)) {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(100, 116, 139, 0.36) transparent;
+    }
+  }
+}
+
 .mobile-navigation-backdrop{display:none}
 @media(max-width:767px){
  .layout-shell{display:flex;width:100%;height:100dvh;min-height:0;flex-direction:column}
