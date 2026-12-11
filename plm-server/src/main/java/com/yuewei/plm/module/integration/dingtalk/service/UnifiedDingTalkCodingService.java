@@ -827,7 +827,8 @@ public class UnifiedDingTalkCodingService {
                    p.product_specific_code as "productSpecificCode",p.material as "declaredMaterials"
               from plm_product p
              where p.product_id=? and p.product_type='product_line' and p.deleted_flag=0
-               and coalesce(p.status,'') not in ('archived','abandoned')
+               and coalesce(p.master_data_status,'active')='active'
+               and coalesce(p.status,'')<>'abandoned'
                and coalesce(p.lock_status,'') not in ('frozen','abandoned')
             """, id);
         if (rows.size() != 1) throw invalid("PLM 产品线不存在");
@@ -837,7 +838,8 @@ public class UnifiedDingTalkCodingService {
             Long count = jdbc.queryForObject("""
                 select count(*) from plm_product
                  where product_type='product_line' and deleted_flag=0
-                   and coalesce(status,'') not in ('archived','abandoned')
+                   and coalesce(master_data_status,'active')='active'
+                   and coalesce(status,'')<>'abandoned'
                    and coalesce(lock_status,'') not in ('frozen','abandoned')
                    and upper(btrim(product_specific_code))=?
                 """, Long.class, specificCode);
