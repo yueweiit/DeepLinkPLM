@@ -8,6 +8,9 @@ import static com.yuewei.plm.module.partner.PartnerValues.*;
 /** Actual receipt text resolves to the existing supplier-colour identity, never a company colour code. */
 final class PartnerReceiptColors {
  private static final Pattern NAME_SEPARATOR=Pattern.compile("[、，,;；\\r\\n]+"),SPACE_SEPARATOR=Pattern.compile("\\h+"),CHINESE_COLOUR=Pattern.compile("\\p{IsHan}+(?:[+＋]\\p{IsHan}+)*"),COLOUR_COUNT_NOTE=Pattern.compile(".*[0-9０-９一二三四五六七八九十两]+\\h*色(?:库存|可选|任选).*");
+ private static final Pattern SLASH_LIST=Pattern.compile("[\\p{L}\\p{Zs}+＋-]+(?:[/／][\\p{L}\\p{Zs}+＋-]+)+");
+ private static final Pattern SLASH_SEPARATOR=Pattern.compile("\\h*[/／]\\h*");
+ private static final Pattern COMBINATION_NAME=Pattern.compile("双色|拼色|撞色|渐变");
  private final PartnerStore store;
  PartnerReceiptColors(PartnerStore store){this.store=store;}
  record Resolution(long id,String name,boolean proposed){
@@ -20,10 +23,40 @@ final class PartnerReceiptColors {
   require(result.codePoints().noneMatch(Character::isISOControl),"一条实收规格只填写一个颜色，不要粘贴多行");
   require(result.isEmpty()||singleName(result),"请填写实际收到的单个颜色，颜色清单请按颜色分行，不能使用图片色、库存色数或待定");return result;
  }
- /** Only the per-row frozen catalogue text is an all-colours basis; supplier suggestions are broader. */
- static List<String> sourceNames(Map<String,Object> frozen){
-  var baseline=map(map(frozen.get("catalogSourceSnapshot")).get("selectionBaseline"));return explicitNames(baseline.get("color"));
+ record ReceiptPlan(List<?> colors,boolean splitColorList){}
+ static ReceiptPlan receiptPlan(Map<String,Object> frozen,boolean atReceipt,List<Map<String,Object>> supplierColors){
+  var configured=frozen.get("sampleColors") instanceof List<?> names?names:null;
+  if(!atReceipt)return new ReceiptPlan(configured==null?List.of():configured,false);
+  String raw=text(frozen.get("color"));
+  var split=slashNames(raw,frozen,supplierColors);
+  if(configured==null)return new ReceiptPlan(split.isEmpty()?explicitNames(raw):split,!split.isEmpty());
+  if(configured.isEmpty())return new ReceiptPlan(configured,!split.isEmpty());
+  String key=slashKey(raw);
+  if(split.isEmpty()||configured.stream().noneMatch(name->slashKey(text(name)).equals(key)))return new ReceiptPlan(configured,false);
+
+  var colors=new LinkedHashMap<String,String>();
+  for(Object choice:configured){
+   String name=text(choice);
+   for(String color:slashKey(name).equals(key)?split:List.of(name))colors.putIfAbsent(fold(color),color);
+  }
+  return new ReceiptPlan(new ArrayList<>(colors.values()),true);
  }
+ /** Only the per-row frozen catalogue text is an all-colours basis; supplier suggestions are broader. */
+ static List<String> sourceNames(Map<String,Object> frozen,List<Map<String,Object>> supplierColors){
+  var baseline=map(map(frozen.get("catalogSourceSnapshot")).get("selectionBaseline"));
+  String raw=text(baseline.get("color"));
+  var split=slashNames(raw,frozen,supplierColors);
+  return split.isEmpty()?explicitNames(raw):split;
+ }
+ private static List<String> slashNames(String raw,Map<String,Object> frozen,List<Map<String,Object>> supplierColors){
+  String value=raw.strip(),key=slashKey(value);
+  if(!SLASH_LIST.matcher(value).matches()||COMBINATION_NAME.matcher(value).find()||explicitNames(value.replace('／','/')).isEmpty())return List.of();
+  if(maps(frozen.get("supplierColors")).stream().anyMatch(color->slashKey(text(color.get("name"))).equals(key))
+     ||maps(frozen.get("pairings")).stream().anyMatch(pair->!"unavailable".equals(text(pair.get("state")))&&slashKey(text(map(pair.get("colorSnapshot")).get("name"))).equals(key))
+     ||supplierColors.stream().anyMatch(color->!text(color.get("supplierColorCode")).isBlank()&&slashKey(text(color.get("name"))).equals(key)))return List.of();
+  return explicitNames(value.replace('/','、').replace('／','、'));
+ }
+ private static String slashKey(String value){return fold(SLASH_SEPARATOR.matcher(value).replaceAll("/"));}
  static List<String> explicitNames(Object input){
   var result=new LinkedHashMap<String,String>();
   for(String part:NAME_SEPARATOR.split(text(input))){
@@ -63,7 +96,9 @@ final class PartnerReceiptColors {
   if(id>0){var existing=allowed.stream().filter(c->number(c.get("id"))==id).findFirst().orElseThrow(()->invalid("所选颜色不属于本供应商、本款配置或已选范围，请在本行重新填写"));
    String actual=required(existing.get("name"),"实际颜色");require(value.isEmpty()||fold(value).equals(fold(actual)),"填写的颜色与所选颜色不一致，请重新输入或选择本行颜色");return new Resolution(id,actual,false);
   }
-  required(value,"实收颜色");var matched=allowed.stream().filter(c->fold(text(c.get("name"))).equals(fold(value))).toList();
+  required(value,"实收颜色");
+  require(!Boolean.TRUE.equals(snapshot.get("splitColorList"))||!slashKey(value).equals(slashKey(text(snapshot.get("color")))),"请按实收颜色分别登记。实际为一件双色款时，可选择已有供方颜色或用加号填写组合色");
+  var matched=allowed.stream().filter(c->fold(text(c.get("name"))).equals(fold(value))).toList();
   if(atReceipt(snapshot)&&matched.size()>1){
    int specificity=matched.stream().mapToInt(PartnerReceiptColors::specificity).max().orElse(0);
    matched=matched.stream().filter(c->specificity(c)==specificity).toList();

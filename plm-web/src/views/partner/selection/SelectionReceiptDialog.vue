@@ -249,14 +249,20 @@ async function options(){const seq=++sequence;loading.value=true;error.value='';
 async function initialize(){if(!actor){loading.value=false;initializing=false;actorChanged.value=true;error.value='登录身份尚未就绪，请重新进入收样。';return}lines.value=props.rows.map(row=>({clientRowId:newRequestId(),rowId:row.rowId,rowVersion:row.rowVersion||0,qty:2}));selectInitialLines();try{const stored=sessionStorage.getItem(pendingKey);if(stored){const pending=JSON.parse(stored) as {actor:string;input:SelectionReceiptInput;metadata:SelectionReceiptPreviewRow[];skippedStyles?:SkippedStyle[]};if(pending.actor!==actor)throw new Error('收样身份不符');pendingPayload=pending.input;requestId.value=pending.input.requestId;Object.assign(shared,{date:pending.input.date,location:pending.input.location,site:pending.input.site||'',locationId:pending.input.locationId,locationCode:pending.input.locationCode||'',locationParts:pending.input.locationParts||{},ownerUserId:pending.input.ownerUserId,ownerName:pending.input.ownerName});lines.value=pending.input.rows;skippedStyles.value=pending.skippedStyles||[];selectInitialLines();const exact=new Map(pending.metadata.map(row=>[row.clientRowId,row])),sources=new Map(pending.metadata.filter(row=>row.receiptColorMode==='at_receipt').map(row=>[styleKey(row),row]));metadata.value=new Map([...lines.value,...skippedStyles.value.flatMap(group=>group.lines)].flatMap(line=>{const data=exact.get(line.clientRowId)||sources.get(styleKey(line));return data?[[line.clientRowId,{...data,clientRowId:line.clientRowId}]as const]:[]}));unknown.value=true;phase.value='edit';loading.value=false;error.value='上次保存结果尚未核对，请先核对本次保存结果。';emit('busy',true);initializing=false;return}}catch{clearPending()}await options();prefillColors();selectInitialLines();initializing=false;preview.value=undefined;for(const line of lines.value)if(line.phoneModelId&&line.colorId)void identitiesFor(line)}
 watch(()=>user.profile?.userId,value=>{if(String(value||'')!==actor){actorChanged.value=true;unknown.value=false;lines.value=[];checkedLines.value.clear();bulkSpecs.value=[blankBulkSpec()];bulkPhoneIds.value=[];metadata.value=new Map();skippedStyles.value=[];bulkOutcome.value='';bulkOmissions.value=[];quantityHints.value.clear();Object.assign(shared,{date:'',location:'',site:'',locationId:undefined,locationCode:'',locationParts:{},ownerUserId:undefined,ownerName:''});error.value='登录账号已改变，请重新进入收样。';emit('busy',false)}})
 void initialize()
-function createLine(line:SelectionReceiptInputRow):SelectionReceiptInputRow{const clientRowId=newRequestId(),source=info(line);if(source)metadata.value.set(clientRowId,{...source,clientRowId,messages:[],canSave:false});return{clientRowId,rowId:line.rowId,rowVersion:line.rowVersion,phoneModelId:line.phoneModelId,qty:2}}
+function createLine(line:SelectionReceiptInputRow):SelectionReceiptInputRow{const clientRowId=newRequestId(),source=info(line);if(source)metadata.value.set(clientRowId,{...source,clientRowId,messages:[],canSave:false});return{clientRowId,rowId:line.rowId,rowVersion:line.rowVersion,phoneModelId:line.phoneModelId,qty:source?.splitColorList?undefined:2}}
 function prefillColors(){
- if(!lines.value.some(line=>info(line)?.sampleColors?.length))return
+ if(!lines.value.some(line=>info(line)?.sampleColors?.length||info(line)?.splitColorList))return
  const seeded:SelectionReceiptInputRow[]=[]
  for(const line of lines.value){
-  const colors=info(line)?.sampleColors||[]
+  const source=info(line)
+  if(source?.splitColorList)line.qty=undefined
+  const colors=source?.sampleColors||[]
   if(!colors.length){seeded.push(line);continue}
-  for(const [index,colorName] of colors.entries()){const next=index===0?line:createLine(line);next.colorName=colorName;seeded.push(next)}
+  for(const [index,colorName] of colors.entries()){
+   const next=index===0?line:createLine(line)
+   next.colorName=colorName
+   seeded.push(next)
+  }
  }
  lines.value=seeded
 }

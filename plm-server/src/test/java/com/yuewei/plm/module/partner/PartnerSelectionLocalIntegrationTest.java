@@ -652,8 +652,10 @@ class PartnerSelectionLocalIntegrationTest {
   assertEquals(colours,jdbc.queryForObject("select last_value::text||':'||is_called::text from plm_supplier_color_color_id_seq",String.class));assertEquals(records,jdbc.queryForObject("select last_value::text||':'||is_called::text from plm_partner_record_record_id_seq",String.class));assertEquals(events,count("plm_partner_event"));assertEquals(source,persistedRow(text(row.get("rowId"))));assertEquals(header,persistedRecord(id()));assertEquals(raw,signature(store.json,input));
   var candidate=values("sourceType","catalog","selectionId",id(),"selectionRowId",row.get("rowId"),"phoneModelId",12L,"colorName","黑色");assertThrows(RuntimeException.class,()->samples.identitySource(candidate));assertEquals(0L,count("plm_supplier_color"));assertEquals(0L,count("plm_sample_identity"));
  }
- @Test void spaceSeparatedSourceColoursSaveAsSeparateTwoPieceSamples(){
-  String original="黑色 蓝色 灰蓝 墨绿 紫色 棕色";var names=List.of("黑色","蓝色","灰蓝","墨绿","紫色","棕色");
+ @ParameterizedTest
+ @CsvSource(value={"false|黑色 蓝色 灰蓝 墨绿 紫色 棕色","true|黑色/蓝色／灰蓝/墨绿／紫色/棕色"},delimiter='|')
+ void catalogueColourListsSaveAsSeparateTwoPieceSamples(boolean splitSlash,String original){
+  var names=List.of("黑色","蓝色","灰蓝","墨绿","紫色","棕色");
   var source=quoteSource();long quoteId=number(source.get("recordId"));
   tx.execute(t->new PartnerQuoteLines(store,permissions,selections).patch(quoteId,values("version",source.get("recordVersion"),"requestId","QA-source-colour-list","operations",List.of(values("rowId",source.get("rowId"),"rowVersion",source.get("rowVersion"),"changes",values("color",original))))));
   source.put("rowVersion",2L);source.put("recordVersion",store.load(quoteId,"supplier_quote",false).get("version"));
@@ -664,7 +666,10 @@ class PartnerSelectionLocalIntegrationTest {
   assertEquals(0L,count("plm_supplier_color"));assertEquals(0L,count("plm_sample_identity"));
   var input=typedReceipt(row,"黑色");input.put("rows",names.stream().map(name->values("clientRowId","colour-"+name,"rowId",row.get("rowId"),"rowVersion",row.get("rowVersion"),"phoneModelId",12L,"colorName",name,"qty",2L)).toList());
   var preview=samples.receiptPreview(id(),input);assertEquals(true,preview.get("canSave"),preview.toString());
-  assertEquals(names,maps(preview.get("rows")).get(0).get("sourceColors"));
+  var previewRow=maps(preview.get("rows")).get(0);
+  assertEquals(names,previewRow.get("sourceColors"));
+  assertEquals(names,previewRow.get("sampleColors"));
+  assertEquals(splitSlash,Boolean.TRUE.equals(previewRow.get("splitColorList")));
   var saved=tx.execute(t->samples.receiveSelection(id(),input));var batches=maps(saved.get("batches"));
   assertEquals(names,batches.stream().map(batch->text(batch.get("colorName"))).toList());assertEquals(6,batches.size());
   assertEquals(6L,batches.stream().map(batch->number(batch.get("sampleIdentityId"))).distinct().count());
@@ -674,6 +679,35 @@ class PartnerSelectionLocalIntegrationTest {
   var projected=maps(selections.pageRows(id(),Map.of()).get("content")).get(0);var actualBatches=maps(projected.get("sampleBatches"));assertEquals(6,actualBatches.size());assertEquals(new HashSet<>(names),new HashSet<>(actualBatches.stream().map(batch->text(batch.get("colorName"))).toList()));assertTrue(actualBatches.stream().allMatch(batch->number(batch.get("qty"))==2L));
   assertEquals(signature(store.json,saved),signature(store.json,tx.execute(t->samples.receiveSelection(id(),input))));
   assertEquals(6L,jdbc.queryForObject("select count(*) from plm_partner_record where kind='sample'",Long.class));
+ }
+ @Test void wrongCombinedColourReceiptCanBeVoidedAndReceivedAgainAsSeparateColours(){
+  String rowId=text(draftSelection().get("rowId"));
+  long combinedColor=receiptColor();
+  jdbc.update("update plm_supplier_color set name=? where color_id=?","黑色/宝蓝",combinedColor);
+  jdbc.update("update plm_partner_selection_row set data=data||jsonb_build_object('color',?::text) where row_id=?::uuid","黑色/宝蓝",rowId);
+  var identities=enableReceiptIdentities();
+  var oldReceipt=draftReceipt(baseline(rowId),combinedColor);
+  var oldBatch=maps(tx.execute(t->samples.receiveSelection(id(),oldReceipt)).get("batches")).get(0);
+  long oldBatchId=number(oldBatch.get("id")),oldIdentityId=number(oldBatch.get("sampleIdentityId"));
+  var original=identities.detail(oldIdentityId);
+  var correction=values("requestId","void-combined-colour","reason","型号或颜色选错","version",original.get("version"),
+   "batchId",oldBatchId,"batchVersion",store.load(oldBatchId,"sample",false).get("version"));
+  tx.execute(t->new SampleIdentityActions(store,identities,samples).action(oldIdentityId,"void_receipt",correction));
+
+  head=selections.detail(id());
+  var next=typedReceipt(baseline(rowId),"黑色");
+  var black=maps(next.get("rows")).get(0);black.put("qty",1L);
+  var blue=new LinkedHashMap<>(black);blue.put("clientRowId","navy");blue.put("colorName","宝蓝");
+  next.put("rows",List.of(black,blue));
+  var batches=maps(tx.execute(t->samples.receiveSelection(id(),next)).get("batches"));
+  assertEquals(List.of("黑色","宝蓝"),batches.stream().map(batch->text(batch.get("colorName"))).toList());
+  assertEquals(2,batches.size());
+  assertEquals(2L,batches.stream().map(batch->number(batch.get("sampleIdentityId"))).distinct().count());
+  assertTrue(batches.stream().allMatch(batch->number(batch.get("qty"))==1L&&number(batch.get("sampleIdentityId"))!=oldIdentityId));
+  var voided=store.load(oldBatchId,"sample",false);
+  assertEquals("voided",voided.get("receiptStatus"));
+  assertEquals(2L,number(voided.get("receivedQty")));
+  assertEquals(0L,number(map(identities.detail(oldIdentityId).get("balances")).get("onhand")));
  }
  @Test void directColourReceiptUsesOneRealSupplierColourAndSameSyAcrossCaseAndRequestRetries(){
   var row=draftSelection();var identities=enableReceiptIdentities();var firstInput=typedReceipt(row,"  Black  ");String raw=signature(store.json,firstInput);long standardSequence=jdbc.queryForObject("select last_value from plm_code_item_code_item_id_seq",Long.class);

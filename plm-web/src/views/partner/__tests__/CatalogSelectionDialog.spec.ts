@@ -53,6 +53,18 @@ describe('add complete supplier styles to the selection directory',()=>{
  it('displays the original engineering colours by default without materializing a missing key',async()=>{
   await start([source({color:'橙色、白色'})]);expect(rowColor().props('modelValue')).toEqual(['橙色','白色']);await click();expect(api.add.mock.calls[0][0].items[0]).not.toHaveProperty('sampleColors')
  })
+ it('shows both kinds of slash-separated catalogue colours as separate options', async () => {
+  const item=source({color:'黑色/天蓝／橙色/黑色'})
+  await start([item])
+  expect(rowColor().props('modelValue')).toEqual(['黑色','天蓝','橙色'])
+  await click()
+  expect(api.add.mock.calls[0][0].items[0]).not.toHaveProperty('sampleColors')
+  expect(item.color).toBe('黑色/天蓝／橙色/黑色')
+ })
+ it('keeps an existing supplier combination colour as one option', async () => {
+  await start([source({color:'黑色／宝蓝',supplierColors:[{id:8,name:'黑色 / 宝蓝',supplierColorCode:'B7'}]})])
+  expect(rowColor().props('modelValue')).toEqual(['黑色／宝蓝'])
+ })
  it('labels partially matched supply without claiming all source models are known',async()=>{
   await start([source({phoneMatchIssues:['原表另有未关联型号']})]);expect(wrapper.get('.selection-scope').text()).toContain('已关联可供型号');expect(wrapper.get('.selection-scope').text()).toContain('部分供方型号待核对');expect(wrapper.get('.selection-scope').text()).not.toContain('全部可供型号');await click();expect(api.add.mock.calls[0][0].items[0].phoneModelIds).toEqual([])
  })

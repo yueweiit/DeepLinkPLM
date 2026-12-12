@@ -23,10 +23,10 @@ const sourceContext=computed(()=>JSON.stringify([props.supplierCode,props.target
  phoneModelIds:[...new Set(row.phoneModelIds)].sort((a,b)=>a-b),unavailablePhoneModelIds:[...new Set(row.unavailablePhoneModelIds||[])].sort((a,b)=>a-b),
  phones:row.phones.map(phone=>[phone.phoneModelId,unavailablePhone(phone)]).sort((a,b)=>Number(a[0])-Number(b[0]))
 })).sort((a,b)=>catalogKey(a).localeCompare(catalogKey(b)))]))
-const defaultColors=(row:{color?:string;sampleColors?:string[]})=>row.sampleColors??colorOptions({color:row.color})
+const defaultColors=(row:CatalogStyle & {sampleColors?:string[]})=>row.sampleColors??colorOptions(row,false)
 const displayedColors=(row:CatalogStyle)=>sampleColors.value[catalogKey(row)]??defaultColors(row)
 const plannedSampleQty=(row:CatalogStyle)=>Object.prototype.hasOwnProperty.call(sampleQty.value,catalogKey(row))?(sampleQty.value[catalogKey(row)]??undefined):row.sampleQty
-const commonColorOptions=computed(()=>[...new Set(props.items.flatMap(colorOptions))])
+const commonColorOptions=computed(()=>[...new Set(props.items.flatMap(row=>colorOptions(row)))])
 const selectedItems=computed<CatalogSelectionItem[]>(()=>props.items.filter(row=>!excluded.value.has(catalogKey(row))).map(row=>{const key=catalogKey(row),quantity=plannedSampleQty(row);return{...catalogIdentity(row),phoneModelIds:[],selectionIntent:'style' as const,...(reselected.value[key]?{reselectCancelled:true}:{}),...(sampleColors.value[key]!==undefined?{sampleColors:sampleColors.value[key]}:{}),...(quantity!==undefined?{sampleQty:quantity}:{})}}))
 const valid=computed(()=>props.canWrite&&selectedItems.value.length>0)
 const hasUnsavedChoice=computed(()=>Object.keys(sampleColors.value).length>0||Object.keys(sampleQty.value).length>0||sampleQtyPaste.value.trim().length>0||Object.values(reselected.value).some(Boolean)||excluded.value.size>0||commonColors.value.length>0)

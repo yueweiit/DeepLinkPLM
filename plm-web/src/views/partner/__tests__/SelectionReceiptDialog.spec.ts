@@ -439,11 +439,29 @@ describe('authoritative intended colours with per-style phone selection',()=>{
 })
 
 // The boundary supplies original per-style colours separately from broad supplier suggestions.
-function previewStyleColors(phones:Record<string,number[]>,sourceColors:Record<string,string[]>,intended:Record<string,string[]>={}){
- api.preview.mockImplementation(async(_id,input:SelectionReceiptInput)=>({...response(input),rows:response(input).rows.map(row=>({...row,phones:(phones[row.rowId]||[]).map(phoneModelId=>({phoneModelId,modelName:`型号${phoneModelId}`})),sourceColors:sourceColors[row.rowId]||[],sampleColors:intended[row.rowId]||[],receiptColorMode:'at_receipt'}))}))
+function previewStyleColors(phones:Record<string,number[]>,sourceColors:Record<string,string[]>,intended:Record<string,string[]>={},splitStyles:string[]=[]){
+ api.preview.mockImplementation(async(_id,input:SelectionReceiptInput)=>({...response(input),rows:response(input).rows.map(row=>({...row,phones:(phones[row.rowId]||[]).map(phoneModelId=>({phoneModelId,modelName:`型号${phoneModelId}`})),sourceColors:sourceColors[row.rowId]||[],sampleColors:intended[row.rowId]||[],receiptColorMode:'at_receipt',splitColorList:splitStyles.includes(row.rowId)}))}))
 }
 
 describe('compact per-style receipt shortcuts',()=>{
+ it('requires an actual quantity for each inferred catalogue colour before saving', async () => {
+  const colors={'row-1':['黑色','宝蓝']}
+  previewStyleColors({'row-1':[18]},colors,colors,['row-1'])
+  await start([style(1)])
+  await fillCommon()
+  expect(colorInputs().map(input=>input.props('modelValue'))).toEqual(['黑色','宝蓝'])
+  expect(actualQuantities().map(input=>input.props('modelValue'))).toEqual([undefined,undefined])
+  await click('保存实际收样')
+  expect(api.save).not.toHaveBeenCalled()
+  actualQuantities()[0]!.vm.$emit('update:modelValue',1)
+  actualQuantities()[1]!.vm.$emit('update:modelValue',1)
+  await flushPromises()
+  await click('保存实际收样')
+  expect(api.save.mock.calls[0][1].rows).toMatchObject([
+   {phoneModelId:18,colorName:'黑色',qty:1},
+   {phoneModelId:18,colorName:'宝蓝',qty:1},
+  ])
+ })
  it('keeps the two all-style actions together and the manual apply action with its input fields',async()=>{
   await start();const shortcuts=document.querySelector('[role="group"][aria-label="按款快速填写"]')!
   expect(shortcuts).not.toBeNull();expect([...shortcuts.querySelectorAll('button')].map(button=>button.textContent?.trim())).toEqual(['选择各款全部型号','选择各款全部颜色']);

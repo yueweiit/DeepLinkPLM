@@ -66,6 +66,7 @@ public class PartnerSampleService {
     boolean draft=!PartnerSelectionService.confirmed(selected);out.put("requiresFreeze",draft);if(draft&&checkedDrafts.add(rowId))selections.validateReceiptDraft(selected);var snapshot=sourceRows.computeIfAbsent(rowId,key->catalogStyles.receiptSnapshot(selection,key,lock,scope));for(String key:List.of("name","catalogStyleId","catalogStyleCode","catalogStyleLabel","supplierCode","phones","refs","sourceScopeToken"))out.put(key,snapshot.getOrDefault(key,key.equals("phones")||key.equals("refs")?List.of():""));if(lock)PartnerCatalogScopes.requireToken(snapshot,row);
     out.put("receiptPhoneScopeMode",snapshot.getOrDefault("receiptPhoneScopeMode","supplier"));if("unspecified".equals(text(snapshot.get("receiptPhoneScopeMode"))))out.put("phones",List.of());
     out.put("sampleColors",snapshot.getOrDefault("sampleColors",List.of()));
+     if(Boolean.TRUE.equals(snapshot.get("splitColorList")))out.put("splitColorList",true);
     long phone=number(row.get("phoneModelId"));adoptReceiptPhone(snapshot,phone,scope);var choices=PartnerReceiptColors.choices(snapshot,phone);boolean atReceipt=PartnerReceiptColors.atReceipt(snapshot);
     out.put("phoneName",phoneName(snapshot,phone));out.put("colors",choices);out.put("colorName",text(row.get("colorName")));
     out.put("receiptColorMode",atReceipt?"at_receipt":"selected_pairs");

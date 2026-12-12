@@ -1,8 +1,15 @@
 import type { SelectionRow } from '@/types/partnerSelections'
 import type { PartnerFile } from '@/types/partner'
 /** Suggestions only: selecting a name never asserts supplier availability or allocates a colour ID. */
-export function sampleColorOptions(row:{color?:string;supplierColors?:{name:string}[];pairings?:SelectionRow['pairings']}){
- const names=[...(row.supplierColors||[]).map(color=>color.name),...(row.pairings||[]).filter(pair=>pair.state!=='unavailable').map(pair=>pair.colorSnapshot?.name||''),...(row.color||'').split(/[、，,;；\r\n]+/)]
+export function sampleColorOptions(row:{color?:string;supplierColors?:{name:string}[];pairings?:SelectionRow['pairings']},includeSupplierColors=true){
+ const known=[...(row.supplierColors||[]).map(color=>color.name),...(row.pairings||[]).filter(pair=>pair.state!=='unavailable').map(pair=>pair.colorSnapshot?.name||'')]
+ const source=(row.color||'').trim()
+ const slashKey=(value:string)=>value.trim().replace(/\s*[/／]\s*/g,'/').toLowerCase()
+ // Only a slash-separated catalogue field is inferred. Structured colours and a slash inside a delimited list stay atomic.
+ const slashList=/^[\p{L}\p{Zs}+＋-]+(?:[/／][\p{L}\p{Zs}+＋-]+)+$/u.test(source)
+   && !/双色|拼色|撞色|渐变|待定|待确认|待核实|未提供|未记录|未注明|未知|多色|多种颜色|随机|图片色|如图|见图|看图|见色卡|见目录|详见|以实物|\bn[/／]a\b/i.test(source)
+   && !known.some(name=>slashKey(name)===slashKey(source))
+ const names=[...(includeSupplierColors?known:[]),...source.split(slashList?/[/／]/:/[、，,;；\r\n]+/)]
  const seen=new Set<string>()
  return names.map(name=>name.trim()).filter(name=>{const key=name.toLowerCase();if(!name||name.length>255||seen.has(key))return false;seen.add(key);return true})
 }

@@ -26,23 +26,53 @@ class PartnerReceiptColorsTest {
  @Test void allColourSourceUsesOnlyTheFrozenRowBaselineNotTheSupplierCandidatesOrEditedDisplay(){
   var frozen=source();frozen.put("color","后续改色");frozen.put("supplierColors",List.of(Map.of("id",8,"name","通用候选")));
   frozen.put("catalogSourceSnapshot",Map.of("color","错误层级的原文","selectionBaseline",Map.of("color","原目录黑、原目录白")));
-  assertThat(PartnerReceiptColors.sourceNames(frozen)).containsExactly("原目录黑","原目录白");verifyNoInteractions(jdbc);
+  assertThat(PartnerReceiptColors.sourceNames(frozen,List.of())).containsExactly("原目录黑","原目录白");verifyNoInteractions(jdbc);
  }
  @Test void explicitSourceNamesDeduplicateWithoutSplittingTwoToneColourNames(){
   var frozen=Map.<String,Object>of("catalogSourceSnapshot",Map.of("selectionBaseline",Map.of("color"," Black、black； 白色\n黑色/银色,Blue")));
-  assertThat(PartnerReceiptColors.sourceNames(frozen)).containsExactly("Black","白色","黑色/银色","Blue");verifyNoInteractions(jdbc);
+  assertThat(PartnerReceiptColors.sourceNames(frozen,List.of())).containsExactly("Black","白色","黑色/银色","Blue");verifyNoInteractions(jdbc);
  }
  @Test void absentOrUnspecifiedOriginalColoursNeverTurnSuggestionsIntoAnAllColoursScope(){
-  assertThat(PartnerReceiptColors.sourceNames(source())).isEmpty();
+  assertThat(PartnerReceiptColors.sourceNames(source(),List.of())).isEmpty();
   for(String raw:List.of("待定","多色可选","见图","图片色","如图","黑色、其他颜色待确认","null","黑\t蓝","色".repeat(256))){
    var frozen=Map.<String,Object>of("catalogSourceSnapshot",Map.of("selectionBaseline",Map.of("color",raw)));
-   assertThat(PartnerReceiptColors.sourceNames(frozen)).as(raw).isEmpty();
+   assertThat(PartnerReceiptColors.sourceNames(frozen,List.of())).as(raw).isEmpty();
   }
   verifyNoInteractions(jdbc);
  }
  @Test void spacedChineseCatalogueColoursExpandToOneNamePerActualColour(){
   var frozen=Map.<String,Object>of("catalogSourceSnapshot",Map.of("selectionBaseline",Map.of("color","黑色 蓝色 灰蓝 墨绿 紫色 棕色")));
-  assertThat(PartnerReceiptColors.sourceNames(frozen)).containsExactly("黑色","蓝色","灰蓝","墨绿","紫色","棕色");
+  assertThat(PartnerReceiptColors.sourceNames(frozen,List.of())).containsExactly("黑色","蓝色","灰蓝","墨绿","紫色","棕色");
+  verifyNoInteractions(jdbc);
+ }
+ @Test void slashSeparatedCatalogueColoursReplaceOnlyTheMatchingOldPlannedEntry(){
+  String raw="黑色/天蓝／Light Blue/黑色";
+  var frozen=Map.<String,Object>of("color",raw,"sampleColors",List.of(raw,"黑色","橙色+宝蓝"),
+   "catalogSourceSnapshot",Map.of("selectionBaseline",Map.of("color",raw)));
+  var plan=PartnerReceiptColors.receiptPlan(frozen,true,List.of());
+  assertThat(plan.splitColorList()).isTrue();
+  assertThat(plan.colors().stream().map(Object::toString)).containsExactly("黑色","天蓝","Light Blue","橙色+宝蓝");
+  assertThat(PartnerReceiptColors.sourceNames(frozen,List.of())).containsExactly("黑色","天蓝","Light Blue");
+  assertThat(frozen.get("sampleColors")).isEqualTo(List.of(raw,"黑色","橙色+宝蓝"));
+  assertThat(PartnerReceiptColors.receiptPlan(Map.of("color",raw,"sampleColors",List.of()),true,List.of()).colors()).isEmpty();
+ }
+ @Test void verifiedAndExplicitCombinationColoursStayAsOneCatalogueItem(){
+  for(String combination:List.of("黑色/宝蓝双色","黑色+宝蓝","银灰（黑/白渐变）")){
+   var plan=PartnerReceiptColors.receiptPlan(Map.of("color",combination),true,List.of());
+   assertThat(plan.splitColorList()).isFalse();
+   assertThat(plan.colors().stream().map(Object::toString)).containsExactly(combination);
+  }
+  var plan=PartnerReceiptColors.receiptPlan(Map.of("color","黑色／宝蓝"),true,
+   List.of(Map.of("id",8,"name","黑色 / 宝蓝","supplierColorCode","B7")));
+  assertThat(plan.splitColorList()).isFalse();
+  assertThat(plan.colors().stream().map(Object::toString)).containsExactly("黑色／宝蓝");
+ }
+ @Test void inferredCatalogueListNeedsSeparateRowsUnlessAnActualSupplierColourWasSelected(){
+  var frozen=source();
+  frozen.put("color","黑色／宝蓝");frozen.put("splitColorList",true);
+  frozen.put("receiptColors",List.of(Map.of("id",81,"name","黑色 / 宝蓝")));
+  assertThatThrownBy(()->colors.resolve(frozen,12,Map.of("colorName","黑色 / 宝蓝"))).hasMessageContaining("分别登记");
+  assertThat(colors.resolve(frozen,12,Map.of("colorId",81,"colorName","黑色 / 宝蓝")).id()).isEqualTo(81);
   verifyNoInteractions(jdbc);
  }
  @Test void colourListsKeepTwoToneNamesAndEnglishWordBoundaries(){
