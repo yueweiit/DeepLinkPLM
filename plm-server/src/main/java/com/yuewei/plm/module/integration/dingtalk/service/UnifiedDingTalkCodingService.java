@@ -1089,7 +1089,7 @@ public class UnifiedDingTalkCodingService {
                and (lower(btrim(m.model_name))=? or exists(
                       select 1 from unnest(m.aliases) alias(value) where lower(btrim(alias.value))=?)
                     or (a.phone_code=c.code_value and lower(a.normalized_name)=?))
-               and (? is null or lower(regexp_replace(btrim(b.name),'[[:space:]]+',' ','g'))=?)
+               and (cast(? as text) is null or lower(regexp_replace(btrim(b.name),'[[:space:]]+',' ','g'))=?)
             """, normalized, normalized, normalized, normalized, normalizedBrand, normalizedBrand);
     }
 
