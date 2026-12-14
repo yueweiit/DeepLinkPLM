@@ -1039,7 +1039,79 @@ public class MoldApplicationService implements ApplicationRunner {
             repo.jdbc().update("update plm_mold_application set execution_intent=?,target_item_id=?,target_project_id=?,provisioning_status='pending',provisioning_error=null,version_no=version_no+1,updated_at=now() where application_id=?",input.executionIntent(),input.targetItemId(),input.targetProjectId(),id);audit("MOLD_APPLICATION_TARGETS_CORRECT",id,input,request,actor);
         });autoProvision(id,false);return detail(id);
     }
-    public Map<String,Object> retryProvision(long id,long version,HttpServletRequest request){convertPermission();var row=require(id,false);if(!researchSubmission(row))requireModelExecution(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");if(!Boolean.TRUE.equals(row.get("approvalGranted")))throw invalid("钉钉审批尚未确认通过");boolean directDingTalk="dingtalk".equals(row.get("sourceSystem"))&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"));if(!"plm".equals(row.get("sourceSystem"))&&!directDingTalk)throw invalid("历史申请请先确认目标后转入，不能自动批量创建");autoProvision(id,!directDingTalk);return detail(id);}
+    public Map<String,Object> registerDingTalkCodes(long id,long version,String reason,HttpServletRequest request){
+        convertPermission();if(text(reason)==null)throw invalid("请填写编码关联依据");var actor=access.actor();
+        tx().executeWithoutResult(tx->{
+            var row=require(id,true);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");
+            if(!"dingtalk".equals(row.get("sourceSystem")))throw invalid("此操作只适用于钉钉发起的申请");
+            if(!"RUNNING".equals(row.get("remoteStatus")))throw invalid("请先同步为钉钉审批进行中的申请");
+            if(row.get("moldSetId")!=null||row.get("itemId")!=null)throw invalid("申请已关联模具资料，不能再切换为新编码自动建档");
+            if(Set.of("paused","terminated").contains(Objects.toString(row.get("executionStatus"),"")))throw invalid("开模执行已暂停或终止，不能启用自动建档");
+            if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("historicalAssociation").path("associationOnly").asBoolean())throw invalid("历史资料关联不授予自动建档权限");
+
+            String instance=text(row.get("instanceId"));if(instance==null)throw invalid("钉钉实例标识缺失，请先同步审批");
+            String linkedRequest=text(row.get("dingtalkCodeRequestId"));
+            var reservations=repo.jdbc().queryForList("""
+                select r.request_id as "requestId",r.application_id as "applicationId",r.phone_code_item_id as "phoneCodeItemId",
+                       c.code_value as "phoneModelCode",r.response::text as "response"
+                  from plm_mold_code_reservation r
+                  join plm_code_item c on c.code_item_id=r.phone_code_item_id and c.code_type='phone_model' and c.deleted_flag=0
+                 where (r.request_id=? or r.request_id=? or r.response->>'requestId'=? )
+                   and (r.application_id is null or r.application_id=?)
+                 order by r.created_at desc,r.request_id desc
+                 for update of r
+                """,instance,instance+":mold",instance,id);
+            if(linkedRequest!=null)reservations.removeIf(reservation->!linkedRequest.equals(reservation.get("requestId")));
+            if(reservations.size()!=1)throw invalid("未找到唯一匹配此钉钉实例的 PLM 编码预留，请核对审批实例号和预留记录");
+            var reservation=reservations.get(0);String requestId=Objects.toString(reservation.get("requestId"));
+            Object linkedApplication=reservation.get("applicationId");if(linkedApplication!=null&&((Number)linkedApplication).longValue()!=id)throw invalid("编码预留已关联到其他申请");
+            JsonNode response=repo.node(reservation.get("response"));String responseRequest=text(response.path("requestId"));
+            if(responseRequest!=null&&!responseRequest.equals(instance)&&!responseRequest.equals(requestId))throw invalid("编码预留中的钉钉实例标识不匹配");
+            String resolutionStatus=response.path("resolutionStatus").asText();
+            if("reuse".equals(resolutionStatus)||response.path("reuseExisting").asBoolean(false)||response.path("compatibility").isObject()||response.path("newSetMaster").isObject())throw invalid("此预留是已有模具复用或加开关系，请使用已有实物套关联流程");
+            if(!resolutionStatus.isBlank()&&!"new".equals(resolutionStatus))throw invalid("编码预留状态不允许关联到待审批单");
+
+            String reservedCodes=text(response.path("generatedCodes"));if(!hasValidCodes(reservedCodes))throw invalid("PLM 编码预留没有有效的完整模具编码");
+            if(hasValidCodes(text(row.get("generatedCodes")))&&!new TreeSet<>(codes(text(row.get("generatedCodes")))).equals(new TreeSet<>(codes(reservedCodes))))throw invalid("申请中已有模具编码与 PLM 预留不一致，请先核对冲突");
+            var configurations=codes.config(text(row.get("tipo")));long configuredLine=((Number)configurations.get("productLineId")).longValue();
+            String configuredPrefix=text(configurations.get("productSpecificCode"));
+            var productRows=repo.jdbc().queryForList("select product_specific_code from plm_product where product_id=? and product_type='product_line' and deleted_flag=0",configuredLine);
+            if(productRows.size()!=1||!Objects.equals(configuredPrefix,text(productRows.get(0).get("product_specific_code"))))throw invalid("Tipo 配置与 PLM 产品特定编码不一致，请先核对产品线配置");
+            Long reservedLine=response.path("productLineId").canConvertToLong()?response.path("productLineId").longValue():null;
+            if(reservedLine==null||reservedLine!=configuredLine||row.get("productLineId") instanceof Number currentLine&&currentLine.longValue()!=configuredLine)throw invalid("申请、编码预留和 Tipo 配置的产品线不一致");
+            if(!configuredPrefix.equals(text(response.path("productSpecificCode"))))throw invalid("编码预留的产品特定码与 PLM 产品线不一致");
+
+            Long phoneCodeItemId=((Number)reservation.get("phoneCodeItemId")).longValue();String phoneCode=text(reservation.get("phoneModelCode"));
+            if(!Objects.equals(phoneCode,text(response.path("phoneModelCode"))))throw invalid("编码预留中的手机码与 PLM 手机编码记录不一致");
+            Long responsePhoneCodeItem=response.path("phoneCodeItemId").canConvertToLong()?response.path("phoneCodeItemId").longValue():null;
+            if(responsePhoneCodeItem!=null&&!responsePhoneCodeItem.equals(phoneCodeItemId))throw invalid("编码预留中的手机编码记录与其数据库关联不一致");
+            if(row.get("phoneCodeItemId") instanceof Number currentPhoneCode&&currentPhoneCode.longValue()!=phoneCodeItemId)throw invalid("申请手机编码与 PLM 编码预留不一致");
+            Long responsePhoneModel=response.path("phoneModelId").canConvertToLong()?response.path("phoneModelId").longValue():null;
+            Long phoneModelId=row.get("phoneModelId") instanceof Number currentPhone?currentPhone.longValue():responsePhoneModel;
+            if(phoneModelId==null||responsePhoneModel!=null&&!responsePhoneModel.equals(phoneModelId))throw invalid("编码预留与申请缺少一致的标准手机身份");
+            codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,phoneCode,null);
+
+            var allowedMaterials=new ArrayList<String>();((JsonNode)configurations.get("materials")).forEach(material->allowedMaterials.add(material.path("code").asText()));
+            var moldCodes=codes(reservedCodes);var observedMaterials=new TreeSet<String>();
+            for(String moldCode:moldCodes){var parts=codes.parseMoldCode(moldCode,configuredPrefix,allowedMaterials,phoneCode);observedMaterials.add(parts.materialCode());}
+            if(moldCodes.size()!=allowedMaterials.size()||!observedMaterials.equals(new TreeSet<>(allowedMaterials)))throw invalid("编码预留未完整覆盖 Tipo 配置的材质，不能启用自动建档");
+
+            var registration=new LinkedHashMap<String,Object>();registration.put("requestId",requestId);registration.put("instanceId",instance);registration.put("productLineId",configuredLine);registration.put("phoneModelId",phoneModelId);registration.put("phoneCodeItemId",phoneCodeItemId);registration.put("phoneModelCode",phoneCode);registration.put("generatedCodes",reservedCodes);registration.put("reason",reason.trim());registration.put("actorId",actor.userId());registration.put("actorName",actor.displayName());registration.put("registeredAt",OffsetDateTime.now().toString());
+            int linked=repo.jdbc().update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",id,requestId,id);
+            if(linked!=1)throw invalid("编码预留已被其他操作修改，请刷新后重试");
+            repo.jdbc().update("""
+                update plm_mold_application
+                   set dingtalk_code_request_id=?,dingtalk_auto_provision=true,product_line_id=?,phone_model_id=?,phone_code_item_id=?,
+                       generated_codes=?,execution_intent='new',provisioning_status='pending',provisioning_error=null,
+                       execution_resolution_json=jsonb_set(coalesce(execution_resolution_json,'{}'::jsonb),'{dingtalkCodeRegistration}',?::jsonb,true),
+                       version_no=version_no+1,updated_at=now(),updated_by=?
+                 where application_id=?
+                """,requestId,configuredLine,phoneModelId,phoneCodeItemId,reservedCodes,repo.json(registration),actor.username(),id);
+            audit("MOLD_APPLICATION_DINGTALK_CODES_REGISTER",id,registration,request,actor);
+        });
+        return detail(id);
+    }
+    public Map<String,Object> retryProvision(long id,long version,HttpServletRequest request){convertPermission();var row=require(id,false);if(!researchSubmission(row))requireModelExecution(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");if(!Boolean.TRUE.equals(row.get("approvalGranted")))throw invalid("钉钉审批尚未确认通过");boolean directDingTalk="dingtalk".equals(row.get("sourceSystem"))&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"));if(!"plm".equals(row.get("sourceSystem"))&&!directDingTalk)throw invalid("历史申请请先确认目标后转入，不能自动批量创建");if(directDingTalk&&(!"COMPLETED".equals(row.get("remoteStatus"))||!Set.of("agree","approve").contains(Objects.toString(row.get("remoteResult"),"").toLowerCase(Locale.ROOT))))throw invalid("钉钉审批流程尚未最终通过，PLM 会在流程通过后自动建档");autoProvision(id,!directDingTalk);return detail(id);}
     private void enrichResearchCoding(Map<String,Object> row){
         if(!(row.get("sourceSnapshot") instanceof JsonNode source)||!source.path("research").isObject())return;
         var coding=row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("researchCoding").isObject()?resolution.path("researchCoding").deepCopy():repo.node("{}");
@@ -1118,6 +1190,7 @@ public class MoldApplicationService implements ApplicationRunner {
         var rows=repo.jdbc().queryForList("""
             select applicant_id,source_system from plm_mold_application
              where application_id=? and approval_granted
+               and (source_system<>'dingtalk' or (remote_status='COMPLETED' and lower(coalesce(remote_result,'')) in ('agree','approve')))
                and ((source_system='plm' and authorization_json->>'evidenceSource'='task' and nullif(authorization_json->>'taskId','') is not null)
                  or (source_system='dingtalk' and dingtalk_auto_provision and dingtalk_code_request_id is not null
                      and authorization_json->>'evidenceSource' in ('task','operation')
@@ -1140,7 +1213,7 @@ public class MoldApplicationService implements ApplicationRunner {
         convertPermission();if(text(input.reason())==null)throw invalid("请填写工程处理原因");if(!Set.of("resume","terminate").contains(input.action()))throw invalid("处理方式无效");var actor=access.actor();return tx().execute(tx->{var row=require(id,true);if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已更新，请刷新");if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("historicalAssociation").path("associationOnly").asBoolean())throw invalid("此申请仅补历史关联，不授予执行；新增执行须通过PLM申请");if(!"paused".equals(row.get("executionStatus")))throw invalid("只可处理暂停的申请");var proof=Map.of("action",input.action(),"reason",input.reason(),"actorId",actor.userId(),"actorName",actor.displayName(),"resolvedAt",OffsetDateTime.now().toString(),"approvalState",row.get("executionException") instanceof JsonNode exception?exception.path("key").asText():"");repo.jdbc().update("update plm_mold_application set execution_status=?,execution_resolution_json=coalesce(execution_resolution_json,'{}'::jsonb)||?::jsonb,version_no=version_no+1,updated_at=now() where application_id=?","resume".equals(input.action())?"active":"terminated",repo.json(proof),id);audit("MOLD_APPLICATION_EXECUTION_RESOLVE",id,proof,request,actor);if("resume".equals(input.action())&&row.get("moldSetId") instanceof Number moldSetId&&crmScheduleSync!=null)crmScheduleSync.enqueueCurrent(moldSetId.longValue(),"approval-execution-resumed");return detail(id);});
     }
     @Scheduled(fixedDelayString="${app.mold-application.sync-interval-ms:900000}",initialDelayString="${app.mold-application.sync-initial-delay-ms:900000}")
-    public void scheduled(){if(props.isEnabled()&&props.isReadSyncEnabled()){try{sync(Instant.now().minus(Duration.ofDays(3)),Instant.now());}catch(Exception ignored){}for(Long id:repo.jdbc().queryForList("select application_id from plm_mold_application where ((source_system='plm' and source_snapshot_json->'researchSubmission'->>'mode'='research') or (source_system='dingtalk' and dingtalk_auto_provision)) and approval_granted and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending') and execution_status not in ('paused','terminated') and deleted_flag=0 order by application_id",Long.class))autoProvision(id);}}
+    public void scheduled(){if(props.isEnabled()&&props.isReadSyncEnabled()){try{sync(Instant.now().minus(Duration.ofDays(3)),Instant.now());}catch(Exception ignored){}for(Long id:repo.jdbc().queryForList("select application_id from plm_mold_application where ((source_system='plm' and source_snapshot_json->'researchSubmission'->>'mode'='research') or (source_system='dingtalk' and dingtalk_auto_provision and remote_status='COMPLETED' and lower(coalesce(remote_result,'')) in ('agree','approve'))) and approval_granted and (provisioning_status in ('pending','blocked') or execution_resolution_json->'researchCoding'->>'status'='pending') and execution_status not in ('paused','terminated') and deleted_flag=0 order by application_id",Long.class))autoProvision(id);}}
     @Override public void run(ApplicationArguments args)throws Exception{
         if(!props.isEnabled()||props.getImportDirectory().isBlank())return;
         backupImport.run(Path.of(props.getImportDirectory()),props.getProcessCode());

@@ -108,6 +108,7 @@ export async function startResearchMoldApplication(data:{projectId:number;phoneM
 export async function startMoldApplication(data:StartMoldApplication):Promise<MoldStartResult>{return unwrapResponse(await request.post(`${root}/from-phone`,data))}
 export async function getMoldTargetOptions(phoneModelId:number,productLineId:number):Promise<MoldTargetOptions>{return unwrapResponse(await request.get(`${root}/target-options`,{params:{phoneModelId,productLineId}}))}
 export async function retryMoldProvision(id:number,version:number):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/provision-retry`,{version}))}
+export async function registerDingTalkMoldCodes(id:number,data:{version:number;reason:string}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/dingtalk-code-registration`,data))}
 export async function saveResearchMoldCoding(id:number,data:ResearchCodingInput&{version:number}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/research-coding`,data))}
 export async function resolveMoldExecution(id:number,data:{version:number;action:'resume'|'terminate';reason:string}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/execution-resolution`,data))}
 

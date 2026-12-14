@@ -26,6 +26,9 @@ public class MoldApplicationCodes {
     @Autowired public MoldApplicationCodes(MoldApplicationRepository repo,MoldApplicationProperties props,ProductBusinessCodeGenerator generator,ObjectMapper json,PhoneModelReferenceService references) {this.repo=repo;this.props=props;this.generator=generator;this.json=json;this.references=references;}
     public MoldApplicationCodes(MoldApplicationRepository repo,MoldApplicationProperties props,ProductBusinessCodeGenerator generator,ObjectMapper json) {this(repo,props,generator,json,new PhoneModelReferenceService(repo.jdbc(),json,new PhoneModelReferenceRepository(repo.jdbc()),new PilotAccessService(repo.jdbc(),json),null));}
     PhoneModelReferenceService references() {return references;}
+    ProductBusinessCodeGenerator.MoldCodeParts parseMoldCode(String code,String productSpecificCode,List<String> materials,String phoneCode) {
+        return generator.parseMoldCode(code,productSpecificCode,materials,phoneCode);
+    }
     public record Request(@com.fasterxml.jackson.annotation.JsonAlias("request_id") String requestId,String tipo,@com.fasterxml.jackson.annotation.JsonAlias("phone_model") String model,Long phoneCodeItemId,Long applicationId,
                           Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest,Boolean isNewModel) {
         public Request(String requestId,String tipo,String model,Long phoneCodeItemId,Long applicationId) {this(requestId,tipo,model,phoneCodeItemId,applicationId,null,null,null,null,false);}

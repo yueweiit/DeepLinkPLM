@@ -23,6 +23,7 @@ public class MoldApplicationController {
     private final MoldApplicationMedia media;private final MoldHistoryReconciliationService history;
     private <T> ResponseVO<T> ok(T data,HttpServletRequest request){return ResponseVO.success(data,RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
     public record Version(@Positive long version) {}
+    public record DingTalkCodeRegistration(@Positive long version,@NotBlank @Size(max=4000) String reason) {}
     public record CodeSelection(@Positive long version,@Positive Long phoneModelId,@Positive Long itemId,@Positive Long moldSetId,String compatibilityDigest) {}
     public record Range(@NotNull LocalDate from,@NotNull LocalDate until) {}
     public record Config(@NotBlank String tipo,@Positive long productLineId,@Pattern(regexp="[A-Z]{2}") String productSpecificCode,@NotEmpty List<Map<String,String>> materials,Long version) {}
@@ -42,6 +43,7 @@ public class MoldApplicationController {
     @PostMapping("/{id}/provision-targets") public ResponseVO<?> targets(@PathVariable @Positive long id,@RequestBody MoldApplicationService.TargetCorrection body,HttpServletRequest r){return ok(service.correctTargets(id,body,r),r);}
     @PostMapping("/{id}/research-coding") public ResponseVO<?> researchCoding(@PathVariable @Positive long id,@RequestBody MoldApplicationService.ResearchCoding body,HttpServletRequest r){return ok(service.saveResearchCoding(id,body,r),r);}
     @PostMapping("/{id}/provision-retry") public ResponseVO<?> retry(@PathVariable @Positive long id,@Valid @RequestBody Version body,HttpServletRequest r){return ok(service.retryProvision(id,body.version(),r),r);}
+    @PostMapping("/{id}/dingtalk-code-registration") public ResponseVO<?> registerDingTalkCodes(@PathVariable @Positive long id,@Valid @RequestBody DingTalkCodeRegistration body,HttpServletRequest r){return ok(service.registerDingTalkCodes(id,body.version(),body.reason(),r),r);}
     @PostMapping("/{id}/execution-resolution") public ResponseVO<?> resolve(@PathVariable @Positive long id,@RequestBody MoldApplicationService.Resolution body,HttpServletRequest r){return ok(service.resolve(id,body,r),r);}
     @PostMapping public ResponseVO<?> create(@RequestBody MoldApplicationService.Draft body,HttpServletRequest r){return ok(service.save(null,body,r),r);}
     @GetMapping("/{id}") public ResponseVO<?> detail(@PathVariable @Positive long id,HttpServletRequest r){return ok(service.detail(id),r);}
