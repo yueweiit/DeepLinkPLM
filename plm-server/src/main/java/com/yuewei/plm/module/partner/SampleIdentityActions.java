@@ -37,17 +37,42 @@ public class SampleIdentityActions {
 
  /** Multiple types use the original action allocator, atomically, with one immutable request digest. */
  @Transactional public Map<String,Object> bulk(String action,Map<String,Object> input){
-  boolean mx=SampleSiteAccess.mexico(store);if(mx){SampleSiteAccess.write(store,input.get("site"));require(action.equals("move"),"墨西哥库存仅能办理本站移库");}else {store.access.requireDomesticView();store.access.requirePermission("samples:write");}require(Set.of("loan","return","move","void_receipt").contains(action),"批量操作仅支持借出、归还、设置位置和删除登记");
+  boolean mx=SampleSiteAccess.mexico(store);if(mx){SampleSiteAccess.write(store,input.get("site"));require(action.equals("move"),"墨西哥库存仅能办理本站移库");}else {store.access.requireDomesticView();store.access.requirePermission("samples:write");}require(Set.of("loan","return","move","void_receipt","correct_custodian").contains(action),"批量操作仅支持借出、归还、设置位置、删除登记和更正登记保管人");
   String request=required(input.get("requestId"),"提交标识"),hash=PartnerQualityRules.digest(store.json,Map.of("action",action,"input",input));
   require(input.get("items") instanceof List<?>,"请列出本次样品");var rows=maps(input.get("items")).stream().map(raw->{var row=new LinkedHashMap<>(raw);if(!row.containsKey("sampleIdentityId"))row.put("sampleIdentityId",row.get("identityId"));return row;}).toList();require(!rows.isEmpty(),"请至少选择一种样品");
   var ids=new TreeSet<Long>();for(var row:rows)require(number(row.get("sampleIdentityId"))>0&&ids.add(number(row.get("sampleIdentityId"))),"样品主码重复或无效");
   Long previous=store.created("sample_bulk",request);String groupKey="bulk-"+UUID.nameUUIDFromBytes((store.access.actorId()+":"+request).getBytes(java.nio.charset.StandardCharsets.UTF_8));
   if(previous!=null){var saved=store.jdbc.queryForList("select data::text from plm_partner_event where record_id=? and request_id=? and action='sample_bulk_action'",previous,groupKey);require(saved.size()==1&&hash.equals(text(decode(store.json,saved.get(0).get("data")).get("requestHash"))),"同一提交标识已用于不同批量操作，请核对原结果");var data=decode(store.json,saved.get(0).get("data"));return action.equals("move")&&!text(input.get("mode")).isEmpty()?locationMoveResponse(maps(data.get("results"))):Map.of("content",ids.stream().map(identities::detail).toList());}
+  if(action.equals("correct_custodian"))return bulkCorrectCustodians(ids,rows,input,request,hash,groupKey);
   String mode=text(input.get("mode")),site="";Map<String,Object> target=Map.of();if(action.equals("move")&&!mode.isEmpty()){required(input.get("site"),"本次操作站点");site=SampleSiteAccess.write(store,input.get("site"));require(Set.of("all_onhand","clear_code").contains(mode),"请选择设置位置或清除位置码");if(mode.equals("all_onhand"))target=locations().activeTarget(number(input.get("targetLocationId")));else {require(number(input.get("targetLocationId"))==0,"清除位置码不需要目标位置");require(number(input.get("sourceLocationId"))>0,"请选择本次要清除的具体位置");var source=new LinkedHashMap<String,Object>();source.put("locationId",input.get("sourceLocationId"));locations().resolve(source,"location",site,false);}if(!target.isEmpty())require(site.equals(text(target.get("site"))),"目标位置不属于本次站点，不能跨站点移库");}
   if(SampleReceiptCorrections.action(action))SampleReceiptCorrections.lockInbound(store,rows.stream().flatMap(row->SampleReceiptCorrections.requestedBatches(row).stream()).distinct().sorted().toList());
   for(long id:ids)identities.requireVisible(id,true);var results=new ArrayList<Map<String,Object>>();
   for(var row:rows){var command=new LinkedHashMap<>(input);command.remove("items");command.putAll(row);command.put("bulkRequestHash",hash);command.put("requestId","bulk-item-"+UUID.nameUUIDFromBytes((request+":"+row.get("sampleIdentityId")).getBytes(java.nio.charset.StandardCharsets.UTF_8)));if(action.equals("move")&&!mode.isEmpty()){var move=locationMove(number(row.get("sampleIdentityId")),mode,target,site,number(input.get("sourceLocationId")));command.put("allocations",move.allocations());command.remove("batchId");command.put("date",text(input.get("date")).isEmpty()?java.time.LocalDate.now().toString():input.get("date"));command.put("reason",text(input.get("reason")).isEmpty()?(mode.equals("clear_code")?"将所选具体库位移至本站未设位置":"批量设置样品实际位置"):input.get("reason"));results.add(Map.of("sampleIdentityId",row.get("sampleIdentityId"),"movedQty",move.movedQty(),"unchangedQty",move.unchangedQty(),"batchIds",move.batchIds()));}action(number(row.get("sampleIdentityId")),action,command);}
   long first=ids.first();store.event(first,"sample_bulk_action",Map.of("requestHash",hash,"action",action,"identityIds",ids,"results",results,"mode",mode,"targetLocation",target),groupKey);store.remember("sample_bulk",request,first);return action.equals("move")&&!text(input.get("mode")).isEmpty()?locationMoveResponse(results):Map.of("content",ids.stream().map(identities::detail).toList());
+ }
+ private Map<String,Object> bulkCorrectCustodians(Set<Long> ids,List<? extends Map<String,Object>> rows,Map<String,Object> input,String request,String hash,String groupKey){
+  long ownerUserId=number(input.get("ownerUserId"));require(ownerUserId>0,"请选择正确的系统保管人");String reason=required(input.get("reason"),"更正原因");
+  var users=store.jdbc.queryForList("select coalesce(nullif(display_name,''),nullif(user_name,''),username) as name from sys_user where user_id=? and deleted_flag=0 and status='active' for share",ownerUserId);require(users.size()==1,"保管人账号不存在或已停用，请重新选择系统用户");String ownerName=text(users.get(0).get("name"));
+  var itemsById=new HashMap<Long,Map<String,Object>>();for(var row:rows)itemsById.put(number(row.get("sampleIdentityId")),row);
+  var batchesToUpdate=new ArrayList<Map<String,Object>>();var seenBatches=new HashSet<Long>();
+  for(long identityId:ids){
+   var item=itemsById.get(identityId);var identity=identities.requireVisible(identityId,true);require(item.containsKey("version"),"所选样品已变化，请刷新核对");store.check(identity,number(item.get("version")));
+   require(item.get("allocations") instanceof List<?>&&!maps(item.get("allocations")).isEmpty(),"请勾选至少一个需要更正的收样批次");
+   var visibleById=new HashMap<Long,Map<String,Object>>();for(var batch:identities.visibleBatches(identityId,true))visibleById.put(number(batch.get("id")),batch);
+   for(var allocation:maps(item.get("allocations"))){
+    long batchId=number(allocation.get("batchId"));require(batchId>0&&seenBatches.add(batchId),"收样批次重复或无效");var batch=visibleById.get(batchId);require(batch!=null,"收样批次不属于所选样品或未获授权，请刷新核对");require(allocation.containsKey("batchVersion"),"收样批次已变化，请刷新核对");store.check(batch,number(allocation.get("batchVersion")));
+    require("active".equals(text(batch.get("receiptStatus")))&&number(batch.get("effectiveReceivedQty"))>0,"收样批次已作废，请刷新核对");batchesToUpdate.add(batch);
+   }
+  }
+  for(var batch:batchesToUpdate){
+   long batchId=number(batch.get("id"));var before=new LinkedHashMap<String,Object>();before.put("ownerName",text(batch.get("ownerName")));before.put("ownerUserId",number(batch.get("ownerUserId")));
+   var after=new LinkedHashMap<String,Object>();after.put("ownerName",ownerName);after.put("ownerUserId",ownerUserId);
+   var event=new LinkedHashMap<String,Object>();event.put("batchId",batchId);event.put("sampleIdentityId",batch.get("sampleIdentityId"));event.put("before",before);event.put("after",after);event.put("reason",reason);event.put("inventoryChanged",false);event.put("physicalTransfer",false);
+   String batchRequest="custodian-correction-"+UUID.nameUUIDFromBytes((store.access.actorId()+":"+request+":"+batchId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+   store.revision(batchId,batch);store.event(batchId,"receipt_custodian_correction",event,batchRequest);batch.put("ownerName",ownerName);batch.put("ownerUserId",ownerUserId);store.save(batchId,batch);
+  }
+  long first=ids.iterator().next();store.event(first,"sample_bulk_action",Map.of("requestHash",hash,"action","correct_custodian","identityIds",ids,"batchIds",batchesToUpdate.stream().map(b->number(b.get("id"))).toList(),"ownerUserId",ownerUserId,"ownerName",ownerName,"reason",reason,"inventoryChanged",false),groupKey);store.remember("sample_bulk",request,first);
+  return Map.of("content",ids.stream().map(identities::detail).toList());
  }
  private record LocationMove(List<Map<String,Object>> allocations,long movedQty,long unchangedQty,List<Long> batchIds) {}
  private LocationMove locationMove(long id,String mode,Map<String,Object> target,String site,long sourceLocationId){

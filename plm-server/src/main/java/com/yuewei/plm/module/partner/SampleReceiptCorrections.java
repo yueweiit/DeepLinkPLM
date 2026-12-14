@@ -26,6 +26,20 @@ final class SampleReceiptCorrections {
  }
  void enrich(Map<String,Object> batch,List<Map<String,Object>> events,boolean referenced){
   var state=SampleLedger.replay(events);long effective=quantity(state);batch.put("effectiveReceivedQty",effective);batch.put("receiptStatus",effective>0?"active":"voided");
+  var keeperHistory=new ArrayList<Map<String,Object>>();
+  for(var event:events){
+   String action=text(event.get("action"));var data=map(event.get("data"));
+   if(Set.of("receive","opening").contains(action)&&text(batch.get("ownerName")).isEmpty()){
+    if(!text(data.get("ownerName")).isEmpty())batch.put("ownerName",data.get("ownerName"));
+    if(number(batch.get("ownerUserId"))<=0&&number(data.get("ownerUserId"))>0)batch.put("ownerUserId",number(data.get("ownerUserId")));
+   }
+   if(!action.equals("receipt_custodian_correction"))continue;
+   var before=map(data.get("before"));var after=map(data.get("after"));
+   if(!text(after.get("ownerName")).isEmpty())batch.put("ownerName",after.get("ownerName"));
+   if(number(after.get("ownerUserId"))>0)batch.put("ownerUserId",number(after.get("ownerUserId")));
+   var item=new LinkedHashMap<String,Object>();item.put("beforeOwnerName",text(before.get("ownerName")));item.put("beforeOwnerUserId",number(before.get("ownerUserId")));item.put("afterOwnerName",text(after.get("ownerName")));item.put("afterOwnerUserId",number(after.get("ownerUserId")));item.put("reason",text(data.get("reason")));item.put("operator",text(event.get("operator")));item.put("time",event.get("time"));keeperHistory.add(item);
+  }
+  if(!keeperHistory.isEmpty())batch.put("custodianCorrectionHistory",keeperHistory);
   String issue=blockedReason(batch,state,referenced);if(effective==0)issue="这次登记已删除，原始记录保留";batch.put("canCorrectReceipt",issue.isEmpty());batch.put("receiptChangeBlockedReason",issue);
  }
  Set<Long> referenceBlocks(List<Long> batches){

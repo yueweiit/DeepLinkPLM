@@ -13,6 +13,10 @@ class SampleShipmentLedgerTest {
  private SampleLedger.State state(){return SampleLedger.replay(events);}
  private long receive(long qty){return add("receive",data("qty",qty,"location","深圳办公室"));}
  private long dispatch(long qty,long parcel){return add("dispatch",data("qty",qty,"location","深圳办公室","shipmentId",parcel,"shipmentRowId","r1","destination","墨西哥办公室"));}
+ @Test void receiptCustodianCorrectionIsHistoryOnlyAndDoesNotChangePhysicalStock(){
+  receive(5);events.add(Map.of("id",next++,"action","receipt_custodian_correction","data",Map.of("before",Map.of("ownerName","旧保管人"),"after",Map.of("ownerName","新保管人"),"reason","收样时误选保管人")));
+  assertThat(state().view()).containsEntry("onhand",5L).containsEntry("available",5L).containsEntry("inTransit",0L);
+ }
  @Test void dispatchSeparatesTransitFromOnhandAndDoesNotCreateBorrowableVirtualStock(){
   receive(10);dispatch(4,70);assertThat(state().view()).containsEntry("onhand",6L).containsEntry("available",6L).containsEntry("inTransit",4L);
   assertThat(maps(state().view().get("positions"))).allMatch(p->!text(p.get("name")).equals("在途"));
