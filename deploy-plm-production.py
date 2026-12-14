@@ -707,6 +707,7 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
         if adopt_current:
             targets = ["server", "master-data-sync", "web", "phone-watch", "phone-watch-worker"]
             changed_paths = ["<adopt-current> full application baseline"]
+        rollout_targets = sorted(set(targets) | ({"web"} if "server" in targets else set()))
         added_migrations = git(
             root, "diff", "--name-status", deployed_commit, remote_commit,
             "--", "plm-server/src/main/resources/db/migration",
@@ -743,6 +744,8 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
             return
         print("Changes:", ", ".join(changed_paths))
         print("Services to update:", ", ".join(targets))
+        if rollout_targets != targets:
+            print("Recreating web with backend to refresh its upstream address.")
         if migration_additions:
             print("New Flyway migrations to be applied on backend startup:")
             for migration in migration_additions:
@@ -805,7 +808,7 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
         current = state_dir / "current"
         previous = state_dir / "previous"
         old_manifest = json.loads((current / "manifest.json").read_text())
-        old_manifest["rollback_services"] = targets
+        old_manifest["rollback_services"] = rollout_targets
         old_manifest["rollback_safe"] = not bool("server" in targets and added)
         previous_new = temp_root / "previous.new"
         snapshot(previous_new, old_compose, old_env, old_manifest)
@@ -813,13 +816,13 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
         container_update_started = True
         run(compose_command(root, compose_file, env_file,
                             "up", "-d", "--no-build", "--no-deps", "--force-recreate",
-                            "--wait", "--wait-timeout", "240", *targets), capture=False)
+                            "--wait", "--wait-timeout", "240", *rollout_targets), capture=False)
         post_deploy_checks(root, compose_file, env_file, targets)
 
         current_manifest = {
             "commit": remote_commit,
             "services": targets,
-            "rollback_services": targets,
+            "rollback_services": rollout_targets,
             "rollback_safe": not bool("server" in targets and added),
             "images": config_images(new_config),
             "backup": str(backup) if backup else None,
@@ -890,7 +893,7 @@ def deploy(root: Path, compose_file: Path, env_file: Path, state_dir: Path, back
                 try:
                     run(compose_command(root, compose_file, env_file,
                                         "up", "-d", "--no-build", "--no-deps", "--force-recreate",
-                                        "--wait", "--wait-timeout", "240", *targets), capture=False)
+                                        "--wait", "--wait-timeout", "240", *rollout_targets), capture=False)
                     print("Prior app containers were recreated. Database migrations, if applied, were not reversed.", file=sys.stderr)
                 except Exception as rollback_error:
                     print("Automatic app rollback failed: " + str(rollback_error), file=sys.stderr)
