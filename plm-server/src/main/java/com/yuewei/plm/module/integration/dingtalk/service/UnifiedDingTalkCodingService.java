@@ -1086,11 +1086,11 @@ public class UnifiedDingTalkCodingService {
               left join plm_code_item c on c.code_item_id=m.code_item_id and c.code_type='phone_model'
               left join plm_mold_model_alias a on lower(a.normalized_name)=?
              where m.deleted_flag=0 and m.status='enabled' and b.deleted_flag=0 and b.status='enabled'
-               and (lower(btrim(m.model_name))=? or exists(
+               and (lower(btrim(m.model_name))=? or lower(btrim(c.code_name))=? or exists(
                       select 1 from unnest(m.aliases) alias(value) where lower(btrim(alias.value))=?)
                     or (a.phone_code=c.code_value and lower(a.normalized_name)=?))
                and (cast(? as text) is null or lower(regexp_replace(btrim(b.name),'[[:space:]]+',' ','g'))=?)
-            """, normalized, normalized, normalized, normalized, normalizedBrand, normalizedBrand);
+            """, normalized, normalized, normalized, normalized, normalized, normalizedBrand, normalizedBrand);
     }
 
     private Map<String, Object> phoneRequest(String requestId) {
