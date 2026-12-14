@@ -141,7 +141,7 @@ public class MoldApplicationRepository {
     private void linkDingTalkReservation(long applicationId,String approvalInstanceId,Map<String,Object> form) {
         var application=jdbc.queryForMap("select source_system,generated_codes,dingtalk_code_request_id,execution_resolution_json::text as execution_resolution from plm_mold_application where application_id=?",applicationId);
         if(!"dingtalk".equals(application.get("source_system")))return;
-        String generated=text(form.get("generatedCodes"));if(!hasValidCodes(generated))return;
+        String generated=text(form.get("generatedCodes"));if(!hasValidCodes(generated))generated=text(application.get("generated_codes"));if(!hasValidCodes(generated))return;
         var formCodes=new TreeSet<>(codes(generated));
         var reservations=jdbc.queryForList("""
             select request_id,response::text as response,application_id
@@ -166,20 +166,26 @@ public class MoldApplicationRepository {
             if(phoneCode!=null){var codeItems=jdbc.queryForList("select code_item_id from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0",phoneCode);if(codeItems.size()==1)phoneCodeItem=((Number)codeItems.get(0).get("code_item_id")).longValue();}
             boolean currentCodes=formCodes.stream().allMatch(code->code.length()==10&&Set.of('D','J','H').contains(code.charAt(5)));
             JsonNode executionResolution=node(application.get("execution_resolution"));
-            boolean manualRegistrationPending=executionResolution.path("manualCodeRegistration").isObject();
+            JsonNode codeRegistration=executionResolution.path("dingtalkCodeRegistration");
+            boolean manualRegistration=codeRegistration.path("manualCodeRegistration").asBoolean(false);
             boolean newReservation="new".equals(resolution)||(resolution.isBlank()&&!response.path("reuseExisting").asBoolean(false)&&!response.path("compatibility").isObject()&&!response.path("newSetMaster").isObject());
-            boolean automatic=!manualRegistrationPending&&newReservation&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
+            boolean automatic=newReservation&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
+            if(manualRegistration)automatic=codeRegistration.path("automaticProvisioningEnabled").asBoolean(false)&&automatic;
             jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",applicationId,requestId,applicationId);
             jdbc.update("""
                 update plm_mold_application
                    set dingtalk_code_request_id=coalesce(dingtalk_code_request_id,?),
-                       dingtalk_auto_provision=dingtalk_auto_provision or ?,
+                       dingtalk_auto_provision=case when ? then ? else dingtalk_auto_provision or ? end,
                        product_line_id=coalesce(product_line_id,?),phone_model_id=coalesce(phone_model_id,?),
                        phone_code_item_id=coalesce(phone_code_item_id,?),execution_intent=case when ? then 'new' else execution_intent end,
-                       provisioning_status=case when ? and approval_granted then 'pending' else provisioning_status end,
+                       provisioning_status=case when ? then case when ? then 'pending' else 'blocked' end
+                                               when ? and approval_granted then 'pending' else provisioning_status end,
+                       provisioning_error=case when ? then case when ? then null else ? end else provisioning_error end,
                        version_no=version_no+1,updated_at=now()
                  where application_id=? and (dingtalk_code_request_id is null or dingtalk_code_request_id=?)
-                """,requestId,automatic,productLine,phoneModel,phoneCodeItem,automatic,automatic,applicationId,requestId);
+                """,requestId,manualRegistration,automatic,automatic,productLine,phoneModel,phoneCodeItem,automatic,
+                    manualRegistration,automatic,automatic,manualRegistration,automatic,
+                    text(codeRegistration.path("automaticProvisioningBlockedReason")),applicationId,requestId);
             return;
         }
     }

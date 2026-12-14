@@ -44,6 +44,52 @@ public class MoldApplicationCodes {
         for(var material:materials)requireMaterialPart(material.path("code").asText(),material.path("partType").asText());
         result.put("materials",materials);return result;
     }
+    public Map<String,Object> dingTalkNewProductConfig(Long productLineId,String productName) {
+        if(text(productName)==null)throw invalid("新产品开模申请缺少产品名称");
+        var products=repo.jdbc().queryForList("""
+            select product_id as \"productLineId\",product_name as \"productName\",
+                   product_specific_code as \"productSpecificCode\"
+              from plm_product p
+             where (?::bigint is null or p.product_id=?)
+               and p.product_type='product_line' and p.deleted_flag=0
+               and (lower(btrim(p.product_name))=lower(btrim(?)) or exists(
+                    select 1 from unnest(coalesce(p.application_aliases::text[],array[]::text[])) alias
+                     where lower(btrim(alias))=lower(btrim(?))))
+            order by p.product_id
+            """,productLineId,productLineId,productName,productName);
+        if(products.size()!=1)throw invalid("钉钉新产品名称与已关联的 PLM 产品线不一致，请先核对产品资料");
+        var product=products.get(0);String prefix=text(product.get("productSpecificCode"));
+        if(prefix==null||!prefix.matches("[A-Z]{2}"))throw invalid("产品线产品特定编码待补齐，不能登记模具编码");
+        long resolvedLine=((Number)product.get("productLineId")).longValue();
+        com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(repo.jdbc(),"product",resolvedLine);
+        requireUnambiguousProductSpecificCode(resolvedLine,prefix);
+        var declared=researchMaterials(resolvedLine);
+        if(text(declared.get("conflict"))!=null)throw invalid(text(declared.get("conflict")));
+        var materialCodes=(List<?>)declared.get("materialCodes");
+        if(materialCodes.isEmpty())throw invalid("产品线材质资料待补齐，不能登记模具编码");
+        var materials=new ArrayList<Map<String,String>>();
+        for(Object value:materialCodes){String code=value.toString();String part=ProductBusinessCodeGenerator.moldPartType(code);requireMaterialPart(code,part);materials.add(Map.of("code",code,"partType",part));}
+        var result=new LinkedHashMap<String,Object>();result.put("tipo",productName);result.put("productLineId",resolvedLine);result.put("productSpecificCode",prefix);result.put("materials",json.valueToTree(materials));result.put("version",0L);return result;
+    }
+    private void requireUnambiguousProductSpecificCode(long productLineId,String prefix){
+        boolean conflict=Boolean.TRUE.equals(repo.jdbc().queryForObject("""
+            select (select count(*) from plm_product p
+                     where p.product_type='product_line' and p.deleted_flag=0
+                       and coalesce(p.master_data_status,'active')='active'
+                       and coalesce(p.status,'')<>'abandoned'
+                       and coalesce(p.lock_status,'') not in ('frozen','abandoned')
+                       and upper(btrim(p.product_specific_code))=?)>1
+                or exists(select 1 from plm_product_specific_code_registry
+                           where specific_code=? and state in ('reserved','referenced')
+                             and product_id is distinct from ?::bigint)
+                or exists(select 1 from plm_product_code_reservation
+                           where specific_code=? and state in ('proposed','confirmed','invalid_held')
+                             and product_id is distinct from ?::bigint)
+                or exists(select 1 from plm_product_identity_evidence
+                           where code=? and owner_id is distinct from ?::bigint)
+            """,Boolean.class,prefix,prefix,productLineId,prefix,productLineId,prefix,productLineId));
+        if(conflict)throw invalid("产品特定编码存在重复或历史占用，请先核对 PLM 编码台账");
+    }
     public Map<String,Object> researchMaterials(long project){
         Set<String> configured=null;
         for(var row:repo.jdbc().queryForList("select material_codes::text as materials from plm_mold_application_config where product_line_id=? and active=true",project)){

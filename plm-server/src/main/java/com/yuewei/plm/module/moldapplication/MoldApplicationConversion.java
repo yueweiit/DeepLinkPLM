@@ -40,7 +40,7 @@ public class MoldApplicationConversion {
     public Map<String,Object> associationPreview(long id,AssociationPreview selection){
         var row=historical(id,false);var lines=repo.jdbc().queryForList("select p.product_id as \"productId\",p.product_name as \"productName\" from plm_product p where p.product_type='product_line' and p.deleted_flag=0 and "+access.visibleSqlClause("product","p.product_id")+" order by p.product_name,p.product_id");
         Long line=selection.productLineId()==null?(Long)row.get("productLineId"):selection.productLineId();
-        if(line==null)try{line=((Number)codes.config(text(row.get("tipo"))).get("productLineId")).longValue();}catch(BusinessException ignored){}
+        if(line==null)try{line=((Number)applicationConfig(row).get("productLineId")).longValue();}catch(BusinessException ignored){}
         Long phoneId=selection.phoneModelId()==null?(Long)row.get("phoneModelId"):selection.phoneModelId();Map<String,Object> phone=phoneId==null?null:codes.references().requireEnabledModels(List.of(phoneId)).get(phoneId);
         var projects=new ArrayList<Map<String,Object>>();var items=new ArrayList<Map<String,Object>>();var sets=new ArrayList<Map<String,Object>>();
         Map<String,Object> researchProject=null;
@@ -134,8 +134,8 @@ public class MoldApplicationConversion {
         if(text(row.get("approvalNo"))==null)throw invalid("审批编号尚未同步完整，请先补拉再转换");
         if(!hasValidCodes(text(row.get("generatedCodes"))))throw invalid("历史申请缺少完整有效模具编码，须先在钉钉完善并同步；不能只转换其中部分编码");return row;}
     public Map<String,Object> preview(long id){return preview(id,false);}
-    private Map<String,Object> preview(long id,boolean automatic){if(!automatic)service.convertPermission();var original=service.require(id,false);if(MoldApplicationService.researchSubmission(original)){var detail=service.detail(id);return Map.of("application",detail,"researchCoding",detail.get("researchCoding"));}var row=eligible(id,false);var config=codes.config(text(row.get("tipo")));long line=((Number)config.get("productLineId")).longValue();access.requireProduct(line);
-        List<String> codeValues=MoldApplicationForms.codes(text(row.get("generatedCodes")));Set<String> prefixes=new HashSet<>(),phoneCodes=new HashSet<>(),materials=new HashSet<>();for(String c:codeValues){prefixes.add(c.substring(1,3));materials.add(c.substring(3,5));phoneCodes.add(c.substring(5));}
+    private Map<String,Object> preview(long id,boolean automatic){if(!automatic)service.convertPermission();var original=service.require(id,false);if(MoldApplicationService.researchSubmission(original)){var detail=service.detail(id);return Map.of("application",detail,"researchCoding",detail.get("researchCoding"));}var row=eligible(id,false);var config=applicationConfig(row);long line=((Number)config.get("productLineId")).longValue();access.requireProduct(line);
+        List<String> codeValues=MoldApplicationForms.codes(text(row.get("generatedCodes")));Set<String> prefixes=new HashSet<>(),phoneCodes=new HashSet<>(),materials=new HashSet<>();for(String code:codeValues){var parts=businessCodes.parseMoldCode(code,null,null,null);prefixes.add(parts.productSpecificCode());materials.add(parts.materialCode());phoneCodes.add(parts.phoneModelCode());}
         var reservation=codes.reservedCompatibility(id,text(row.get("generatedCodes")));
         if(prefixes.size()!=1||!prefixes.contains(config.get("productSpecificCode"))||(phoneCodes.size()!=1&&reservation==null))throw invalid("审批模具编码与产品线配置不一致，须人工核对");
         var allowed=new HashSet<String>();for(var material:(JsonNode)config.get("materials"))allowed.add(material.path("code").asText());if(!allowed.containsAll(materials))throw invalid("审批材质编码尚未配置对应 PC/TPU 部件");
@@ -176,6 +176,27 @@ public class MoldApplicationConversion {
             &&(text(proof.path("taskId"))!=null||text(proof.path("operationKey"))!=null);
     }
     public Map<String,Object> convert(long id,Convert input,HttpServletRequest request){var row=service.require(id,false);if(MoldApplicationService.researchSubmission(row)){service.convertPermission();if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已被更新，请刷新预览");return provisionResearch(id);}if("dingtalk".equals(row.get("sourceSystem")))throw invalid("历史申请请使用核对并关联已有资料，不创建新的项目或实物套");return convert(id,input,request,false);}
+    private Map<String,Object> applicationConfig(Map<String,Object> row){
+        if(service.isDingTalkNewProductMoldFlow(row)){
+            JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
+            Long line=row.get("productLineId") instanceof Number value?value.longValue():null;
+            return codes.dingTalkNewProductConfig(line,text(form.path("productName")));
+        }
+        return codes.config(text(row.get("tipo")));
+    }
+    private String applicationProductName(Map<String,Object> row){
+        String name;
+        if(service.isDingTalkNewProductMoldFlow(row)){
+            JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
+            name=text(form.path("productName"));
+        }else name=text(row.get("tipo"));
+        if(name==null)throw invalid("开模申请缺少产品名称或 Tipo");
+        return name;
+    }
+    private boolean manuallyRegisteredCodes(Map<String,Object> row){
+        return row.get("executionResolution") instanceof JsonNode resolution
+            &&resolution.path("dingtalkCodeRegistration").path("manualCodeRegistration").asBoolean(false);
+    }
     private Map<String,Object> convert(long id,Convert input,HttpServletRequest request,boolean automatic){
         if(!automatic)service.convertPermission();var actor=access.actor();return new TransactionTemplate(transactions).execute(tx->{
             var row=eligible(id,true);if(row.get("projectId")!=null)return service.detail(id);
@@ -209,7 +230,8 @@ public class MoldApplicationConversion {
                 var reserved=(Map<String,Object>)p.get("reservedCompatibility");if(reserved!=null&&(!Objects.equals(reserved.get("compatibilityDigest"),reused.get("compatibilityDigest"))||((Number)reserved.get("phoneModelId")).longValue()!=input.phoneModelId()||((Number)reserved.get("itemId")).longValue()!=input.itemId()||((Number)reserved.get("moldSetId")).longValue()!=input.moldSetId()))throw new BusinessException(40901,"已确认审批的复用关系与原预留快照不一致，不能自动换套");
                 var parts=(JsonNode)reused.get("parts");moldCodes=new ArrayList<>();for(var part:parts)moldCodes.add(part.path("code").asText());
             } else if(p.get("reservedCompatibility")!=null)throw invalid("申请已明确预留原模具，转入时必须复用该套，不得重新建模具");
-            if(!newSet&&"create".equals(input.mode())&&(!matches.isEmpty()||(!input.reuseExisting()&&!"new_set".equals(row.get("executionIntent"))&&molds.stream().anyMatch(m->m.get("inventoryId")!=null||m.get("productMoldCodeId")!=null||m.get("moldSetId")!=null))))throw new BusinessException(40901,"相同型号或模具编码已存在，请关联已有记录");
+            boolean manuallyRegistered=manuallyRegisteredCodes(row);
+            if(!newSet&&"create".equals(input.mode())&&(!matches.isEmpty()||(!input.reuseExisting()&&!"new_set".equals(row.get("executionIntent"))&&!manuallyRegistered&&molds.stream().anyMatch(m->m.get("inventoryId")!=null||m.get("productMoldCodeId")!=null||m.get("moldSetId")!=null))))throw new BusinessException(40901,"相同型号或模具编码已存在，请关联已有记录");
             long project;
             if(newSet)project=manufacturingProject;
             else if("link".equals(input.mode())) {
@@ -219,7 +241,7 @@ public class MoldApplicationConversion {
                 project=input.projectId();
             }
             else {
-                Product parent=products.selectById(line);String name=row.get("tipo")+" "+row.get("model");
+                Product parent=products.selectById(line);String name=applicationProductName(row)+" "+row.get("model");
                 String projectCode=productCodes.generate(name);
                 Product value=new Product();value.setParentProductId(line);value.setProductCode(projectCode);value.setProductName(name);value.setProductType("model_variant");value.setSeriesName(parent.getSeriesName());value.setModel(text(row.get("model")));value.setProductSpecificCode(config.get("productSpecificCode").toString());value.setPhoneModelCode(phone);value.setPhoneModelMemberId(standardPhoneId);value.setVersionNo("A");value.setStatus("developing");value.setLockStatus("unlocked");value.setCurrentStepNo(1);value.setTimelineCurrentConfirmed(false);value.setSourceSystem("dingtalk");value.setSourceInstanceId(text(row.get("instanceId")));
                 JsonNode form=(JsonNode)row.get("form");String expected=text(form.path("expectedDeliveryDate"));if(expected!=null)value.setExpectedDeliveryDate(LocalDate.parse(expected));
@@ -232,13 +254,13 @@ public class MoldApplicationConversion {
             }
             if(!newSet)com.yuewei.plm.module.project.ProjectRegistration.registerConverted(repo.jdbc(),project);
             Long codeItemId=((Number)((List<Map<String,Object>>)p.get("phoneMatches")).get(0).get("codeItemId")).longValue();
-            Long item=ensureMoldItem(row,line,text(row.get("tipo")),phone,codeItemId,input.itemId(),items,actor.username());
+            Long item=ensureMoldItem(row,line,applicationProductName(row),phone,codeItemId,input.itemId(),items,actor.username());
             com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(repo.jdbc(),"product",line);
             com.yuewei.plm.module.masterdata.ProductMoldLifecycleService.requireActive(repo.jdbc(),"product",project);
             var priorLinks=repo.jdbc().queryForList("select item_id from plm_collaboration_item_project where project_id=?",project);if(!priorLinks.isEmpty()&&((Number)priorLinks.get(0).get("item_id")).longValue()!=item)throw invalid("项目已经关联另一协作档案");
             repo.jdbc().update("insert into plm_collaboration_item_project(item_id,project_id,linked_by) values(?,?,?) on conflict(project_id) do nothing",item,project,actor.username());
             Long set=ensureMoldSet(item,input.moldSetId(),"new_set".equals(row.get("executionIntent")),molds.stream().anyMatch(m->m.get("moldSetId")!=null),text(row.get("approvalNo")),actor.username());
-            if(!input.reuseExisting())ensureMoldParts(line,set,config,moldCodes,text(row.get("tipo"))+" "+text(row.get("model")),actor.username());
+            if(!input.reuseExisting())ensureMoldParts(line,set,config,moldCodes,applicationProductName(row)+" "+text(row.get("model")),actor.username());
             // This is an intended phone/set relation, retained on the application below.
             // Confirmed compatibility members require both PC and TPU evidence; never invent that evidence.
             Long sourceSet=newSet?Long.valueOf(((Number)adopted.get(0).get("moldSetId")).longValue()):(Long)row.get("targetMoldSetId");
@@ -404,10 +426,11 @@ public class MoldApplicationConversion {
     }
     private void ensureMoldParts(long line,long set,Map<String,Object> config,List<String> moldCodes,String name,String actor){
         for(String code:moldCodes){
-            JsonNode material=null;for(var m:(JsonNode)config.get("materials"))if(m.path("code").asText().equals(code.substring(3,5)))material=m;
+            var codeParts=businessCodes.parseMoldCode(code,Objects.toString(config.get("productSpecificCode"),null),null,null);
+            JsonNode material=null;for(var m:(JsonNode)config.get("materials"))if(m.path("code").asText().equals(codeParts.materialCode()))material=m;
             if(material==null)throw invalid("材质部件映射缺失");String part=material.path("partType").asText();
             var relations=repo.jdbc().queryForList("select product_mold_code_id,product_id from plm_product_mold_code where mold_code=?",code);Long relation;
-            if(relations.isEmpty())relation=repo.jdbc().queryForObject("insert into plm_product_mold_code(product_id,mold_code,mold_prefix,product_code_prefix,product_specific_code,mold_name,status,created_by,updated_by) values(?,?,?,?,?,?,'active',?,?) returning product_mold_code_id",Long.class,line,code,code.substring(0,3),"N"+code.substring(1,3),code.substring(1,3),name,actor,actor);
+            if(relations.isEmpty())relation=repo.jdbc().queryForObject("insert into plm_product_mold_code(product_id,mold_code,mold_prefix,product_code_prefix,product_specific_code,mold_name,status,created_by,updated_by) values(?,?,?,?,?,?,'active',?,?) returning product_mold_code_id",Long.class,line,code,"M"+codeParts.productSpecificCode(),"N"+codeParts.productSpecificCode(),codeParts.productSpecificCode(),name,actor,actor);
             else {if(((Number)relations.get(0).get("product_id")).longValue()!=line)throw invalid("模具编码已归属其他产品线");relation=((Number)relations.get(0).get("product_mold_code_id")).longValue();}
             var existing=repo.jdbc().queryForList("select product_mold_code_id,original_mold_code from plm_collaboration_mold_part where mold_set_id=? and part_type=?",set,part);
             if(!existing.isEmpty()&&((existing.get(0).get("product_mold_code_id")!=null&&!Objects.equals(existing.get(0).get("product_mold_code_id"),relation))||(text(existing.get(0).get("original_mold_code"))!=null&&!code.equalsIgnoreCase(text(existing.get(0).get("original_mold_code"))))))throw invalid("所选模具套部件已经关联另一编码");

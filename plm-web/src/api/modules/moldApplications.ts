@@ -34,7 +34,7 @@ export interface ResearchCoding {
 export interface MoldApplication {
   engineeringPlan?:EngineeringPlan
   terminal?:boolean;isOwnDraft?:boolean;refusal?:{reason:string|null;actorId:string|null;actorName:string|null;occurredAt:string|null}|null
-  applicationId:number; version:number; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; dingtalkCodeRequestId?:string|null; dingtalkAutoProvision?:boolean; instanceId:string|null; approvalNo:string|null; title:string|null
+  applicationId:number; version:number; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; dingtalkCodeRequestId?:string|null; dingtalkAutoProvision?:boolean; dingtalkNewProductMoldFlow?:boolean; instanceId:string|null; approvalNo:string|null; title:string|null
   model:string|null; tipo:string|null; generatedCodes:string|null; form:Record<string,string|null>; status:string; remoteStatus:string|null
   businessStatus?:MoldBusinessStatus; remoteResult?:string|null
   scheduleStatus?:string|null;assetNumber?:string|null
@@ -44,7 +44,7 @@ export interface MoldApplication {
   provisioningStatus?:'not_requested'|'pending'|'ready'|'blocked';provisioningError?:string|null;executionStatus?:'pending'|'active'|'paused'|'terminated'
   authorization?:{approverUserId:string;approverName:string;taskId?:string|null;activityId?:string|null;approvedAt?:string|null}|null
   executionException?:{state:string;reason:string;key:string}|null
-  executionResolution?:{action?:string;reason?:string;actorName?:string;resolvedAt?:string;historicalAssociation?:MoldHistoricalAssociation;sharedMoldMappingStatus?:string;sharedMoldMappings?:{mappingCode:string;primaryCode:string;phoneModelId:number;materialCode:string;moldSetId:number}[]}|null;historicalAssociation?:MoldHistoricalAssociation;updatedAt?:string;progressStatus?:MoldBusinessStatus
+  executionResolution?:{action?:string;reason?:string;actorName?:string;resolvedAt?:string;historicalAssociation?:MoldHistoricalAssociation;dingtalkCodeRegistration?:{manualCodeRegistration?:boolean;automaticProvisioningEnabled?:boolean;automaticProvisioningBlockedReason?:string;generatedCodes?:string;reason?:string;actorName?:string;registeredAt?:string};sharedMoldMappingStatus?:string;sharedMoldMappings?:{mappingCode:string;primaryCode:string;phoneModelId:number;materialCode:string;moldSetId:number}[]}|null;historicalAssociation?:MoldHistoricalAssociation;updatedAt?:string;progressStatus?:MoldBusinessStatus
   applicationLinks?:{applicationId:number;phoneModelId?:number|null;projectId:number|null;itemId:number|null;moldSetId:number|null};alreadyExists?:boolean
   approvalGranted:boolean; originatorName:string|null; departmentName:string|null; sourceCreatedAt:string|null; sourceFinishedAt:string|null
   productLineId:number|null; phoneCodeItemId:number|null; projectId:number|null; itemId:number|null; moldSetId:number|null
@@ -108,7 +108,7 @@ export async function startResearchMoldApplication(data:{projectId:number;phoneM
 export async function startMoldApplication(data:StartMoldApplication):Promise<MoldStartResult>{return unwrapResponse(await request.post(`${root}/from-phone`,data))}
 export async function getMoldTargetOptions(phoneModelId:number,productLineId:number):Promise<MoldTargetOptions>{return unwrapResponse(await request.get(`${root}/target-options`,{params:{phoneModelId,productLineId}}))}
 export async function retryMoldProvision(id:number,version:number):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/provision-retry`,{version}))}
-export async function registerDingTalkMoldCodes(id:number,data:{version:number;reason:string}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/dingtalk-code-registration`,data))}
+export async function registerDingTalkMoldCodes(id:number,data:{version:number;reason:string;moldCodes?:string[]}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/dingtalk-code-registration`,data))}
 export async function saveResearchMoldCoding(id:number,data:ResearchCodingInput&{version:number}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/research-coding`,data))}
 export async function resolveMoldExecution(id:number,data:{version:number;action:'resume'|'terminate';reason:string}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/execution-resolution`,data))}
 

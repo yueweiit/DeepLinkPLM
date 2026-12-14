@@ -51,7 +51,8 @@ class UnifiedDingTalkCodingServiceTest {
             .findFirst()
             .orElseThrow();
         assertThat(lookupArgs).containsExactly(
-            "samsung a17", "samsung a17", "samsung a17", "samsung a17", "samsung", "samsung");
+            "samsung a17", "samsung a17", "samsung a17", "samsung a17", "samsung a17",
+            "samsung", "samsung");
     }
 
     @Test
