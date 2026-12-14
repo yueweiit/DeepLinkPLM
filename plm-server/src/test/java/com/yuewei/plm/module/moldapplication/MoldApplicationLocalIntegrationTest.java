@@ -47,6 +47,7 @@ class MoldApplicationLocalIntegrationTest {
         if(jdbc.queryForObject("select to_regclass('plm_product_code_seq') is null",Boolean.class))try(var migrationSql=getClass().getResourceAsStream("/db/migration/V20261023_1800__durable_product_code_numbers.sql")){jdbc.execute(new String(migrationSql.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));}
         if(jdbc.queryForObject("select count(*) from information_schema.tables where table_schema='plm' and table_name='plm_market_watch_source_projection'",Long.class)==0)try(var migrationSql=getClass().getResourceAsStream("/db/migration/V20261013_1700__market_phone_workflow.sql")){jdbc.execute(new String(migrationSql.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));}
         if(jdbc.queryForObject("select count(*) from information_schema.columns where table_schema='plm' and table_name='plm_mold_application' and column_name='execution_intent'",Long.class)==0)try(var migrationSql=getClass().getResourceAsStream("/db/migration/V20261013_1710__mold_application_workflow.sql")){jdbc.execute(new String(migrationSql.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));}
+        if(jdbc.queryForObject("select count(*) from information_schema.columns where table_schema='plm' and table_name='plm_mold_application' and column_name='dingtalk_code_request_id'",Long.class)==0)try(var migrationSql=getClass().getResourceAsStream("/db/migration/V20261210_1100__dingtalk_mold_application_provisioning.sql")){jdbc.execute(new String(migrationSql.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));}
         new db.migration.V20261014_1740__mold_authorization_history().migrate(jdbc);
         var who=jdbc.queryForMap("select user_id,username,display_name from sys_user where all_permissions=true and deleted_flag=0 order by user_id limit 1");actor=((Number)who.get("user_id")).longValue();CurrentUserContext.set(new CurrentUser(actor,who.get("username").toString(),who.get("display_name").toString(),true));
         repo=new MoldApplicationRepository(jdbc,json);props=new MoldApplicationProperties();props.setEnabled(true);props.setCentralCodeEnabled(false);props.setReadSyncEnabled(true);props.setWriteEnabled(false);props.setAllowedSubmitters(List.of(actor));
@@ -123,6 +124,32 @@ class MoldApplicationLocalIntegrationTest {
     JsonNode snapshot(String status,String remark)throws Exception {
         var d=json.createObjectNode();d.put("status",status);d.put("title","本地测试提交的开模申请");d.put("originator_userid","mold-it-user");d.put("originator_dept_id",1);d.put("create_time","2026-10-13 12:00:00");d.put("business_id","IT-"+UUID.randomUUID());
         var f=d.putArray("form_component_values");for(var e:Map.of("model","IT New Phone","tipo",tipo,"remark",remark,"generatedCodes","MFA10"+jdbc.queryForObject("select code_value from plm_code_item where code_item_id=?",String.class,phone)).entrySet())f.addObject().put("id",MoldApplicationForms.COMPONENTS.get(e.getKey())).put("value",e.getValue());return d;
+    }
+    void setFormCodes(com.fasterxml.jackson.databind.node.ObjectNode detail,String value){for(var field:detail.withArray("form_component_values"))if(MoldApplicationForms.COMPONENTS.get("generatedCodes").equals(field.path("id").asText()))((com.fasterxml.jackson.databind.node.ObjectNode)field).put("value",value);}
+    @Test void linkedDingTalkReservationSurvivesBlankOrInvalidFormCodesWithoutProvisioning()throws Exception {
+        converter();String instance="it-manual-code-"+UUID.randomUUID();var source=(com.fasterxml.jackson.databind.node.ObjectNode)snapshot("RUNNING","PLM 手动登记编码验证");
+        setFormCodes(source,"模具码生成失败");source.putArray("tasks").addObject().put("userid",MoldApplicationForms.EXECUTION_APPROVER_USER_ID).put("taskid","manual-code-approved-task").put("task_status","COMPLETED").put("task_result","AGREE").put("finish_time","2026-10-13 12:10:00");
+        long application=repo.ingest(props.getProcessCode(),instance,source,schema(),json.createObjectNode().put("name","本地测试"),json.createObjectNode());
+        String phoneCode=jdbc.queryForObject("select code_value from plm_code_item where code_item_id=?",String.class,phone);String reservedCodes="MFA10D"+phoneCode+" / MFA20D"+phoneCode;
+        var response=Map.of("requestId",instance,"resolutionStatus","new","generatedCodes",reservedCodes,"productLineId",50L,"phoneModelId",phoneModel,"phoneModelCode",phoneCode);
+        jdbc.update("insert into plm_mold_code_reservation(request_id,request_hash,application_id,phone_code_item_id,response,created_by) values(?,?,null,?,?::jsonb,'it')",instance,"a".repeat(64),phone,repo.json(response));
+        jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=?",application,instance);
+        jdbc.update("update plm_mold_application set generated_codes=null,dingtalk_code_request_id=?,dingtalk_auto_provision=false,product_line_id=50,phone_model_id=?,phone_code_item_id=?,execution_resolution_json=jsonb_build_object('manualCodeRegistration',jsonb_build_object('mode','manual_pending')),updated_by='manual-code-registration' where application_id=?",instance,phoneModel,phone,application);
+        long sets=jdbc.queryForObject("select count(*) from plm_collaboration_mold_set",Long.class),inventory=jdbc.queryForObject("select count(*) from plm_inventory",Long.class);
+        when(client.instance(instance)).thenReturn(source);
+
+        assertThat(service.syncInternal(instance)).isEqualTo(application);
+        var afterError=repo.row(application,false);assertThat(afterError).containsEntry("generatedCodes",reservedCodes).containsEntry("dingtalkCodeRequestId",instance).containsEntry("dingtalkAutoProvision",false).containsEntry("remoteStatus","RUNNING").containsEntry("approvalGranted",true).containsEntry("moldSetId",null);
+        setFormCodes(source,"");assertThat(service.syncInternal(instance)).isEqualTo(application);
+        assertThat(repo.row(application,false)).containsEntry("generatedCodes",reservedCodes).containsEntry("dingtalkAutoProvision",false).containsEntry("moldSetId",null);
+        setFormCodes(source,reservedCodes);assertThat(service.syncInternal(instance)).isEqualTo(application);
+        assertThat(repo.row(application,false)).containsEntry("generatedCodes",reservedCodes).containsEntry("dingtalkAutoProvision",false).containsEntry("remoteStatus","RUNNING").containsEntry("moldSetId",null);
+        assertThat(jdbc.queryForObject("select application_id from plm_mold_code_reservation where request_id=?",Long.class,instance)).isEqualTo(application);
+        assertThat(jdbc.queryForObject("select count(*) from plm_collaboration_mold_set",Long.class)).isEqualTo(sets);
+        assertThat(jdbc.queryForObject("select count(*) from plm_inventory",Long.class)).isEqualTo(inventory);
+
+        setFormCodes(source,"MFA10D9999");assertThatThrownBy(()->service.syncInternal(instance)).isInstanceOf(BusinessException.class).hasMessageContaining("冲突");
+        assertThat(repo.row(application,false)).containsEntry("generatedCodes",reservedCodes).containsEntry("dingtalkAutoProvision",false).containsEntry("remoteStatus","RUNNING");
     }
     @Test void baselineHas106FormalInstancesAndAllFilesAreVerified() {
         assertThat(jdbc.queryForObject("select count(*) from plm_mold_application where source_system='dingtalk' and process_code=?",Long.class,props.getProcessCode())).isEqualTo(106L);

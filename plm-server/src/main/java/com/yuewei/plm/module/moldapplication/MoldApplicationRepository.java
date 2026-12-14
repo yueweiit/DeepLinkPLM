@@ -54,9 +54,13 @@ public class MoldApplicationRepository {
                 form.remove(key);
             }
         }
-        var existing=jdbc.queryForList("select application_id,remote_status,source_system from plm_mold_application where process_code=? and external_instance_id=? for update",code,id);
+        var existing=jdbc.queryForList("select application_id,remote_status,source_system,dingtalk_code_request_id from plm_mold_application where process_code=? and external_instance_id=? for update",code,id);
         if(!existing.isEmpty()&&"plm".equals(existing.get(0).get("source_system")))approved=evidence.taskAuthorized();
         if(!existing.isEmpty()&&Set.of("TERMINATED","COMPLETED").contains(Objects.toString(existing.get(0).get("remote_status"),""))&&"RUNNING".equals(state))return ((Number)existing.get(0).get("application_id")).longValue();
+        String generatedCodes=text(form.get("generatedCodes"));
+        if(!existing.isEmpty())generatedCodes=registeredDingTalkCodes(
+            ((Number)existing.get(0).get("application_id")).longValue(),id,
+            text(existing.get(0).get("dingtalk_code_request_id")),generatedCodes);
         String name=text(user.path("name"));if(name==null)name=detail.path("title").asText().split("提交的")[0];
         Long appId=jdbc.queryForObject("""
             insert into plm_mold_application(source_system,process_code,external_instance_id,approval_no,title,model,tipo,generated_codes,
@@ -72,7 +76,7 @@ public class MoldApplicationRepository {
               source_created_at=excluded.source_created_at,source_finished_at=excluded.source_finished_at,last_synced_at=now(),
               last_error=null,updated_at=now(),version_no=plm_mold_application.version_no+1
             returning application_id
-            """,Long.class,code,id,text(detail.path("business_id")),text(detail.path("title")),form.get("model"),form.get("tipo"),form.get("generatedCodes"),json(form),
+            """,Long.class,code,id,text(detail.path("business_id")),text(detail.path("title")),form.get("model"),form.get("tipo"),generatedCodes,json(form),
             state,text(detail.path("result")),state.equals("TERMINATED")?"terminated":state.equals("COMPLETED")?"completed":"submitted",approved,
             schema.path("gmtModified").asText(),json(schema),json(detail),text(detail.path("originator_userid")),name,detail.path("originator_dept_id").isNumber()?detail.path("originator_dept_id").asLong():null,
             text(department.path("name")),date(text(detail.path("create_time"))),date(text(detail.path("finish_time"))));
@@ -112,9 +116,30 @@ public class MoldApplicationRepository {
         }
         return appId;
     }
+    /** Preserve a manually registered code set only when its reservation is linked to this exact application and DingTalk instance. */
+    private String registeredDingTalkCodes(long applicationId,String approvalInstanceId,String linkedRequestId,String formCodes) {
+        var reservations=jdbc.queryForList("""
+            select request_id,response::text as response
+              from plm_mold_code_reservation
+             where application_id=?
+               and (request_id=? or request_id=?||':mold' or response->>'requestId'=?)
+             order by created_at desc,request_id desc
+             for update
+            """,applicationId,approvalInstanceId,approvalInstanceId,approvalInstanceId);
+        if(reservations.isEmpty())return formCodes;
+        if(linkedRequestId!=null)reservations.removeIf(reservation->!linkedRequestId.equals(text(reservation.get("request_id"))));
+        if(reservations.size()!=1)throw invalid("钉钉审批关联了多个或不匹配的 PLM 编码预留，已阻止覆盖");
+        var reservation=reservations.get(0);JsonNode response=node(reservation.get("response"));
+        String requestId=text(reservation.get("request_id"));String responseRequestId=text(response.path("requestId"));
+        if(responseRequestId!=null&&!approvalInstanceId.equals(responseRequestId)&&!requestId.equals(responseRequestId))throw invalid("PLM 编码预留的审批实例号不匹配，已阻止覆盖");
+        String reservedCodes=text(response.path("generatedCodes"));
+        if(!Set.of("new","reuse").contains(response.path("resolutionStatus").asText())||!hasValidCodes(reservedCodes))throw invalid("已关联的 PLM 编码预留无效，已阻止覆盖");
+        if(hasValidCodes(formCodes)&&!new TreeSet<>(codes(formCodes)).equals(new TreeSet<>(codes(reservedCodes))))throw invalid("钉钉表单模具编码与 PLM 已关联预留冲突，已阻止覆盖");
+        return reservedCodes;
+    }
     /** Link only the exact PLM reservation used to generate the code written to DingTalk. */
     private void linkDingTalkReservation(long applicationId,String approvalInstanceId,Map<String,Object> form) {
-        var application=jdbc.queryForMap("select source_system,generated_codes,dingtalk_code_request_id from plm_mold_application where application_id=?",applicationId);
+        var application=jdbc.queryForMap("select source_system,generated_codes,dingtalk_code_request_id,execution_resolution_json::text as execution_resolution from plm_mold_application where application_id=?",applicationId);
         if(!"dingtalk".equals(application.get("source_system")))return;
         String generated=text(form.get("generatedCodes"));if(!hasValidCodes(generated))return;
         var formCodes=new TreeSet<>(codes(generated));
@@ -140,7 +165,9 @@ public class MoldApplicationRepository {
             String phoneCode=text(response.path("phoneModelCode"));Long phoneCodeItem=null;
             if(phoneCode!=null){var codeItems=jdbc.queryForList("select code_item_id from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0",phoneCode);if(codeItems.size()==1)phoneCodeItem=((Number)codeItems.get(0).get("code_item_id")).longValue();}
             boolean currentCodes=formCodes.stream().allMatch(code->code.length()==10&&Set.of('D','J','H').contains(code.charAt(5)));
-            boolean automatic="new".equals(resolution)&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
+            JsonNode executionResolution=node(application.get("execution_resolution"));
+            boolean manualRegistrationPending=executionResolution.path("manualCodeRegistration").isObject();
+            boolean automatic=!manualRegistrationPending&&"new".equals(resolution)&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
             jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",applicationId,requestId,applicationId);
             jdbc.update("""
                 update plm_mold_application
