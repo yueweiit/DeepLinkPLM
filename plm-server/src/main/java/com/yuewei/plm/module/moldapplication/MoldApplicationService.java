@@ -782,6 +782,11 @@ public class MoldApplicationService implements ApplicationRunner {
         }
     }
     String codingModel(Map<String,Object> row) {
+        if(isDingTalkNewProductMoldFlow(row)) {
+            JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
+            String moldMarking=text(form.path("moldMarking"));
+            if(moldMarking!=null)return moldMarking;
+        }
         if(!MoldEngineeringPlan.present(MoldEngineeringPlan.from(row))||row.get("phoneModelId")==null)return text(row.get("model"));
         long phone=((Number)row.get("phoneModelId")).longValue();return Objects.toString(codes.references().requireEnabledModels(List.of(phone)).get(phone).get("modelName"),"");
     }
@@ -1208,7 +1213,13 @@ public class MoldApplicationService implements ApplicationRunner {
         if(text(row.get("model"))==null)throw invalid("钉钉新产品开模申请缺少手机型号，无法核对模具编码");
         if(row.get("phoneCodeItemId") instanceof Number currentCode&&currentCode.longValue()!=phoneCodeItemId)throw invalid("申请手机码与登记模具编码中的手机码不一致");
         if(row.get("phoneModelId") instanceof Number currentPhone&&currentPhone.longValue()!=phoneModelId)throw invalid("申请标准手机身份与登记模具编码不一致");
-        codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,registeredPhoneCode,text(row.get("model")));
+        boolean selectedPhoneMatchesMarking=true;
+        try{codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,registeredPhoneCode,codingModel(row));}
+        catch(BusinessException mismatch){
+            boolean combined=text(row.get("model")).contains("/")||text(row.get("model")).contains("／");
+            if(!combined||!"型号名称与明确选择的标准手机不一致，请核对资料".equals(mismatch.getMessage()))throw mismatch;
+            selectedPhoneMatchesMarking=false;
+        }
         String generated=String.join(" / ",moldCodes);
         var moldParts=new ArrayList<Map<String,Object>>();
         for(String code:moldCodes){
@@ -1232,9 +1243,8 @@ public class MoldApplicationService implements ApplicationRunner {
         }else{
             repo.jdbc().update("insert into plm_mold_code_reservation(request_id,request_hash,application_id,phone_code_item_id,response,created_by) values(?,?,?,?,?::jsonb,?)",requestId,requestHash,id,phoneCodeItemId,repo.json(response),actor.username());
         }
-        boolean combinedApproval=text(row.get("model")).contains("/")||text(row.get("model")).contains("／");
-        boolean autoProvision=!combinedApproval;
-        String blockedReason=autoProvision?null:"编码已登记。申请包含组合型号，PLM 暂不拆分型号或自动建档，请先核对已登记的型号成员和共模关系";
+        boolean autoProvision=selectedPhoneMatchesMarking;
+        String blockedReason=autoProvision?null:"编码已登记，但模具印字不能唯一对应所选 PLM 手机身份；请工程核对组合型号及建档范围";
         var registration=new LinkedHashMap<String,Object>();registration.put("requestId",requestId);registration.put("instanceId",instance);registration.put("processCode",row.get("processCode"));registration.put("productName",productName);registration.put("productLineId",productLine);registration.put("productSpecificCode",prefix);registration.put("phoneModelId",phoneModelId);registration.put("phoneCodeItemId",phoneCodeItemId);registration.put("phoneModelCode",registeredPhoneCode);registration.put("generatedCodes",generated);registration.put("manualCodeRegistration",true);registration.put("reason",reason.trim());registration.put("actorId",actor.userId());registration.put("actorName",actor.displayName());registration.put("registeredAt",OffsetDateTime.now().toString());registration.put("automaticProvisioningEnabled",autoProvision);if(blockedReason!=null)registration.put("automaticProvisioningBlockedReason",blockedReason);
         if(hasValidCodes(text(row.get("generatedCodes")))&&!new TreeSet<>(codes(text(row.get("generatedCodes")))).equals(moldCodes))throw invalid("申请已有模具编码与本次登记不一致，请先核对冲突");
         if(text(row.get("dingtalkCodeRequestId"))!=null&&!requestId.equals(row.get("dingtalkCodeRequestId")))throw invalid("申请已关联另一编码预留，不能覆盖");
