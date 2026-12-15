@@ -1163,6 +1163,7 @@ export default {
   '管理试点业务范围': 'Gestionar el alcance del piloto',
   '导入业务基础数据': 'Importar datos maestros de negocio',
   '批量更正保管人': 'Corregir custodios en lote',
+  '全选本次列出的有效批次': 'Seleccionar todos los lotes activos de esta lista',
   '仅更正收样时登记的保管人并保留更正记录，不办理实物转交，也不改变数量、库存或库位。请勾选需要更正的批次。': 'Esta acción corrige al responsable registrado al recibir las muestras y conserva el historial. No transfiere físicamente las muestras ni cambia cantidades, inventario o ubicaciones. Seleccione los lotes que desea corregir.',
   '选择更正批次': 'Seleccionar lote para corregir',
   '实收': 'Recibido',

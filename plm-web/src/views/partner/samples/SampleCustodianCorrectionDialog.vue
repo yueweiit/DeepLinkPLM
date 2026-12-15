@@ -16,9 +16,12 @@ const {busy,error,unknown,pending,submit}=useSampleSubmission(`custodian-correct
 interface CustodianRow {sample:SampleIdentity;batch:SampleBatch;chosen:boolean}
 const loading=ref(true),rows=ref<CustodianRow[]>([]),ownerUserId=ref<number>(),ownerName=ref(''),reason=ref('')
 const selectedRows=computed(()=>rows.value.filter(row=>row.chosen))
+const allRowsSelected=computed(()=>rows.value.length>0&&selectedRows.value.length===rows.value.length)
+const someRowsSelected=computed(()=>selectedRows.value.length>0&&!allRowsSelected.value)
 const canWrite=computed(()=>!user.profile?.roleCode?.includes('mexico')&&user.hasPermission('samples:write'))
 let disposed=false
 function effectiveQty(batch:SampleBatch){return batch.effectiveReceivedQty??batch.receivedQty??0}
+function selectAllRows(value:unknown){for(const row of rows.value)row.chosen=Boolean(value)}
 function close(){if(!busy.value&&!unknown.value)emit('close')}
 onMounted(async()=>{
  try{
@@ -60,6 +63,7 @@ onBeforeUnmount(()=>{disposed=true})
   <div class="custodian-correction-content" v-loading="loading">
    <p class="custodian-explanation">{{uiText('仅更正收样时登记的保管人并保留更正记录，不办理实物转交，也不改变数量、库存或库位。请勾选需要更正的批次。')}}</p>
    <div v-if="rows.length" class="custodian-rows">
+    <div class="custodian-list-header"><el-checkbox :model-value="allRowsSelected" :indeterminate="someRowsSelected" :disabled="busy||unknown" :aria-label="uiText('全选本次列出的有效批次')" @change="selectAllRows">{{uiText('全选本次列出的有效批次')}}</el-checkbox></div>
     <article v-for="row in rows" :key="row.batch.id" class="custodian-row">
      <el-checkbox v-model="row.chosen" :disabled="busy||unknown" :aria-label="uiText('选择更正批次')+' '+row.batch.code"/>
      <div class="custodian-description">
@@ -83,5 +87,5 @@ onBeforeUnmount(()=>{disposed=true})
 </template>
 
 <style scoped>
-.custodian-correction-content{font-size:13px;line-height:1.6;min-width:0}.custodian-explanation{color:#62778f;margin:0 0 10px}.custodian-rows{max-height:min(48vh,520px);overflow:auto;border-top:1px solid #e3ebf3;margin-bottom:12px}.custodian-row{display:flex;align-items:flex-start;gap:10px;padding:10px 4px;border-bottom:1px solid #e3ebf3;min-width:0}.custodian-description{min-width:0;flex:1;overflow-wrap:anywhere}.custodian-description strong,.custodian-description span,.custodian-description small{display:block}.custodian-description small{color:#77899e}.empty-batches,.selected-count{color:#62778f}.custodian-correction-content :deep(.el-select){width:100%}:global(.custodian-correction-dialog){display:flex;flex-direction:column;max-height:calc(100dvh - 40px);margin-block:20px;overflow:hidden}:global(.custodian-correction-dialog>.el-dialog__body){min-height:0;overflow:auto}:global(.custodian-correction-dialog>.el-dialog__header),:global(.custodian-correction-dialog>.el-dialog__footer){flex:none}
+.custodian-correction-content{font-size:13px;line-height:1.6;min-width:0}.custodian-explanation{color:#62778f;margin:0 0 10px}.custodian-rows{max-height:min(48vh,520px);overflow:auto;border-top:1px solid #e3ebf3;margin-bottom:12px}.custodian-list-header{position:sticky;top:0;z-index:1;padding:8px 4px;background:var(--el-bg-color,#fff);border-bottom:1px solid #e3ebf3}.custodian-row{display:flex;align-items:flex-start;gap:10px;padding:10px 4px;border-bottom:1px solid #e3ebf3;min-width:0}.custodian-description{min-width:0;flex:1;overflow-wrap:anywhere}.custodian-description strong,.custodian-description span,.custodian-description small{display:block}.custodian-description small{color:#77899e}.empty-batches,.selected-count{color:#62778f}.custodian-correction-content :deep(.el-select){width:100%}:global(.custodian-correction-dialog){display:flex;flex-direction:column;max-height:calc(100dvh - 40px);margin-block:20px;overflow:hidden}:global(.custodian-correction-dialog>.el-dialog__body){min-height:0;overflow:auto}:global(.custodian-correction-dialog>.el-dialog__header),:global(.custodian-correction-dialog>.el-dialog__footer){flex:none}
 </style>
