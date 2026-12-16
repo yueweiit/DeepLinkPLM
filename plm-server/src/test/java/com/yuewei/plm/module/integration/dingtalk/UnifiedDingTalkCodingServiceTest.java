@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class UnifiedDingTalkCodingServiceTest {
@@ -136,7 +137,55 @@ class UnifiedDingTalkCodingServiceTest {
             .containsEntry("generatedCodes", "MBA10D1360");
         assertThat(executedSql(jdbc))
             .anyMatch(sql -> sql.contains("insert into plm_mold_code_reservation"))
-            .anyMatch(sql -> sql.contains("insert into plm_dingtalk_mold_resolution"));
+            .anyMatch(sql -> sql.contains("insert into plm_dingtalk_mold_resolution"))
+            .anyMatch(sql -> sql.contains("pg_advisory_xact_lock(610131102)"))
+            .anyMatch(sql -> sql.contains("from plm_mold_code_reservation_code where code_value=?"));
+    }
+
+    @Test
+    void legacyConnectorRejectsAnAlreadyReservedMoldCodeBeforeSavingAnotherReservation() {
+        JdbcTemplate jdbc = jdbcForMoldResolution();
+        when(jdbc.queryForObject(contains("from plm_mold_code_reservation_code where code_value=?"),
+            eq(Boolean.class), any(Object[].class))).thenReturn(true);
+        UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
+
+        var request = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval:mold:already-reserved", "亮甲", "IP 17 Pro", "IP 17 Pro", 10L, 72L,
+            "1360", false, "5G", "new", "large", "", null, null,
+            null, null, null, null, 2);
+
+        assertThatThrownBy(() -> service.resolveLegacyMold(request))
+            .hasMessageContaining("MBA10D1360")
+            .hasMessageContaining("已在 PLM 目录、库存、申请或有效预留中占用");
+        assertThat(executedSql(jdbc)).noneMatch(sql -> sql.contains("insert into plm_mold_code_reservation("));
+    }
+
+    @Test
+    void legacyConnectorTurnsAReservationIndexRaceIntoABusinessConflict() {
+        JdbcTemplate jdbc = jdbcForMoldResolution();
+        when(jdbc.update(contains("insert into plm_mold_code_reservation_code"), any(Object[].class)))
+            .thenReturn(0);
+        UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
+
+        var request = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval:mold:reservation-race", "亮甲", "IP 17 Pro", "IP 17 Pro", 10L, 72L,
+            "1360", false, "5G", "new", "large", "", null, null,
+            null, null, null, null, 2);
+
+        assertThatThrownBy(() -> service.resolveLegacyMold(request))
+            .hasMessageContaining("MBA10D1360")
+            .hasMessageContaining("已被其他请求预留或重复登记");
+        assertThat(executedSql(jdbc)).anyMatch(sql -> sql.contains("on conflict do nothing"));
+    }
+
+    @Test
+    void phoneGroupResolutionUsesAWriteCapableTransactionForItsShareLock() throws Exception {
+        var method = UnifiedDingTalkCodingService.class.getMethod("resolvePhoneGroup",
+            UnifiedDingTalkCodingService.PhoneGroupRequest.class);
+        Transactional transaction = method.getAnnotation(Transactional.class);
+
+        assertThat(transaction).isNotNull();
+        assertThat(transaction.readOnly()).isFalse();
     }
 
     @Test

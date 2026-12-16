@@ -163,7 +163,7 @@ public class UnifiedDingTalkCodingService {
         if (legacyPrevious != null) return prior(legacyPrevious, requestHash);
 
         Map<String, Object> line = resolveProductLine(request);
-        jdbc.execute("select pg_advisory_xact_lock(610131102)");
+        lockMoldCodeAllocation();
         String specific = text(line.get("productSpecificCode")).toUpperCase(Locale.ROOT);
         if (!specific.matches("[A-Z]{2}")) throw invalid("产品线产品特定编码待补齐");
         Map<String, Object> phone = resolvePhoneForMold(request, line);
@@ -281,6 +281,9 @@ public class UnifiedDingTalkCodingService {
 
     private Map<String, Object> resolveAndRememberMold(MoldResolutionRequest request, String requestId,
                                                       String requestHash, boolean verifyOnly, String brandName) {
+        // Serialize connector reservations with the PLM draft reservation path.
+        // This prevents two request IDs from racing for the same generated code.
+        lockMoldCodeAllocation();
         Map<String,Object> result = resolveLegacyMoldInternal(request, verifyOnly, brandName);
         requireSubmittedMoldCodesMatch(request, result);
         result.putIfAbsent("requestId", requestId);
@@ -291,6 +294,9 @@ public class UnifiedDingTalkCodingService {
             }
             Map<String, Object> phone = json.convertValue(businessPhone,
                 new com.fasterxml.jackson.core.type.TypeReference<>() {});
+            if ("new".equals(text(result.get("resolutionStatus")))) {
+                requireMoldCodesAvailable(requestId, result);
+            }
             saveMoldRequest(requestId, requestHash, phone, result);
             rememberLegacyMoldResolution(requestId, requestHash, result);
             markProductCodeReferenced(result);
@@ -532,7 +538,7 @@ public class UnifiedDingTalkCodingService {
         return result;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public Map<String, Object> resolvePhoneGroup(PhoneGroupRequest request) {
         if (request == null || !StringUtils.hasText(request.modelName())) {
             throw invalid("请提供已登记的组合型号名称");
@@ -1257,9 +1263,14 @@ public class UnifiedDingTalkCodingService {
             """, requestId, requestHash, ((Number) codeId).longValue(), jsonText(response));
         String kind="reuse".equals(text(response.get("resolutionStatus")))?"reuse":"new";
         Object values=response.get("moldCodes");
-        if(values instanceof Collection<?> molds)for(Object value:molds)if(value instanceof Map<?,?> mold&&mold.get("code")!=null)
-            jdbc.update("insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state) values(?,?,?,'active')",
-                requestId,text(mold.get("code")),kind);
+        if(values instanceof Collection<?> molds)for(Object value:molds)if(value instanceof Map<?,?> mold&&mold.get("code")!=null) {
+            String code=text(mold.get("code"));
+            int inserted=jdbc.update("""
+                insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state)
+                values(?,?,?,'active') on conflict do nothing
+                """, requestId,code,kind);
+            if(inserted!=1)throw conflict("模具编码 "+code+" 已被其他请求预留或重复登记，请核对原申请");
+        }
         jdbc.update("insert into plm_mold_code_reservation_event(request_id,action,actor) values(?,?,?)",
             requestId,"reuse".equals(kind)?"reused":"reserved","dingtalk-central");
         if (applicationId != null) {
@@ -1599,6 +1610,10 @@ public class UnifiedDingTalkCodingService {
 
     private void lock(String key) {
         jdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, key);
+    }
+
+    private void lockMoldCodeAllocation() {
+        jdbc.execute("select pg_advisory_xact_lock(610131102)");
     }
 
     private static BusinessException invalid(String message) { return new BusinessException(40001, message); }
