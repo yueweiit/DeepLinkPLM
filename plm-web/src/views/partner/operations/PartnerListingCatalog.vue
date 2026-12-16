@@ -26,6 +26,7 @@ async function loadCrm(serial:number){
  }catch(e){if(serial===generation)syncError.value=partnerError(e)}
 }
 function push(){readonlySync.value=false;pushRows.value=rows.value.filter(row=>row.listingId&&selected.value.includes(row.listingId))}
+function addSkus(row:ListedCatalogRow){readonlySync.value=false;pushRows.value=[row]}
 function showSync(row:ListedCatalogRow){readonlySync.value=true;pushRows.value=[row]}
 function selectRow(row:ListedCatalogRow,value:string|number|boolean){if(row.listingId)selected.value=value?[...selected.value,row.listingId]:selected.value.filter(id=>id!==row.listingId)}
 let generation=0
@@ -41,7 +42,7 @@ const phoneCount=(row:ListedCatalogRow)=>new Set((row.phones||[]).map(phone=>'ph
  <PageContainer :title='uiText("上架产品目录")' class="listed-catalog">
   <template #actions>
    <el-button @click="router.push('/partner-selections')">{{uiText('选品目录')}}</el-button>
-   <el-tooltip v-if="status==='pending'" :content="capabilities?.reason||'批量推送 CRM'" placement="bottom"><span><el-button :icon="Upload" type="primary" :disabled="loading||!selected.length||!capabilities?.authorized" @click="push">{{uiText('推送 CRM')}}</el-button></span></el-tooltip>
+   <el-tooltip v-if="status==='pending'" :content="capabilities?.reason||'批量上架 CRM'" placement="bottom"><span><el-button :icon="Upload" type="primary" :disabled="loading||!selected.length||!capabilities?.authorized" @click="push">{{uiText('一键上架 CRM')}}</el-button></span></el-tooltip>
    <el-button :loading="loading" @click="load">{{uiText('刷新')}}</el-button>
   </template>
   <div class="listed-filter listed-filter--desktop"><el-radio-group v-model="status" @change="search"><el-radio-button v-for="(label,value) in labels" :key="value" :value="value">{{label}}</el-radio-button></el-radio-group><el-input v-model="keyword" clearable :placeholder="uiText('搜索商品、款式号或手机型号')" @keyup.enter="search"/><el-button @click="search">{{uiText('查询')}}</el-button></div>
@@ -56,11 +57,11 @@ const phoneCount=(row:ListedCatalogRow)=>new Set((row.phones||[]).map(phone=>'ph
     <div class="listed-name"><small>{{row.catalogStyleLabel||row.catalogStyleCode||row.code}}</small><strong>{{row.name}}</strong><el-checkbox v-if="status==='pending'" :model-value="!!row.listingId&&selected.includes(row.listingId)" :disabled="!row.listingId||row.legacyProduct||!capabilities?.authorized||loading||(!selected.includes(row.listingId)&&selected.length>=20)" :title="row.legacyProduct?'历史记录缺少明确上架依据':capabilities?.reason" @update:model-value="selectRow(row,$event)">选择上架</el-checkbox></div>
     <div class="listed-models"><span class="field-label">{{uiText('手机型号')}}</span><PhoneModelSummary :phones="row.phones||[]" :count="phoneCount(row)" :fallback="row.phones?.length?catalogPhoneSummary(row):uiText('见经营规格')" :original-text="row.modelText" scope="listing"/></div>
     <div class="listed-color"><span class="field-label">{{uiText('颜色')}}</span>{{row.color||uiText('见经营规格')}}</div>
-    <div class="listed-status"><el-tag :type="row.status==='listed'?'success':row.status==='unlisted'?'info':'warning'">{{state(row)}}</el-tag><small v-if="row.listingId&&syncs[row.listingId]">{{syncLabels[syncs[row.listingId].status]}}</small><small v-if="row.integrationStatus==='not_connected'&&!capabilities?.canSubmit">{{uiText('未接通')}}</small></div>
+    <div class="listed-status"><el-tag :type="row.status==='listed'?'success':row.status==='unlisted'?'info':'warning'">{{state(row)}}</el-tag><small v-if="row.listingId&&syncs[row.listingId]">{{syncLabels[syncs[row.listingId].status]}}</small><small v-if="row.integrationStatus==='not_connected'&&capabilities&&(!capabilities.enabled||!capabilities.adapterReady)">{{uiText('未接通')}}</small></div>
     <div class="listed-channel"><span class="field-label">{{uiText('渠道')}}</span>{{row.channel||uiText('未记录')}}</div>
-    <div class="listed-actions"><el-button link type="primary" @click="open(row)">{{uiText('查看依据')}}</el-button><el-button v-if="row.listingId&&!row.legacyProduct" link type="primary" @click="showSync(row)">CRM 同步</el-button></div>
+    <div class="listed-actions"><el-button link type="primary" @click="open(row)">{{uiText('查看依据')}}</el-button><el-button v-if="row.listingId&&!row.legacyProduct" link type="primary" @click="showSync(row)">CRM 同步</el-button><el-button v-if="row.listingId&&!row.legacyProduct&&row.status==='listed'&&capabilities?.canSubmit" link type="primary" @click="addSkus(row)">追加上架 SKU</el-button></div>
    </article>
-   <el-empty v-if="!loading&&!rows.length" :description="status==='listed'?uiText('暂无已上架商品；未接通的准备记录可切到待上架查看'):uiText('当前范围暂无记录')"/>
+   <el-empty v-if="!loading&&!rows.length" :description="status==='listed'?uiText('暂无已上架商品，准备记录可切到待上架查看'):uiText('当前范围暂无记录')"/>
   </div>
   <footer><span>{{uiText('共')}}{{total}}{{uiText('条')}}</span><el-pagination :current-page="page" :page-size="30" :total="total" :pager-count="5" layout="prev,pager,next" @current-change="router.replace({path:'/partner-listings',query:{...route.query,page:$event}})"/></footer>
   <CrmListingPushDialog v-if="pushRows.length" :rows="pushRows" :readonly="readonlySync" @close="pushRows=[]" @saved="load"/>

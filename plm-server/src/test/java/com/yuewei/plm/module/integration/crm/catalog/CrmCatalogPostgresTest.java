@@ -11,11 +11,17 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -27,6 +33,117 @@ import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named="PLM_CRM_CATALOG_TEST_URL", matches="jdbc:postgresql://127\\.0\\.0\\.1:15527/plm_catalog_test")
 class CrmCatalogPostgresTest {
+    @Test void sharedMoldStatusIdentityCanReturnToAnEarlierValue() throws Exception {
+        String schema = "crm_status_" + UUID.randomUUID().toString().replace("-", "");
+        String url = System.getenv("PLM_CRM_CATALOG_TEST_URL");
+        var admin = new JdbcTemplate(new DriverManagerDataSource(url,"postgres",""));
+        admin.execute("create schema " + schema);
+        try {
+            var jdbc = new JdbcTemplate(new DriverManagerDataSource(url + "?currentSchema=" + schema,"postgres",""));
+            try (var migration = new ClassPathResource("db/migration/V20261215_1200__dingtalk_connector_sync_identity.sql").getInputStream()) {
+                jdbc.execute(new String(migration.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            var json = new ObjectMapper();
+            var coordinator = new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator(jdbc,json);
+            String identity = "35|1122";
+            var phone = json.createObjectNode().put("productLineId",35).put("phoneModelCode","1122");
+            var molded = json.createObjectNode().put("productLineId",35).put("phoneModelCode","1122").put("moldStatus","1");
+            var unmolded = molded.deepCopy().put("moldStatus","2");
+
+            var first = coordinator.claim(statusClaim("status-1",identity,"dingtalk_all",phone,molded));
+            assertThat(first).containsEntry("claimed",true);
+            completeStatus(coordinator,"status-1",identity,(String)first.get("leaseToken"),json);
+            assertThat(coordinator.claim(statusClaim("status-1-replay",identity,"plm",phone,molded)))
+                    .containsEntry("claimed",false).containsEntry("status","completed");
+
+            var second = coordinator.claim(statusClaim("status-2",identity,"plm",phone,unmolded));
+            assertThat(second).containsEntry("claimed",true);
+            completeStatus(coordinator,"status-2",identity,(String)second.get("leaseToken"),json);
+            var returned = coordinator.claim(statusClaim("status-3",identity,"dingtalk_all",phone,molded));
+            assertThat(returned).containsEntry("claimed",true);
+        } finally {
+            admin.execute("drop schema " + schema + " cascade");
+        }
+    }
+
+    private static com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.ClaimRequest statusClaim(
+            String requestId,String identity,String source,com.fasterxml.jackson.databind.JsonNode phone,
+            com.fasterxml.jackson.databind.JsonNode payload) {
+        return new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.ClaimRequest(
+                "crm","https://crm.example","sku_mold_status",identity,requestId,requestId,
+                identity,source,phone,payload);
+    }
+
+    private static void completeStatus(com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator coordinator,
+                                       String requestId,String identity,String lease,
+                                       ObjectMapper json) {
+        coordinator.complete(new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.CompleteRequest(
+                "crm","https://crm.example","sku_mold_status",identity,requestId,lease,"completed",null,
+                json.createObjectNode().put("moldStatus","1"),""));
+    }
+
+    @Test void serializesBothCreatorsAndPreservesAnUnacknowledgedWriteAcrossRestart() throws Exception {
+        String schema = "sku_write_" + UUID.randomUUID().toString().replace("-", "");
+        String url = System.getenv("PLM_CRM_CATALOG_TEST_URL");
+        var admin = new JdbcTemplate(new DriverManagerDataSource(url,"postgres",""));
+        admin.execute("create schema " + schema);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var ds = new DriverManagerDataSource(url + "?currentSchema=" + schema, "postgres", "");
+            var jdbc = new JdbcTemplate(ds);
+            try (var migration = new ClassPathResource("db/migration/V20261214_1200__crm_ordinary_sku_write_coordination.sql")
+                    .getInputStream()) {
+                jdbc.execute(new String(migration.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            var transactions = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            var writes = new CrmSkuWriteCoordinator(jdbc);
+            String code = "NBA4030012201";
+            String organization = "https://crm.example|org";
+            var start = new CountDownLatch(1);
+            Callable<CrmSkuWriteCoordinator.Lease> both = () -> {
+                start.await();
+                try {
+                    return transactions.execute(status -> writes.claim(organization, List.of(code), true));
+                } catch (CrmCatalogClient.Failure busy) {
+                    assertThat(busy).hasMessageContaining("正在同步");
+                    return null;
+                }
+            };
+            var connector = executor.submit(both);
+            var plm = executor.submit(() -> {
+                start.await();
+                try {
+                    return transactions.execute(status -> writes.claim(organization, List.of(code), false));
+                } catch (CrmCatalogClient.Failure busy) {
+                    assertThat(busy).hasMessageContaining("正在同步");
+                    return null;
+                }
+            });
+            start.countDown();
+            var first = connector.get(5, TimeUnit.SECONDS);
+            var second = plm.get(5, TimeUnit.SECONDS);
+            assertThat(first == null).isNotEqualTo(second == null);
+            if (first != null) writes.beginConnector(first.token());
+            else writes.begin(second, List.of(code));
+            var other = writes.claim("https://crm.example|other-org", List.of(code), false);
+            assertThat(other.needsReadBack()).isEmpty();
+            jdbc.update("update plm_crm_ordinary_sku_write set lease_until=clock_timestamp() - interval '1 second'");
+            var restarted = new CrmSkuWriteCoordinator(jdbc);
+            var retry = restarted.claim(organization, List.of(code), false);
+            assertThat(retry.needsReadBack()).containsExactly(code);
+            assertThatThrownBy(() -> restarted.begin(retry, List.of(code))).hasMessageContaining("许可已失效");
+            restarted.release(retry.token());
+            assertThat(restarted.confirmAbsent(organization, code)).isTrue();
+            var allowed = restarted.claim(organization, List.of(code), true);
+            restarted.beginConnector(allowed.token());
+            restarted.finishConnector(allowed.token(), true);
+            assertThat(restarted.claim(organization, List.of(code), false).needsReadBack()).isEmpty();
+        } finally {
+            executor.shutdownNow();
+            admin.execute("drop schema " + schema + " cascade");
+        }
+    }
+
     @Test void capturesAdoptionAndOnlyReleasedModelSkusAndPersistsStableExternalIds() throws Exception {
         String schema="catalog_"+UUID.randomUUID().toString().replace("-","");
         String url=System.getenv("PLM_CRM_CATALOG_TEST_URL");
@@ -72,8 +189,10 @@ class CrmCatalogPostgresTest {
                     insert into plm_phone_brand(id,name) values(1,'Apple');
                     insert into plm_code_item(code_item_id,code_type,code_value) values(101,'phone_model','0121'),(102,'phone_model','0122');
                     insert into plm_phone_model_member(id,code_item_id,brand_id,model_name) values(11,101,1,'A'),(22,102,1,'B');
-                    insert into plm_product(product_id,product_type,status,product_name,product_code,product_specific_code,sales_status)
-                      values(35,'product_line','released','示例产品','MBA','BA','on_sale');
+                    insert into plm_product(product_id,product_type,development_mode,status,product_name,product_code,product_specific_code,sales_status)
+                      values(35,'product_line','launch_v1','archived','示例产品','MBA','BA','on_sale');
+                    insert into plm_product_development_state(product_id,data)
+                      values(35,'{"launched":{"releaseId":"release-35"},"currentReleaseId":"release-35","revision":{}}');
                     insert into plm_product(product_id,parent_product_id,product_type,status,phone_model_member_id)
                       values(99,35,'model_variant','released',22);
                     insert into plm_product(product_id,parent_product_id,product_type,status,finished_product_code,phone_model_member_id,
@@ -95,7 +214,8 @@ class CrmCatalogPostgresTest {
                     .put("productId","crm-product").put("productSeriesId","crm-series").put("publication","UNKNOWN"));
             var access = mock(PilotAccessService.class);
             when(access.visibleSqlClause("product","s.product_id")).thenReturn("true");
-            var bindingWorkflow = new CrmCatalogWorkflow(bindingCrm,store,data,json);
+            var bindingWorkflow = new CrmCatalogWorkflow(bindingCrm,store,data,json,new CrmSkuWriteCoordinator(jdbc),
+                    new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator(jdbc,json));
             var service = new CrmCatalogService(bindingCrm,data,store,bindingWorkflow,access,json);
             var bindingInput = json.createObjectNode().put("action","UPDATE").put("requestId","bind-test")
                     .put("existingCrmProductId","crm-product");
@@ -119,9 +239,11 @@ class CrmCatalogPostgresTest {
             assertThat(store.modelsToSync()).containsExactly(new CrmCatalogStore.PendingModel(35,22,3));
 
             var line=data.product(35);
+            assertThat(line.launched()).isTrue();
             var sku=data.skus(line,null,null,"").get(0);
             assertThat(sku.phoneCode()).isEqualTo("0122");
             assertThat(sku.itemCode()).isEqualTo("NBA4030012201");
+            assertThat(data.connectorSku(line,230,"NBA4030012201").itemCode()).isEqualTo("NBA4030012201");
             assertThat(data.ordinaryMolds(35,sku)).extracting(CrmCatalogData.Mold::id).containsExactly(90L);
             store.ordinary(35,230);
             assertThat(store.legacySkuId("230")).isNull();
@@ -181,7 +303,8 @@ class CrmCatalogPostgresTest {
                     .put("itemCode",sharedCode).put("moldStatus","1");
             when(crm.sync(any())).thenReturn(response);
 
-            new CrmCatalogWorkflow(crm,store,data,json).run(job);
+            new CrmCatalogWorkflow(crm,store,data,json,new CrmSkuWriteCoordinator(jdbc),
+                    new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator(jdbc,json)).run(job);
 
             var update=ArgumentCaptor.forClass(ObjectNode.class);
             verify(crm).sync(update.capture());
@@ -197,6 +320,9 @@ class CrmCatalogPostgresTest {
                             .containsEntry("itemCode",sharedCode).containsEntry("moldStatus","1"));
             jdbc.update("update plm_mold_entity_code_mapping set status='inactive' where mapping_code_id=20");
             assertThat(data.mappingMolds(7)).isEmpty();
+
+            var publish = json.createObjectNode().put("action","PUBLISH").put("requestId","archived-line-publish");
+            assertThat(service.submit(35,publish)).containsKey("jobId");
         } finally {
             admin.execute("drop schema "+schema+" cascade");
         }

@@ -1,7 +1,12 @@
 package com.yuewei.plm.module.integration.crm.productlisting;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yuewei.plm.module.integration.crm.catalog.CrmCatalogProperties;
+import jakarta.annotation.PreDestroy;
 import java.util.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -9,52 +14,87 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import static com.yuewei.plm.module.partner.PartnerValues.*;
 
-/** No production client is registered until the CRM contract is approved. */
 @Component
+@Slf4j
 public class CrmProductListingWorker {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
+    private final CrmCatalogProperties catalogProperties;
     private final CrmProductListingProperties properties;
     private final List<CrmProductListingClient> clients;
+    private final AtomicBoolean running = new AtomicBoolean();
+    private final java.util.concurrent.ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "plm-crm-partner-listing");
+        thread.setDaemon(true);
+        return thread;
+    });
 
-    public CrmProductListingWorker(JdbcTemplate jdbc,ObjectMapper json,PlatformTransactionManager transactions,
-                                  CrmProductListingProperties properties,List<CrmProductListingClient> clients) {
-        this.jdbc=jdbc;this.json=json;this.tx=new TransactionTemplate(transactions);this.properties=properties;this.clients=clients;
+    public CrmProductListingWorker(JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager transactions,
+                                   CrmCatalogProperties catalogProperties, CrmProductListingProperties properties,
+                                   List<CrmProductListingClient> clients) {
+        this.jdbc = jdbc;
+        this.json = json;
+        this.tx = new TransactionTemplate(transactions);
+        this.catalogProperties = catalogProperties;
+        this.properties = properties;
+        this.clients = clients;
     }
 
     @Scheduled(fixedDelayString="${plm.integrations.crm.product-listing.poll-ms:10000}")
+    void poll() {
+        if (!catalogProperties.isEnabled() || !running.compareAndSet(false, true)) return;
+        executor.execute(() -> {
+            try {
+                tick();
+            } catch (RuntimeException failure) {
+                log.warn("合作商品 CRM 推送任务暂未继续，type={}", failure.getClass().getSimpleName());
+            } finally {
+                running.set(false);
+            }
+        });
+    }
+
+    @PreDestroy
+    void stop() { executor.shutdownNow(); }
+
     public void tick() {
-        if(!properties.isEnabled()||clients.size()!=1||!clients.get(0).ready())return;
+        if (!catalogProperties.isEnabled() || clients.size() != 1 || !clients.get(0).ready()) return;
         var task=claim();if(task==null)return;
         long id=number(task.get("task_id"));String token=text(task.get("lease_token"));
-        var snapshot=decode(json,task.get("snapshot"));String key="plm-listing:"+task.get("listing_id")+":"+task.get("snapshot_version");
+        var snapshot=decode(json,task.get("snapshot"));
+        var delivery = new CrmProductListingClient.Delivery(id, number(task.get("product_id")));
+        var client = clients.get(0);
         boolean retry=false;
         try {
-            if(!sourcesUnchanged(task,snapshot)) { fail(id,token,false,"SOURCE_CHANGED");return; }
+            if(!sourcesUnchanged(task,snapshot)) { sourceChanged(id,token);return; }
             String crmId=text(task.get("crm_product_id"));
+            if(snapshot.containsKey("publication")) {
+                if(renew(id,token)) publish(task, snapshot, delivery, client, crmId, token);
+                return;
+            }
             if(crmId.isEmpty()) {
                 if(!renew(id,token))return;
-                crmId=externalId(clients.get(0).upsertProduct(map(snapshot.get("product")),key+":product"));
+                crmId=externalId(client.upsertProduct(delivery,map(snapshot.get("product"))));
                 if(jdbc.update("update plm_crm_listing_task set crm_product_id=?,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing'",crmId,id,token)!=1)return;
             }
             for(var sku:maps(snapshot.get("skus"))) {
                 long skuId=number(sku.get("internalSkuId"));
                 if(Boolean.TRUE.equals(jdbc.queryForObject("select status='synced' or (status='failed' and error_code='CRM_REJECTED') from plm_crm_listing_sku where task_id=? and internal_sku_id=?",Boolean.class,id,skuId)))continue;
-                if(!sourcesUnchanged(task,snapshot)) { fail(id,token,false,"SOURCE_CHANGED");return; }
+                if(!sourcesUnchanged(task,snapshot)) { sourceChanged(id,token);return; }
                 if(!renew(id,token))return;
                 try {
-                    String remote=externalId(clients.get(0).upsertSku(crmId,sku,key+":sku:"+skuId));
-                    skuResult(id,token,skuId,"synced",remote,"");
+                    var receipt=client.upsertSku(delivery,crmId,sku);
+                    skuResult(id,token,skuId,"synced",externalId(receipt.crmSkuId()),receipt.listed(),"","");
                 } catch(RuntimeException e) {
                     boolean transientFailure=!(e instanceof CrmProductListingClient.DeliveryException d)||d.retryable();retry|=transientFailure;
-                    skuResult(id,token,skuId,"failed",null,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED");
+                    skuResult(id,token,skuId,"failed",null,false,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED",deliveryMessage(e));
                 }
             }
             finish(id,token,retry);
         } catch(RuntimeException e) {
             boolean transientFailure=!(e instanceof CrmProductListingClient.DeliveryException d)||d.retryable();
-            fail(id,token,transientFailure,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED");
+            fail(id,token,transientFailure,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED",deliveryMessage(e));
         }
     }
 
@@ -62,10 +102,20 @@ public class CrmProductListingWorker {
         return tx.execute(s->{
             // Recover crashed leases using the original task and remote idempotency keys.
             jdbc.update("update plm_crm_listing_task set status=case when attempts>=? then 'failed' else 'pending' end,lease_token=null,lease_until=null,error_code='LEASE_EXPIRED',error_message='投递结果待核对',updated_at=now() where status='processing' and lease_until<now()",maxAttempts());
-            var rows=jdbc.queryForList("select task_id from plm_crm_listing_task where status='pending' and next_attempt_at<=now() order by task_id for update skip locked limit 1");
+            var rows=jdbc.queryForList("""
+                    select t.task_id from plm_crm_listing_task t join plm_partner_record p on p.record_id=t.product_id
+                    where t.status='pending' and t.next_attempt_at<=now()
+                      and not exists(select 1 from plm_crm_listing_task busy where busy.product_id=t.product_id and busy.status='processing')
+                    order by t.task_id limit 1 for update of p,t skip locked
+                    """);
             if(rows.isEmpty())return null;long id=number(rows.get(0).get("task_id"));
             String token=UUID.randomUUID().toString();
-            return jdbc.queryForMap("update plm_crm_listing_task set status='processing',attempts=attempts+1,lease_token=?::uuid,lease_until=now()+interval '5 minutes',updated_at=now() where task_id=? returning task_id,listing_id,snapshot_version,snapshot::text,lease_token,crm_product_id",token,id);
+            return jdbc.queryForList("""
+                    update plm_crm_listing_task t set status='processing',attempts=attempts+1,lease_token=?::uuid,
+                        lease_until=now()+interval '5 minutes',updated_at=now() where t.task_id=?
+                      and not exists(select 1 from plm_crm_listing_task busy where busy.product_id=t.product_id and busy.status='processing')
+                    returning task_id,listing_id,product_id,snapshot::text,lease_token,crm_product_id
+                    """,token,id).stream().findFirst().orElse(null);
         });
     }
     private int maxAttempts() { return Math.max(1,Math.min(10,properties.getMaxAttempts())); }
@@ -73,11 +123,12 @@ public class CrmProductListingWorker {
     private String externalId(String id) { require(id!=null&&!id.isBlank()&&id.length()<=255,"CRM 未返回有效标识");return id; }
 
     private boolean sourcesUnchanged(Map<String,Object> task,Map<String,Object> snapshot) {
-        if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record l join plm_partner_record p on p.record_id=l.parent_record_id where l.record_id=? and l.deleted_flag=0 and l.status='not_connected' and p.deleted_flag=0 and p.status<>'inactive' and l.version=? and p.version=?)",Boolean.class,number(task.get("listing_id")),number(snapshot.get("listingVersion")),number(snapshot.get("productVersion")))))return false;
+        if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record l join plm_partner_record p on p.record_id=l.parent_record_id where l.record_id=? and l.deleted_flag=0 and (l.status='not_connected' or (? and l.status='listed')) and p.deleted_flag=0 and p.status<>'inactive' and l.version=? and p.version=?)",Boolean.class,number(task.get("listing_id")),snapshot.containsKey("publication"),number(snapshot.get("listingVersion")),number(snapshot.get("productVersion")))))return false;
         for(var sku:maps(snapshot.get("skus"))) {
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active' and master_data_version=?)",Boolean.class,number(sku.get("internalSkuId")),number(sku.get("masterDataVersion")))))return false;
             if(!jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",number(sku.get("internalSkuId"))).isEmpty())return false;
-            if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0 and c.code_value=?)",Boolean.class,number(sku.get("phoneModelId")),text(sku.get("phoneModelCode")))))return false;
+            long phoneId=number(sku.get("phoneModelId"));
+            if(phoneId>0&&!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0 and c.code_value=?)",Boolean.class,phoneId,text(sku.get("phoneModelCode")))))return false;
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where spec_id=? and record_id=? and deleted_flag=0 and data->>'internalSkuId'=?)",Boolean.class,number(sku.get("specId")),number(map(snapshot.get("product")).get("productId")),text(sku.get("internalSkuId")))))return false;
             var evidence=map(sku.get("evidence"));
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record where record_id=? and kind='inspection' and status='signed' and deleted_flag=0 and data->>'basisHash'=? and jsonb_exists(data,'referenceSample'))",Boolean.class,number(evidence.get("inspectionId")),text(evidence.get("inspectionHash")))))return false;
@@ -89,11 +140,63 @@ public class CrmProductListingWorker {
         for(var photo:maps(map(snapshot.get("product")).get("photos")))if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_attachment where attachment_id=? and deleted_flag=0 and version_no=? and checksum is not distinct from ?)",Boolean.class,number(photo.get("id")),text(photo.get("version")),photo.get("checksum"))))return false;
         return true;
     }
-    private void skuResult(long id,String token,long sku,String status,String remote,String code) {
-        jdbc.update("update plm_crm_listing_sku set status=?,crm_sku_id=coalesce(?,crm_sku_id),error_code=?,error_message=?,updated_at=now() where task_id=? and internal_sku_id=? and exists(select 1 from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')",status,remote,code,code.isEmpty()?"":"CRM 未确认接收，请核对或重试",id,sku,id,token);
+
+    private void publish(Map<String,Object> task, Map<String,Object> snapshot, CrmProductListingClient.Delivery delivery,
+                         CrmProductListingClient client, String crmId, String token) {
+        var skus = maps(snapshot.get("skus"));
+        var publication = json.convertValue(snapshot.get("publication"), CrmListingPublication.class);
+        var receipt = client.publish(delivery,map(snapshot.get("product")),skus,publication,crmId);
+        long id = delivery.taskId();
+        String productId = externalId(receipt.crmProductId());
+        boolean listed = skus.stream().allMatch(sku -> {
+            var acknowledged = receipt.skus().get(number(sku.get("internalSkuId")));
+            return acknowledged != null && acknowledged.listed();
+        });
+        tx.executeWithoutResult(transaction -> {
+            if(jdbc.update("update plm_crm_listing_task set crm_product_id=?,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing'",productId,id,token)!=1)return;
+            var publishedSkus = new LinkedHashMap<String,Object>();
+            for(var sku : skus) {
+                long skuId = number(sku.get("internalSkuId"));
+                var remote = receipt.skus().get(skuId);
+                if(remote==null) continue;
+                skuResult(id,token,skuId,"synced",externalId(remote.crmSkuId()),listed,"","");
+                publishedSkus.put(Long.toString(skuId),Map.of("phoneModelId",number(sku.get("phoneModelId")),
+                        "modelName",text(sku.get("phoneModelName")),"phoneModelCode",text(sku.get("phoneModelCode")),
+                        "color",text(sku.get("color"))));
+            }
+            if(!listed) {
+                fail(id,token,true,"CRM_PUBLICATION_PENDING","CRM 已接收，等待商城确认发布");
+                return;
+            }
+            int updated = jdbc.update("""
+                    update plm_partner_record set status='listed', version=version+1, updated_at=now(),
+                       data=data||jsonb_build_object('status','listed','channel','CRM','reason','CRM 已确认上架',
+                         'publishedSkus',coalesce(data->'publishedSkus','{}'::jsonb)||cast(? as jsonb))
+                     where record_id=? and kind='listing' and deleted_flag=0 and version=? and status in ('not_connected','listed')
+                    """,encode(json,publishedSkus),number(task.get("listing_id")),number(snapshot.get("listingVersion")));
+            if (updated != 1) {
+                fail(id,token,false,"SOURCE_CHANGED","CRM 已确认上架，PLM 上架资料在提交期间有变更，请重新确认");
+                return;
+            }
+            finish(id,token,false);
+        });
     }
-    private void fail(long id,String token,boolean retry,String code) {
-        jdbc.update("update plm_crm_listing_task t set status=case when ? and attempts<? then 'pending' when exists(select 1 from plm_crm_listing_sku s where s.task_id=t.task_id and s.status='synced') then 'partial' else 'failed' end,next_attempt_at=now()+least(900,30*attempts)*interval '1 second',error_code=?,error_message=?,lease_token=null,lease_until=null,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing'",retry,maxAttempts(),code,code.equals("SOURCE_CHANGED")?"资料或质检依据已变化，请重新确认":"CRM 未确认接收，请核对或重试",id,token);
+    private static String deliveryMessage(RuntimeException failure) {
+        return failure instanceof CrmProductListingClient.DeliveryException ? failure.getMessage() : "CRM 未确认接收，请核对或重试";
+    }
+    private void skuResult(long id,String token,long sku,String status,String remote,boolean listed,String code,String message) {
+        jdbc.update("update plm_crm_listing_sku set status=?,crm_sku_id=coalesce(?,crm_sku_id),listing_status=case when ? then 'listed' else listing_status end,error_code=?,error_message=?,updated_at=now() where task_id=? and internal_sku_id=? and exists(select 1 from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')",status,remote,listed,code,message,id,sku,id,token);
+    }
+    private void sourceChanged(long id,String token) {
+        fail(id,token,false,"SOURCE_CHANGED","资料或质检依据已变化，请重新确认");
+    }
+    private void fail(long id,String token,boolean retry,String code,String message) {
+        tx.executeWithoutResult(transaction -> {
+            var state=jdbc.queryForList("update plm_crm_listing_task t set status=case when ? and attempts<? then 'pending' when exists(select 1 from plm_crm_listing_sku s where s.task_id=t.task_id and s.status='synced') then 'partial' else 'failed' end,next_attempt_at=now()+least(900,30*attempts)*interval '1 second',error_code=?,error_message=?,lease_token=null,lease_until=null,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing' returning status",retry,maxAttempts(),code,message,id,token);
+            if(!state.isEmpty()&&!"pending".equals(state.get(0).get("status"))) {
+                jdbc.update("update plm_crm_listing_sku set listing_status='listing_failed',status=case when status='synced' then status else 'failed' end,error_code=?,error_message=?,updated_at=now() where task_id=? and listing_status='listing'",code,message,id);
+            }
+        });
     }
     private void finish(long id,String token,boolean retry) {
         jdbc.update("update plm_crm_listing_task t set status=case when not exists(select 1 from plm_crm_listing_sku s where s.task_id=t.task_id and s.status<>'synced') then 'synced' when ? and attempts<? then 'pending' when exists(select 1 from plm_crm_listing_sku s where s.task_id=t.task_id and s.status='synced') then 'partial' else 'failed' end,next_attempt_at=now()+least(900,30*attempts)*interval '1 second',error_code='',error_message='',lease_token=null,lease_until=null,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing'",retry,maxAttempts(),id,token);

@@ -13,6 +13,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -25,12 +26,25 @@ class CrmCatalogWorkflowTest {
     private final CrmCatalogClient crm = mock(CrmCatalogClient.class);
     private final CrmCatalogStore store = mock(CrmCatalogStore.class);
     private final CrmCatalogData data = mock(CrmCatalogData.class);
-    private final CrmCatalogWorkflow workflow = new CrmCatalogWorkflow(crm,store,data,json);
+    private final CrmSkuWriteCoordinator writes = mock(CrmSkuWriteCoordinator.class);
+    private final com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator externalSync =
+            mock(com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.class);
+    private final CrmSkuWriteCoordinator.Lease lease = new CrmSkuWriteCoordinator.Lease(UUID.randomUUID(), Set.of());
+    private final CrmCatalogWorkflow workflow = new CrmCatalogWorkflow(crm,store,data,json,writes,externalSync);
     private final CrmCatalogData.Product product = new CrmCatalogData.Product(35,"亮甲 2.0","MBA","BA",true,true);
 
     @BeforeEach void setup() {
         when(data.product(35)).thenReturn(product);
         when(data.ordinaryMolds(eq(35L),any())).thenReturn(List.of());
+        when(writes.claim(anyString(), any(), eq(false))).thenReturn(lease);
+        when(externalSync.claim(any())).thenAnswer(invocation -> Map.of(
+                "claimed", true, "status", "in_progress", "leaseToken", UUID.randomUUID().toString()));
+        when(externalSync.complete(any())).thenReturn(Map.of("recorded", true, "status", "completed"));
+        when(crm.target()).thenReturn("https://crm.example");
+        when(crm.skuPage("series","",1)).thenReturn(read("{\"total\":0,\"records\":[]}"));
+        when(crm.colorTranslationsByCode()).thenReturn(Map.of(
+                "01", new CrmCatalogClient.ColorTranslations("Black", "Negro"),
+                "02", new CrmCatalogClient.ColorTranslations("Clear", "Transparente")));
         when(crm.catalog()).thenReturn(read("""
                 [{"id":"template","kind":"SPEC_TEMPLATE","sales":{"mold":true}}]
                 """));
@@ -39,7 +53,8 @@ class CrmCatalogWorkflowTest {
                  {"id":"phone-2","phoneBrandId":"brand-1","modelCode":"1122","status":"ACTIVE"}]
                 """));
         when(crm.series("series")).thenReturn(read("""
-                {"seriesNameZh":"亮甲 2.0","seriesCode":"NBA4030","catalogConfig":{"sales":{"mold":true}}}
+                {"id":"series","organizationId":"org","seriesNameZh":"亮甲 2.0","seriesCode":"NBA4030",
+                 "catalogConfig":{"sales":{"mold":true}}}
                 """));
     }
 
@@ -48,10 +63,11 @@ class CrmCatalogWorkflowTest {
         var service = newProductService();
         when(data.skus(product,null,null," and true")).thenReturn(List.of(sku));
         when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
-        when(crm.result(35)).thenReturn(json.nullNode());
+        var productOnly = result("UNPUBLISHED","SYNCED");
+        when(crm.result(35)).thenReturn(json.nullNode(), productOnly);
         var result = result("PUBLISHED","SYNCED",sku);
         ((ObjectNode)result.path("skus").get(0)).put("moldStatus","2");
-        when(crm.sync(any())).thenReturn(result);
+        when(crm.sync(any())).thenReturn(productOnly, result);
         service.submit(35, (ObjectNode) read("""
                 {"requestId":"launch-details","action":"PUBLISH","createProduct":true,"name":" 保护壳 ",
                   "seriesNameEn":"Phone case","seriesNameEs":"Funda","descriptionZh":"中文说明",
@@ -65,7 +81,8 @@ class CrmCatalogWorkflowTest {
         var job = job("PUBLISH",queued.getValue().toString());
         workflow.run(job);
         var captor = ArgumentCaptor.forClass(ObjectNode.class);
-        verify(crm).sync(captor.capture());
+        verify(crm,times(2)).sync(captor.capture());
+        assertThat(captor.getAllValues().get(0).has("skus")).isFalse();
         var sent = captor.getValue();
         assertThat(sent.path("action").asText()).isEqualTo("PUBLISH");
         assertThat(sent.path("externalProductId").asText()).isEqualTo("35");
@@ -81,11 +98,38 @@ class CrmCatalogWorkflowTest {
         assertThat(sent.at("/catalog/sales/orderModes")).isEqualTo(read("[\"NO_PRINT\",\"PC_PRINT_X2\"]"));
         assertThat(sent.at("/skus/0/phoneModelId").asText()).isEqualTo("phone-2");
         assertThat(sent.at("/skus/0/itemCode").asText()).isEqualTo("NBA4030112201");
+        assertThat(sent.at("/skus/0/colorCode").asText()).isEqualTo("01");
+        assertThat(sent.at("/skus/0/colorNameZh").asText()).isEqualTo("黑色");
+        assertThat(sent.at("/skus/0/colorNameEn").asText()).isEqualTo("Black");
+        assertThat(sent.at("/skus/0/colorNameEs").asText()).isEqualTo("Negro");
         assertThat(sent.at("/skus/0/basePrice").isIntegralNumber()).isTrue();
         assertThat(sent.at("/skus/0/basePrice").asInt()).isZero();
         assertThat(sent.at("/skus/0/moldStatus").asText()).isEqualTo("2");
         verify(store).receipt(35,new CrmCatalogReceipt("230","crm-230","NBA4030112201",null,"2",true));
         verify(store).complete(job,result,true);
+    }
+
+    @Test void missingCrmTranslationStopsCreationAndRetryReadsTheUpdatedColor() {
+        var sku = sku(230, 22, "1122", "01");
+        when(data.skus(product, null, 22L, "")).thenReturn(List.of(sku));
+        when(crm.result(35)).thenReturn(result("PUBLISHED", "SYNCED"));
+        when(crm.colorTranslationsByCode()).thenReturn(
+                Map.of("01", new CrmCatalogClient.ColorTranslations("Black", "")),
+                Map.of("01", new CrmCatalogClient.ColorTranslations("Black", "Negro")));
+        var done = result("PUBLISHED", "SYNCED", sku);
+        when(crm.sync(any())).thenReturn(done);
+        var job = job("MODEL", "{\"phoneId\":22,\"revision\":3}");
+
+        assertThatThrownBy(() -> workflow.run(job)).hasMessageContaining("CRM 颜色编码 01 的英文和西语名称");
+        verify(crm, never()).sync(any());
+        verify(writes, never()).begin(any(), any());
+
+        workflow.run(job);
+
+        verify(crm, times(2)).colorTranslationsByCode();
+        verify(crm).sync(argThat(value -> value instanceof JsonNode row
+                && row.at("/skus/0/colorNameEs").asText().equals("Negro")));
+        verify(store).complete(job, done, true);
     }
 
     @Test void printingOrderModesRequirePrintingSupportWhenCreatingProduct() {
@@ -161,32 +205,94 @@ class CrmCatalogWorkflowTest {
         verify(store).complete(job,published,true);
     }
 
-    @Test void existingDingTalkSkuRequiresAnExplicitBindingAndKeepsItsIdentity() {
+    @Test void existingDingTalkSkuIsBoundWithoutResettingItsMoldStatus() {
         var sku = sku(230,22,"1122","01");
         when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
         when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED"));
         when(crm.skuPage("series","",1)).thenReturn(read("""
-                {"total":1,"records":[{"id":"crm-230","itemCode":"NBA4030112201","phoneModelId":"phone-2"}]}
+                {"total":1,"records":[{"id":"crm-230","itemCode":"NBA4030112201","phoneModelId":"phone-2",
+                  "organizationId":"org","productSeriesId":"series","colorShortCode":"01","moldStatus":"1"}]}
                 """));
-        var unconfirmed = job("UPDATE", """
+        var job = job("UPDATE", """
                 {"skus":[{"skuId":230,"itemCode":"NBA4030112201"}],"mappingIds":[]}
                 """);
-        assertThatThrownBy(() -> workflow.run(unconfirmed)).isInstanceOf(BusinessException.class)
-                .hasMessageContaining("显式绑定该 SKU");
-        verify(crm,never()).sync(any());
-
         var done = result("PUBLISHED","SYNCED",sku);
         when(crm.sync(any())).thenReturn(done);
-        var confirmed = job("UPDATE", """
-                {"skus":[{"skuId":230,"itemCode":"NBA4030112201","crmSkuId":"crm-230"}],"mappingIds":[]}
-                """);
-        workflow.run(confirmed);
+        workflow.run(job);
         var bind = ArgumentCaptor.forClass(ObjectNode.class);
         verify(crm).bindSkus(bind.capture());
         assertThat(bind.getValue().at("/mappings/0/crmSkuId").asText()).isEqualTo("crm-230");
         assertThat(bind.getValue().at("/mappings/0/externalSkuId").asText()).isEqualTo("230");
         verify(crm,never()).legacySku(any());
-        verify(store).complete(confirmed,done,true);
+        verify(crm,never()).colorTranslationsByCode();
+        verify(crm).sync(argThat(value -> value instanceof JsonNode row && row.at("/skus/0/moldStatus").isMissingNode()
+                && row.at("/skus/0/basePrice").isMissingNode() && row.at("/skus/0/colorNameEn").isMissingNode()
+                && row.at("/skus/0/colorNameEs").isMissingNode()));
+        verify(writes, never()).begin(any(), any());
+        verify(store).complete(job,done,true);
+    }
+
+    @Test void ambiguousOrConflictingDingTalkSkusDoNotBindOrCreate() {
+        var sku = sku(230,22,"1122","01");
+        when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
+        when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED"));
+        var candidate = json.createObjectNode().put("id", "a").put("itemCode", sku.itemCode())
+                .put("phoneModelId", "phone-2").put("productSeriesId", "series").put("organizationId", "org")
+                .put("colorShortCode", "02");
+        var mismatch = json.createObjectNode().put("total", 1);
+        mismatch.putArray("records").add(candidate);
+        var duplicated = json.createObjectNode().put("total", 2);
+        duplicated.putArray("records").add(candidate).add(candidate.deepCopy().put("id", "b"));
+        when(crm.skuPage("series","",1)).thenReturn(mismatch, duplicated);
+        var job = job("UPDATE", "{\"skus\":[{\"skuId\":230,\"itemCode\":\"NBA4030112201\"}]}");
+        assertThatThrownBy(() -> workflow.run(job)).hasMessageContaining("颜色与 PLM 不一致");
+        assertThatThrownBy(() -> workflow.run(job)).hasMessageContaining("有多条候选");
+        verify(crm, never()).bindSkus(any());
+        verify(crm, never()).sync(any());
+    }
+
+    @Test void connectorWaitsForProductLinkAndUsesVerifiedSeriesEvenWithTheDirectoryWorkerDisabled() {
+        var sku = sku(230,22,"1122","01");
+        var connector = new DingTalkCrmSkuDelivery(crm, data, store, writes);
+        when(crm.configured()).thenReturn(true);
+        when(data.connectorSku(product, 230, sku.itemCode())).thenReturn(sku);
+        when(crm.result(35)).thenReturn(json.nullNode(), result("PUBLISHED","SYNCED"));
+        when(crm.models()).thenReturn(read("""
+                [{"id":"phone-2","phoneBrandId":"brand-1","modelCode":"1122","status":"ACTIVE",
+                  "modelName":"CRM canonical name","brandName":"Apple"}]
+                """));
+        when(writes.claim(eq("https://crm.example|org"), eq(List.of(sku.itemCode())), eq(true))).thenReturn(lease);
+
+        assertThat(connector.prepare(35, 230, sku.itemCode())).containsEntry("status", "waiting");
+        verify(writes, never()).claim(anyString(), any(), anyBoolean());
+        var prepared = connector.prepare(35, 230, sku.itemCode());
+        assertThat(prepared).containsEntry("status", "ready").containsEntry("seriesName", "亮甲 2.0")
+                .containsEntry("organizationId", "org").containsEntry("permit", lease.token());
+        assertThat((Map<?, ?>) prepared.get("payload")).isEqualTo(Map.of(
+                "itemCode", sku.itemCode(), "modelName", "CRM canonical name",
+                "brandName", "Apple", "productName", "亮甲 2.0", "colorName", "黑色"));
+        when(crm.models()).thenReturn(read("[]"));
+        var newModel = connector.prepare(35, 230, sku.itemCode());
+        assertThat(((Map<?, ?>) newModel.get("payload")).get("modelName")).isEqualTo(sku.phoneName());
+        verify(crm, never()).legacySku(any());
+        verify(crm, never()).sync(any());
+    }
+
+    @Test void plmFirstMeansTheConnectorChecksTheExistingSkuWithoutGettingAWritePermit() {
+        var sku = sku(230,22,"1122","01");
+        var connector = new DingTalkCrmSkuDelivery(crm, data, store, writes);
+        when(crm.configured()).thenReturn(true);
+        when(data.connectorSku(product, 230, sku.itemCode())).thenReturn(sku);
+        when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED",sku));
+        when(writes.claim(eq("https://crm.example|org"), eq(List.of(sku.itemCode())), eq(true))).thenReturn(lease);
+        when(crm.skuPage("series","",1)).thenReturn(read("""
+                {"total":1,"records":[{"id":"crm-230","itemCode":"NBA4030112201","phoneModelId":"phone-2",
+                  "organizationId":"org","productSeriesId":"series","colorCode":"01","moldStatus":"1"}]}
+                """));
+        assertThat(connector.prepare(35, 230, sku.itemCode())).containsEntry("status", "existing")
+                .containsEntry("skuId", "crm-230").doesNotContainKey("permit");
+        verify(writes).release(lease.token());
+        verify(writes, never()).beginConnector(any());
     }
 
     @Test void bindingRetryRecoversAnExistingCrmLinkWithoutWritingSkus() {
@@ -243,7 +349,7 @@ class CrmCatalogWorkflowTest {
         verify(store).finishModel(job,null);
     }
 
-    @Test void legacyUpsertReturningSomeoneElsesSkuRequiresExplicitBinding() {
+    @Test void legacyUpsertReturningSomeoneElsesSkuRequiresReview() {
         var sku=sku(230,22,"1122","01");
         when(data.skus(product,null,22L,"")).thenReturn(List.of(sku));
         when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED"));
@@ -253,9 +359,10 @@ class CrmCatalogWorkflowTest {
         when(crm.legacySku(any())).thenReturn(read("""
                 {"action":"UNCHANGED","skuId":"crm-230","modelId":"phone-2","itemCode":"NBA4030112201"}
                 """));
+        when(crm.sku("crm-230")).thenReturn(read("{\"productSeriesId\":\"other-series\"}"));
 
         assertThatThrownBy(() -> workflow.run(job("MODEL","{\"phoneId\":22,\"revision\":3}")))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("显式绑定");
+                .isInstanceOf(BusinessException.class).hasMessageContaining("属于其他商品");
         verify(store,never()).rememberLegacySku(anyString(),anyString());
         verify(crm,never()).bindSkus(any());
     }
@@ -288,7 +395,7 @@ class CrmCatalogWorkflowTest {
         var clearA=sku(103,11,"1121","02");
         var clearB=sku(104,22,"1122","02");
         var black = new CrmCatalogData.Mapping(7,"NBA4030J112101","precision",11,"1121","01",
-                List.of(101L,102L),List.of(11L,22L),List.of(90L),"standard");
+                List.of(101L,102L),List.of(22L,11L),List.of(90L),"standard");
         var clear = new CrmCatalogData.Mapping(8,"NBA4030J112102","precision",11,"1121","02",
                 List.of(103L,104L),List.of(11L,22L),List.of(90L),"standard");
         when(data.mappings(35)).thenReturn(List.of(black,clear));
@@ -303,9 +410,10 @@ class CrmCatalogWorkflowTest {
                     .put("skuId","crm-"+id).put("itemCode","CRM-"+id).put("moldStatus","2");
             withShared.withArray("skus").add(row.deepCopy().put("moldStatus","1"));
         }
-        when(crm.result(35)).thenReturn(json.nullNode(),prepared,batchCommitted);
+        var productOnly = result("UNPUBLISHED","SYNCED");
+        when(crm.result(35)).thenReturn(json.nullNode(),productOnly,prepared,batchCommitted);
         var published = withShared.deepCopy().put("publication","PUBLISHED");
-        when(crm.sync(any())).thenReturn(prepared,withShared,published);
+        when(crm.sync(any())).thenReturn(productOnly,prepared,withShared,published);
         when(store.style(35,"precision",11,"standard","J1121")).thenReturn(new CrmCatalogStore.Style(9,"style-9","J1121"));
         when(store.shared(eq(35L),any(),eq(7L),eq("black-1"))).thenReturn("shared-a");
         when(store.shared(eq(35L),any(),eq(7L),eq("black-2"))).thenReturn("shared-b");
@@ -340,6 +448,8 @@ class CrmCatalogWorkflowTest {
         assertThat(style.getAllValues()).extracting(row -> row.path("externalStyleId").asText())
                 .containsExactly("style-9","style-9");
         assertThat(style.getAllValues()).extracting(row -> row.path("status").asText()).containsExactly("INACTIVE","ACTIVE");
+        assertThat(style.getAllValues()).extracting(row -> row.path("displayName").asText())
+                .containsExactly("手机 1121/手机 1122 · J1121","手机 1121/手机 1122 · J1121");
         assertThat(style.getValue().path("phoneModelIds").size()).isEqualTo(2);
         var batch = ArgumentCaptor.forClass(ObjectNode.class);
         verify(crm).createBatch(batch.capture());
@@ -348,7 +458,7 @@ class CrmCatalogWorkflowTest {
             assertThat(row.path("basePrice").asInt()).isZero();
             assertThat(row.path("moldStatus").asText()).isEqualTo("2");
         });
-        verify(crm,times(batchReportsMoldStatus ? 3 : 4)).result(35);
+        verify(crm,times(batchReportsMoldStatus ? 4 : 5)).result(35);
         var sequence = inOrder(store,crm);
         sequence.verify(crm).createBatch(any());
         sequence.verify(store).receipt(35,new CrmCatalogReceipt("shared-a","crm-shared-a","CRM-shared-a",null,"2",true));
@@ -357,6 +467,70 @@ class CrmCatalogWorkflowTest {
                 && "1".equals(body.at("/skus/0/moldStatus").asText())));
         sequence.verify(store,atLeastOnce()).receipt(35,new CrmCatalogReceipt("shared-a","crm-shared-a","CRM-shared-a",null,"1",true));
         verify(store).complete(job,published,true);
+        var externalClaims = ArgumentCaptor.forClass(
+                com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.ClaimRequest.class);
+        verify(externalSync,atLeastOnce()).claim(externalClaims.capture());
+        var statusClaims = externalClaims.getAllValues().stream()
+                .filter(claim -> "sku_mold_status".equals(claim.entityType())).toList();
+        assertThat(statusClaims).extracting(
+                com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator.ClaimRequest::entityCode)
+                .contains("35|1121","35|1122");
+        assertThat(statusClaims).allSatisfy(claim -> {
+            assertThat(claim.identity().has("moldStatus")).isFalse();
+            assertThat(claim.requestPayload().path("moldStatus").asText()).isEqualTo("1");
+        });
+    }
+
+    @Test void resyncRenamesExistingSharedSkusEvenWhenTheStyleWasAlreadyRenamed() {
+        var black = new CrmCatalogData.Mapping(7,"NBA4030J112101","precision",11,"1121","01",
+                List.of(101L,102L),List.of(11L,22L),List.of(90L),"standard");
+        var clear = new CrmCatalogData.Mapping(8,"NBA4030J112102","precision",11,"1121","02",
+                List.of(103L,104L),List.of(11L,22L),List.of(90L),"standard");
+        when(data.mappings(35)).thenReturn(List.of(black,clear));
+        when(data.skus(product,null,null,"")).thenReturn(List.of(
+                sku(101,11,"1121","01"),sku(102,22,"1122","01"),sku(103,11,"1121","02"),sku(104,22,"1122","02")));
+        String displayName = "手机 1121/手机 1122 · J1121";
+        var remote = result("PUBLISHED","SYNCED");
+        var remoteStyle = remote.withArray("styles").addObject().put("externalStyleId","style-9").put("status","ACTIVE")
+                .put("revision",2).put("displayName",displayName);
+        remoteStyle.putArray("phoneModelIds").add("phone-1").add("phone-2");
+        for (String id : List.of("shared-a","shared-b","shared-c")) {
+            remote.withArray("skus").addObject().put("externalSkuId",id).put("externalStyleId","style-9")
+                    .put("skuId","crm-"+id).put("itemCode","CRM-"+id).put("moldStatus","1");
+        }
+        when(crm.result(35)).thenReturn(remote);
+        when(crm.sync(any())).thenReturn(remote);
+        when(store.style(35,"precision",11,"standard","J1121")).thenReturn(new CrmCatalogStore.Style(9,"style-9","J1121-9"));
+        when(store.styleMappings(9)).thenReturn(List.of(7L,8L));
+        when(store.shared(eq(35L),any(),eq(7L),eq("black-1"))).thenReturn("shared-a");
+        when(crm.previewStyle(any())).thenReturn(read("{\"previewFingerprint\":\"style-proof\"}"));
+        when(crm.saveStyle(any())).thenReturn(read("{\"styleId\":\"crm-style\",\"revision\":2}"));
+        when(crm.sources(35,"style-9")).thenReturn(read("""
+                [{"specificationKey":"black-1","sources":[{"externalSkuId":"101"}]}]
+                """));
+        when(crm.previewBatch(any())).thenReturn(read("{\"previewFingerprint\":\"sku-proof\"}"));
+        when(crm.createBatch(any())).thenReturn(read("""
+                {"skus":[{"externalSkuId":"shared-a","crmSkuId":"crm-shared-a","itemCode":"CRM-shared-a",
+                          "result":"REUSED","moldStatus":"1"}]}
+                """));
+        when(crm.skuPage("series","",1)).thenReturn(read("""
+                {"total":4,"records":[
+                  {"id":"crm-shared-a","productStyleId":"crm-style","productName":"亮甲 2.0 · J1121"},
+                  {"id":"crm-shared-b","productStyleId":"crm-style","productName":"亮甲 2.0 · J1121"},
+                  {"id":"crm-shared-c","productStyleId":"crm-style","productName":"手机 1121/手机 1122 · J1121"},
+                  {"id":"another-style-sku","productStyleId":"another-style","productName":"其他款"}]}
+                """));
+
+        workflow.run(job("UPDATE","{\"mappingIds\":[7]}"));
+
+        var style = ArgumentCaptor.forClass(ObjectNode.class);
+        verify(crm).saveStyle(style.capture());
+        assertThat(style.getValue().path("displayName").asText()).isEqualTo(displayName);
+        assertThat(style.getValue().path("modelSegment").asText()).isEqualTo("J1121-9");
+        var expected = json.createArrayNode();
+        expected.addObject().put("externalSkuId","shared-a").put("productName",displayName);
+        expected.addObject().put("externalSkuId","shared-b").put("productName",displayName);
+        verify(crm).sync(argThat(body -> body instanceof JsonNode row && expected.equals(row.path("skus"))));
     }
 
     @Test void retryRestoresAnAlreadyMoldedSharedReceiptBeforeAnyNewWrite() {
@@ -415,9 +589,10 @@ class CrmCatalogWorkflowTest {
     @Test void crmAcceptingARecordDoesNotMarkShopAsPublished() {
         var sku=sku(230,22,"1122","01");
         when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
-        when(crm.result(35)).thenReturn(json.nullNode());
+        var productOnly = result("UNPUBLISHED","SYNCED");
+        when(crm.result(35)).thenReturn(json.nullNode(), productOnly);
         var pending = result("UNKNOWN","FAILED",sku);
-        when(crm.sync(any())).thenReturn(pending);
+        when(crm.sync(any())).thenReturn(productOnly, pending);
         var job=job("PUBLISH","{\"createProduct\":true,\"skus\":[{\"skuId\":230,\"itemCode\":\"NBA4030112201\"}]}");
         workflow.run(job);
         verify(store).complete(job,pending,false);

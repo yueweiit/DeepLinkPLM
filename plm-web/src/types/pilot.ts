@@ -8,6 +8,7 @@ export const pilotPermissionNames: Record<string, string> = {
   'partner:view': '查看合作产品',
   'partner:write': '维护合作产品',
   'partner:listing': '确认合作产品上架',
+  'partner:listing:crm-push': '推送合作产品到 CRM',
   'partner:delivery': '办理合作产品交付',
   'samples:write': '办理样品',
   'samples:view-all': '查看全部样品',

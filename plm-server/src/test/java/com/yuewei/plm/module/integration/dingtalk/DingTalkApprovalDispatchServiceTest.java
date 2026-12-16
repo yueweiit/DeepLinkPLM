@@ -66,7 +66,8 @@ class DingTalkApprovalDispatchServiceTest {
               "form": {
                 "parentProductId": 1,
                 "tipo": "Fantasia Case",
-                "model": "HR X8D",
+                "Modelos型号": "Honor X8d",
+                "Selle en el molde模具印字": "HR X8D",
                 "generatedCode": "MFA101291"
               }
             }
@@ -77,6 +78,8 @@ class DingTalkApprovalDispatchServiceTest {
         ArgumentCaptor<DingTalkModelVariantReceiveDTO> captor = ArgumentCaptor.forClass(DingTalkModelVariantReceiveDTO.class);
         verify(modelVariantService).receive(captor.capture());
         assertThat(captor.getValue().getApprovalInstanceId()).isEqualTo("ding-process-instance-001");
+        assertThat(captor.getValue().getModel()).isEqualTo("Honor X8d");
+        assertThat(captor.getValue().getMoldMarking()).isEqualTo("HR X8D");
         assertThat(captor.getValue().getDingTalkApprovalNo()).isEqualTo("114");
     }
 

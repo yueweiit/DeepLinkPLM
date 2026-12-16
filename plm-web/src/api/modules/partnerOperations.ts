@@ -2,7 +2,8 @@ import request, { unwrapResponse } from '../request'
 import type { BusinessData, PartnerPage, PartnerRow } from '@/types/partner'
 import type { PhoneObjectPage, ObjectPhoneGroup } from '@/components/PhoneObjectSelect/types'
 import type { CatalogListingOptions, CatalogListingRequest, ListedCatalogRow } from '@/types/partnerLifecycle'
-import type { CrmListingCapabilities, CrmListingPushOptions, CrmListingPushItem, CrmListingSync } from '@/types/partnerLifecycle'
+import type { CrmListingCapabilities, CrmListingPushOptions, CrmListingPushItem, CrmListingSync, CrmListingTarget, CrmListingTargetDetails } from '@/types/partnerLifecycle'
+import type { CrmDictionary, CrmProductCandidate } from './crmCatalogSync'
 
 export type OperationKind = 'supplier_quote' | 'sample_fee' | 'inspection' | 'fulfilment' | 'listing'
 export interface OperationCapabilities { engineering: boolean; costs: boolean; listing: boolean; delivery: boolean; externalListingConnected: boolean }
@@ -20,6 +21,12 @@ export const operationTasks = async () => unwrapResponse<PartnerRow[]>(await req
 const crmListingRoot = root + '/catalog/listings'
 export const crmListingCapabilities = async () => unwrapResponse<CrmListingCapabilities>(await request.get(`${crmListingRoot}/crm-capabilities`))
 export const crmListingPushOptions = async (id:number) => unwrapResponse<CrmListingPushOptions>(await request.get(`${crmListingRoot}/${id}/crm-push-options`))
+export const crmListingPublicationCatalog = async () => unwrapResponse<CrmDictionary[]>(await request.get(`${crmListingRoot}/crm-publication-catalog`))
+export const crmListingProductCandidates = async (id:number,keyword:string,page:number) => unwrapResponse<{records:CrmProductCandidate[];total:number}>(await request.get(`${crmListingRoot}/${id}/crm-product-candidates`,{params:{keyword,page}}))
+export async function crmListingPublicationTarget(id:number,target?:CrmListingTarget):Promise<CrmListingTargetDetails|undefined> {
+  const result=unwrapResponse<CrmListingTargetDetails|{crmProductId?:never}>(await request.get(`${crmListingRoot}/${id}/crm-publication-target`,{params:target}))
+  return result.crmProductId ? result : undefined
+}
 export const pushCrmListings = async (requestId:string,items:CrmListingPushItem[]) => unwrapResponse<{taskIds:number[];status?:string;replayed?:boolean}>(await request.post(`${crmListingRoot}/crm-pushes`,{requestId,items}))
 export const crmListingSync = async (id:number) => unwrapResponse<CrmListingSync>(await request.get(`${crmListingRoot}/${id}/crm-sync`))
 export const retryCrmListing = async (id:number,taskId:number,requestId:string) => unwrapResponse<{taskIds:number[]}>(await request.post(`${crmListingRoot}/${id}/crm-retries`,{taskId,requestId}))

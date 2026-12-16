@@ -69,6 +69,32 @@ class MoldApplicationLocalIntegrationTest {
         var r=draft();long id=id(r);byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6BuMAAAAASUVORK5CYII=");
         r=service.upload(id,"key_photo",new MockMultipartFile("file","sample.png","image/png",png),null);return service.reserve(id,version(r),null);
     }
+    @Test void previewIsReadOnlyAndConfirmRetryReusesTheSameReservation() {
+        var phone=sharedFixture();String requestId="it-preview-confirm-"+UUID.randomUUID();
+        var form=json.valueToTree(Map.of("model",phone.model(),"tipo",tipo,"holeType","大孔","expectedDeliveryDate","2026-12-31","remark",""));
+        var input=new MoldApplicationService.Draft(form,50L,phone.code(),null,phone.member(),"new",null,null,null,
+            "本地测试确认编码",requestId,true,null);
+        long applicationsBefore=jdbc.queryForObject("select count(*) from plm_mold_application",Long.class);
+        long reservationsBefore=jdbc.queryForObject("select count(*) from plm_mold_code_reservation",Long.class);
+        long setsBefore=jdbc.queryForObject("select count(*) from plm_collaboration_mold_set",Long.class);
+        long inventoryBefore=jdbc.queryForObject("select count(*) from plm_inventory",Long.class);
+
+        var preview=service.previewMoldCodes(null,input,null,null);
+        assertThat(preview).containsEntry("available",true);
+        assertThat(jdbc.queryForObject("select count(*) from plm_mold_application",Long.class)).isEqualTo(applicationsBefore);
+        assertThat(jdbc.queryForObject("select count(*) from plm_mold_code_reservation",Long.class)).isEqualTo(reservationsBefore);
+
+        var confirmed=service.confirmMoldCodeReservation(null,input,preview.get("previewFingerprint").toString(),null,null,null);
+        long applicationId=id(confirmed);String generatedCodes=preview.get("generatedCodes").toString();
+        assertThat(confirmed).containsEntry("status","draft").containsEntry("generatedCodes",generatedCodes);
+        var retried=service.confirmMoldCodeReservation(null,input,preview.get("previewFingerprint").toString(),null,null,null);
+        assertThat(retried).containsEntry("applicationId",applicationId).containsEntry("generatedCodes",generatedCodes);
+        assertThat(jdbc.queryForObject("select count(*) from plm_mold_application",Long.class)).isEqualTo(applicationsBefore+1);
+        assertThat(jdbc.queryForObject("select count(*) from plm_mold_code_reservation where application_id=? and reservation_state='active'",Long.class,applicationId)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("select count(*) from plm_mold_code_reservation_event event join plm_mold_code_reservation reservation using(request_id) where reservation.application_id=? and event.action='reserved'",Long.class,applicationId)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("select count(*) from plm_collaboration_mold_set",Long.class)).isEqualTo(setsBefore);
+        assertThat(jdbc.queryForObject("select count(*) from plm_inventory",Long.class)).isEqualTo(inventoryBefore);
+    }
     void allowWrite(){props.setWriteEnabled(true);jdbc.update("insert into plm_pilot_account(user_id,role_code,dingtalk_user_id,created_by,updated_by) values(?,'administrator','mold-it-user','it','it') on conflict(user_id) do update set dingtalk_user_id='mold-it-user'",actor);}
     @Test void applicationOptionsExposeCurrentSalesStateForHistoricalAndNewSelections() {
         var lines=(List<Map<String,Object>>)service.options().get("productLines");

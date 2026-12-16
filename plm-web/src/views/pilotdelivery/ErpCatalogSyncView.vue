@@ -27,7 +27,7 @@ const groupKinds: { value: ErpSourceKind; label: string }[] = [
 ]
 const actions: Record<ErpAction, string> = {
   LINK_GROUP: '关联已有物料组', CREATE_GROUP: '新建物料组', UPDATE_GROUP: '修改物料组',
-  LINK_ITEM: '关联已有物料', CREATE_ITEM: '新建物料',
+  LINK_ITEM: '关联已有物料', CREATE_ITEM: '新建物料', UPDATE_ITEM: '按 PLM 资料修正 ERP 物料',
 }
 const states: Record<ErpJob['state'], string> = {
   queued: '待发送', running: '发送中', succeeded: '已核对回执', review: '待核对', failed: '失败待重试',

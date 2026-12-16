@@ -52,6 +52,17 @@ describe('shared approval drawer in the original research page',()=>{
   expect(snapshot).toContain('iPhone 18 Pro · 1122');expect(snapshot).toContain('iPhone 17 Pro · 1121');expect(snapshot).toContain('MBA10J1121');expect(snapshot).toContain('精孔');expect(snapshot).toContain('V1');expect(snapshot).toContain('原采用时已确认的实物依据')
   expect(JSON.stringify(original)).toBe(before);expect(api.getMoldApplication).not.toHaveBeenCalled();expect(api.saveMoldApplication).not.toHaveBeenCalled()
  })
+ it('shows the reusable phone members, code base and review basis on the application',async()=>{
+  const group={combinationId:12,productLineId:42,combinationName:'IP 17 PRO/18 PRO',versionNo:1,moldCodeBasePhoneModelId:17,registrationBasis:'审批印字与标准机型清单已核对',members:[
+   {phoneModelId:17,codeItemId:170,brandName:'Apple',modelName:'iPhone 17 Pro',phoneModelCode:'1121',moldCodeBase:true},
+   {phoneModelId:18,codeItemId:180,brandName:'Apple',modelName:'iPhone 18 Pro',phoneModelCode:'1122',moldCodeBase:false},
+  ]}
+  const original=rejected({executionResolution:{phoneModelCombination:group} as MoldApplication['executionResolution']})
+  const {drawer}=await start();await drawer.open(88,{projectId:42,initial:original});await flushPromises()
+  const record=view.get('[aria-label="组合型号成员关系"]').text()
+  expect(record).toContain('IP 17 PRO/18 PRO');expect(record).toContain('iPhone 17 Pro');expect(record).toContain('1121');expect(record).toContain('iPhone 18 Pro');expect(record).toContain('1122');expect(record).toContain('审批印字与标准机型清单已核对')
+  expect(api.getMoldApplication).not.toHaveBeenCalled()
+ })
  it('loads only on explicit open and retains the original refusal without navigating or writing',async()=>{
   const {router,drawer}=await start();expect(api.getMoldApplication).not.toHaveBeenCalled();expect(api.getMoldOptions).not.toHaveBeenCalled()
   await drawer.open(88,{projectId:42});await flushPromises()

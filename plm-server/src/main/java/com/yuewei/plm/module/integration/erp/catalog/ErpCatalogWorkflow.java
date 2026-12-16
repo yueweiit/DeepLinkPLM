@@ -1,5 +1,8 @@
 package com.yuewei.plm.module.integration.erp.catalog;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import static com.yuewei.plm.module.integration.erp.catalog.ErpCatalogService.conflict;
 
 import com.yuewei.plm.common.exception.BusinessException;
@@ -10,7 +13,9 @@ import com.yuewei.plm.module.integration.erp.catalog.ErpCatalogClient.ItemData;
 import com.yuewei.plm.module.integration.erp.catalog.ErpCatalogPlan.Action;
 import com.yuewei.plm.module.integration.erp.catalog.ErpCatalogPlan.Result;
 import com.yuewei.plm.module.integration.erp.catalog.ErpCatalogStore.Job;
+import com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -23,6 +28,9 @@ class ErpCatalogWorkflow {
     private final ErpCatalogSources sources;
     private final ErpCatalogStore store;
     private final ErpCatalogClient client;
+    private final DingTalkExternalSyncCoordinator externalSync;
+    private final ObjectMapper json;
+    private final ProductBusinessCodeGenerator codes;
 
     @Transactional(timeout = 90)
     public Result deliver(Job job) {
@@ -87,10 +95,103 @@ class ErpCatalogWorkflow {
             if (bound != null && !bound.name().equals(existing.name())) {
                 throw conflict("ERP 同码物料的原身份已变化，请重新核对");
             }
+            if (plan.action() == Action.UPDATE_ITEM) return writeItem(job, plan, existing);
             return recordItem(target, plan, existing, "已有物料核对一致，已关联");
         }
         if (bound != null || plan.action() != Action.CREATE_ITEM) throw conflict("原 ERP 物料已变化，请重新核对");
-        return createItem(target, plan);
+        return writeItem(job, plan, null);
+    }
+
+    private Result writeItem(Job job, ErpCatalogPlan plan, Item existing) {
+        var source = plan.source();
+        String code = source.code();
+        String kind = source.kind().name().toLowerCase(Locale.ROOT);
+        String identityKey = kind + "|" + code;
+        var identity = externalItemIdentity(kind, code);
+        var payload = json.createObjectNode().put("itemCode", code).put("itemName", source.label())
+                .put("itemGroup", plan.group()).put("stockUnit", plan.unit())
+                .put("specification", plan.specification());
+        var claim = externalSync.claim(new DingTalkExternalSyncCoordinator.ClaimRequest(
+                "erp", client.syncTarget(), "item", code, "plm-erp-" + job.id() + "-" + code,
+                null, identityKey, "plm", identity, payload));
+        if (!Boolean.TRUE.equals(claim.get("claimed"))) {
+            String status = Objects.toString(claim.get("status"), "");
+            if ("review".equals(status)) return Result.review("", "", Objects.toString(claim.get("reason"), "ERP 物料身份需核对"));
+            if ("completed".equals(status)) {
+                var actual = client.item(code).orElse(null);
+                if (actual != null && ErpCatalogService.itemMatches(actual, plan)) {
+                    return recordItem(job.target(), plan, actual, "已有 ERP 物料已由其他任务完成并核对");
+                }
+                return Result.checkItem("共享同步台账已完成，但 ERP 当前物料与 PLM 资料不一致，请重试核对");
+            }
+            return Result.failed("ERP 物料正在由另一同步任务处理，请稍后重试");
+        }
+
+        String lease = Objects.toString(claim.get("leaseToken"), "");
+        if (lease.isBlank()) return Result.failed("PLM ERP 同步认领缺少有效租约");
+        try {
+            Result result = plan.action() == Action.CREATE_ITEM
+                    ? createItem(job.target(), plan)
+                    : updateItem(job.target(), plan, existing);
+            String state = switch (result.state()) {
+                case "succeeded" -> "completed";
+                case "review" -> "review";
+                default -> "failed";
+            };
+            externalSync.complete(new DingTalkExternalSyncCoordinator.CompleteRequest(
+                    "erp", client.syncTarget(), "item", code, "plm-erp-" + job.id() + "-" + code,
+                    lease, state, result.erpKey().isBlank() ? null : result.erpKey(),
+                    json.valueToTree(java.util.Map.of("state", result.state(), "itemCode", code,
+                            "note", result.note())), result.note()));
+            return result;
+        } catch (ErpFailure failure) {
+            completeFailure(job, plan, lease, failure.retryable() ? "failed" : "review", failure.getMessage());
+            throw failure;
+        } catch (BusinessException failure) {
+            completeFailure(job, plan, lease, "review", failure.getMessage());
+            throw failure;
+        } catch (RuntimeException failure) {
+            completeFailure(job, plan, lease, "failed", "PLM ERP 物料同步失败，请核对后重试");
+            throw failure;
+        }
+    }
+
+    ObjectNode externalItemIdentity(String kind, String code) {
+        var identity = json.createObjectNode().put("kind", kind).put("itemCode", code);
+        if ("finished".equals(kind) || "semi_finished".equals(kind)) {
+            var parts = codes.parseProductStateCode(code);
+            identity.put("productSpecificCode", parts.productSpecificCode())
+                    .put("operationCode", parts.operationCode())
+                    .put("phoneModelCode", parts.phoneModelCode())
+                    .put("colorCode", parts.colorCode());
+        } else if ("mold".equals(kind)) {
+            var parts = codes.parseMoldCode(code, null, null, null);
+            identity.put("productSpecificCode", parts.productSpecificCode())
+                    .put("operationCode", "")
+                    .put("phoneModelCode", parts.phoneModelCode())
+                    .put("colorCode", "");
+        }
+        return identity;
+    }
+
+    private Result updateItem(String target, ErpCatalogPlan plan, Item existing) {
+        if (existing == null) return Result.failed("ERP 待修正物料已不存在，请重新预览");
+        var source = plan.source();
+        try {
+            var receipt = client.updateItem(existing.name(), new ItemData(source.code(), source.label(),
+                    plan.group(), plan.unit(), plan.specification()));
+            if (!source.code().equals(receipt.key())) return Result.review(receipt.key(), existing.name(),
+                    "ERP 返回的更新物料编码与 PLM 不一致，请核对");
+        } catch (ErpFailure failure) {
+            if (!failure.retryable()) return Result.review(existing.name(), "", failure.getMessage());
+        }
+        return readBackItem(target, plan, "已按 PLM 资料修正 ERP 物料并核验字段");
+    }
+
+    private void completeFailure(Job job, ErpCatalogPlan plan, String lease, String state, String reason) {
+        externalSync.complete(new DingTalkExternalSyncCoordinator.CompleteRequest(
+                "erp", client.syncTarget(), "item", plan.source().code(), "plm-erp-" + job.id() + "-" + plan.source().code(),
+                lease, state, null, json.valueToTree(java.util.Map.of("itemCode", plan.source().code())), reason));
     }
 
     private Result reconcilePendingItem(Job job, ErpCatalogPlan plan) {

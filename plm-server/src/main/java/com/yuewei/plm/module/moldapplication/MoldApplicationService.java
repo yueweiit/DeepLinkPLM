@@ -16,6 +16,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.nio.file.*;
 import java.time.*;
 import java.util.*;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +59,7 @@ public class MoldApplicationService implements ApplicationRunner {
     @Autowired @Lazy private com.yuewei.plm.module.marketwatch.MarketWatchWorkflowService marketWorkflow;
     @Autowired private com.yuewei.plm.module.manufacturing.ManufacturingIdentityService manufacturing;
     @Autowired private com.yuewei.plm.module.moldsharing.MoldShareMappingService moldSharing;
+    @Autowired private DingTalkPhoneModelCombinationService phoneCombinations;
     @Autowired private com.yuewei.plm.module.integration.crm.moldschedule.service.MoldScheduleCrmSyncService crmScheduleSync;
     public void setConversion(MoldApplicationConversion value){conversion=value;}
     public record Draft(JsonNode form,Long productLineId,Long phoneCodeItemId,Long version,Long phoneModelId,String executionIntent,Long targetItemId,Long targetMoldSetId,Long targetProjectId,String executionReason,String draftRequestId,Boolean newApplication,JsonNode engineeringPlan) {
@@ -71,6 +73,11 @@ public class MoldApplicationService implements ApplicationRunner {
     public record ResearchDraft(long projectId,Long phoneModelId,String requestId,Long version,Draft draft) {
         public ResearchDraft(long projectId,Long phoneModelId,String requestId,Long version){this(projectId,phoneModelId,requestId,version,null);}
     }
+    public record PhoneCombinationRegistration(String combinationName,List<Long> phoneModelIds,
+                                               Long moldCodeBasePhoneModelId,String registrationBasis) {}
+    private record CodePreview(Draft draft,JsonNode plan,Map<String,Object> config,
+                               Map<String,Object> response,String fingerprint,Long researchProjectId,
+                               Long researchVersion) {}
     public record ResearchCoding(long version,List<String> materialCodes,String operationCode,JsonNode engineeringPlan,String reason) {
         public ResearchCoding(long version,List<String> materialCodes,String operationCode){this(version,materialCodes,operationCode,null,null);}
     }
@@ -182,6 +189,7 @@ public class MoldApplicationService implements ApplicationRunner {
             String application=Long.toString(id);
             boolean referenced=Boolean.TRUE.equals(repo.jdbc().queryForObject("select exists(select 1 from plm_product_development_state s join plm_product p on p.product_id=s.product_id and p.deleted_flag=0 where s.data @> jsonb_build_object('moldLinks',jsonb_build_array(jsonb_build_object('applicationId',?::bigint)))) or exists(select 1 from plm_product_development_round r join plm_product p on p.product_id=r.product_id and p.deleted_flag=0 where r.details_json->>'applicationId'=? or r.details_json->'moldApplication'->>'application_id'=?)",Boolean.class,id,application,application));
             if(referenced)throw invalid("草稿已被新品研发使用，请先在原项目中移除或更换申请关联；已确认的历史依据须保留");
+            codes.releaseDraftReservations(id,actor.username(),"删除未提交草稿");
             repo.jdbc().update("update plm_mold_application set deleted_flag=1,version_no=version_no+1,updated_at=now(),updated_by=? where application_id=?",actor.username(),id);
             audit("MOLD_APPLICATION_DRAFT_DELETE",id,row,request,actor);
             return Map.of("applicationId",id,"deleted",true);
@@ -454,7 +462,27 @@ public class MoldApplicationService implements ApplicationRunner {
     public Map<String,Object> targetOptions(long phoneModelId,long productLineId){
         read();codes.references().phone(phoneModelId);access.requireProduct(productLineId);
         var projects=repo.jdbc().queryForList("select product_id as \"projectId\",product_name as \"productName\" from plm_product p where deleted_flag=0 and "+ProjectRegistration.modelCandidateSql("p")+" and parent_product_id=? and phone_model_member_id=? and "+access.visibleSqlClause("product","p.product_id"),productLineId,phoneModelId);
-        var items=repo.jdbc().queryForList("select item_id as \"itemId\",coalesce(mold_name,style_name) as \"moldName\",compatible_models as \"compatibleModels\" from plm_collaboration_item i where deleted_flag=0 and product_line_id=? and "+access.visibleSqlClause("item","i.item_id")+" order by item_id",productLineId);
+        var items=repo.jdbc().queryForList("""
+            select i.item_id as "itemId",coalesce(i.mold_name,i.style_name) as "moldName",
+                   i.compatible_models as "compatibleModels",
+                   coalesce(nullif(i.engraved_code,''),i.phone_model_code) as "engravedCode",
+                   base.phone_model_id as "basePhoneModelId"
+              from plm_collaboration_item i
+              left join lateral (
+                  select min(member.id) as phone_model_id
+                    from plm_code_item code
+                    join plm_phone_model_member member on member.code_item_id=code.code_item_id
+                    join plm_phone_brand brand on brand.id=member.brand_id
+                   where code.code_type='phone_model'
+                     and code.code_value=coalesce(nullif(i.engraved_code,''),i.phone_model_code)
+                     and code.status='enabled' and code.deleted_flag=0
+                     and member.status='enabled' and member.deleted_flag=0
+                     and brand.status='enabled' and brand.deleted_flag=0
+                   having count(*)=1
+              ) base on true
+             where i.deleted_flag=0 and i.product_line_id=? and %s
+             order by i.item_id
+            """.formatted(access.visibleSqlClause("item","i.item_id")),productLineId);
         var applications=existingApplications(phoneModelId,productLineId,null);applications.forEach(row->{repo.view(row);redactResearchSource(row);});
         return Map.of("projects",projects,"items",items,"existingApplications",applications);
     }
@@ -534,7 +562,7 @@ public class MoldApplicationService implements ApplicationRunner {
             if(!explicit&&!existing.isEmpty())return sourceResult(repo.view(existing.get(0)),snapshot,true,request);
             boolean molds=existingMolds(input.phoneModelId(),input.productLineId());
             if(!explicit&&molds)return Map.of("alreadyExists",false,"requiresExplicitIntent",true,"existingMold",true,"phoneModelId",input.phoneModelId());
-            var form=new LinkedHashMap<String,Object>();form.put("model",phone.get("modelName"));if(snapshot!=null){var sources=json.valueToTree(snapshot).path("sources");if(sources.isArray()&&!sources.isEmpty()){var first=sources.get(0);String url=text(first.path("source_url"));if(url==null)url=text(first.path("sourceUrl"));if(url!=null)form.put("website",url);form.put("remark","来源：手机新品监控；市场信息以来源快照为准。");}}
+            var form=new LinkedHashMap<String,Object>();form.put("model",phone.get("modelName"));if(snapshot!=null){var sources=json.valueToTree(snapshot).path("sources");if(sources.isArray()&&!sources.isEmpty()){var first=sources.get(0);String url=text(first.path("source_url"));if(url==null)url=text(first.path("sourceUrl"));if(url!=null)form.put("website",url);}}
             Long code=phone.get("codeItemId")==null?null:((Number)phone.get("codeItemId")).longValue();
             var row=save(null,new Draft(json.valueToTree(form),input.productLineId(),code,null,input.phoneModelId(),intent,input.targetItemId(),input.targetMoldSetId(),input.targetProjectId(),input.executionReason(),input.requestId(),explicit),request);
             return sourceResult(row,snapshot,Boolean.TRUE.equals(row.get("alreadyExists")),request);
@@ -560,8 +588,7 @@ public class MoldApplicationService implements ApplicationRunner {
     }
     private Map<String,Object> researchForm(Map<String,Object> context) {
         var form=new LinkedHashMap<String,Object>();form.put("productName",context.get("productName"));
-        var templateControls = controls(repo.schema(props.getResearchProcessCode()), json);
-        form.put("remark", researchRemark(context, hasProductNameControl(templateControls)));
+        form.put("remark", "");
         if(context.get("phoneModelId")!=null&&context.get("phoneModelName")!=null)form.put("model",context.get("phoneModelName"));
         if(context.get("expectedDeliveryDate")!=null)form.put("expectedDeliveryDate",context.get("expectedDeliveryDate"));
         return form;
@@ -698,7 +725,9 @@ public class MoldApplicationService implements ApplicationRunner {
             if(MoldEngineeringPlan.present(engineeringPlan)) {
                 if(!members.isEmpty()) {
                     var phones=codes.references().requireEnabledModels(members);
-                    form.put("model",research?com.yuewei.plm.module.moldreference.PhoneDisplayNames.applicationModel(members.stream().map(phones::get).toList()):members.stream().map(member->Objects.toString(phones.get(member).get("modelName"),"")).collect(java.util.stream.Collectors.joining(" / ")));
+                    String display=research?com.yuewei.plm.module.moldreference.PhoneDisplayNames.applicationModel(members.stream().map(phones::get).toList()):members.stream().map(member->Objects.toString(phones.get(member).get("modelName"),"")).collect(java.util.stream.Collectors.joining(" / "));
+                    form.put("model",engineeringPlan.path("saveAsReusableCombination").asBoolean(false)
+                        ?engineeringPlan.path("phoneCombinationName").asText():display);
                 }
                 if(phoneId!=null&&!members.contains(phoneId))throw invalid("编码基准手机不在本次适用范围内");
                 var holes=new LinkedHashSet<String>();for(JsonNode spec:engineeringPlan.path("specifications")){String label=holeLabel(spec.path("holeType").asText());if(!label.isBlank())holes.add(label);}if(holes.size()==1)form.put("holeType",holes.iterator().next());
@@ -741,7 +770,10 @@ public class MoldApplicationService implements ApplicationRunner {
             else validateTargets(draft.productLineId(),phoneId,intent,draft.targetItemId(),draft.targetMoldSetId(),MoldEngineeringPlan.present(engineeringPlan)&&"new_set".equals(intent)?null:draft.targetProjectId(),false);
             Long applicationId=id;
             if(id==null)applicationId=repo.jdbc().queryForObject("insert into plm_mold_application(process_code,model,tipo,form_data,applicant_id,product_line_id,phone_code_item_id,phone_model_id,execution_intent,target_item_id,target_mold_set_id,target_project_id,execution_reason,new_application_requested,draft_request_id,created_by,updated_by) values(?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?,?,?,?,?) returning application_id",Long.class,props.getProcessCode(),form.get("model"),form.get("tipo"),repo.json(form),actor.userId(),draft.productLineId(),codeId,phoneId,intent,draft.targetItemId(),draft.targetMoldSetId(),draft.targetProjectId(),executionReason,explicit,requestId==null?UUID.randomUUID().toString():requestId,actor.username(),actor.username());
-            else repo.jdbc().update("update plm_mold_application set model=?,tipo=?,form_data=?::jsonb,product_line_id=?,phone_code_item_id=?,phone_model_id=?,execution_intent=?,target_item_id=?,target_mold_set_id=?,target_project_id=?,execution_reason=?,new_application_requested=?,generated_codes=null,version_no=version_no+1,updated_at=now(),updated_by=? where application_id=?",form.get("model"),form.get("tipo"),repo.json(form),draft.productLineId(),codeId,phoneId,intent,draft.targetItemId(),draft.targetMoldSetId(),draft.targetProjectId(),executionReason,explicit,actor.username(),id);
+            else {
+                if("plm".equals(before.get("sourceSystem")))codes.supersedeDraftReservations(id,actor.username(),"草稿资料已修改，原编码预留须重新确认");
+                repo.jdbc().update("update plm_mold_application set model=?,tipo=?,form_data=?::jsonb,product_line_id=?,phone_code_item_id=?,phone_model_id=?,execution_intent=?,target_item_id=?,target_mold_set_id=?,target_project_id=?,execution_reason=?,new_application_requested=?,generated_codes=null,version_no=version_no+1,updated_at=now(),updated_by=? where application_id=?",form.get("model"),form.get("tipo"),repo.json(form),draft.productLineId(),codeId,phoneId,intent,draft.targetItemId(),draft.targetMoldSetId(),draft.targetProjectId(),executionReason,explicit,actor.username(),id);
+            }
             if(MoldEngineeringPlan.present(engineeringPlan))repo.jdbc().update("update plm_mold_application set source_snapshot_json=jsonb_set(coalesce(source_snapshot_json,'{}'::jsonb),'{engineeringPlan}',?::jsonb) where application_id=?",repo.json(engineeringPlan),applicationId);
             var evidence=new LinkedHashMap<String,Object>();evidence.put("form",form);evidence.put("executionIntent",intent);if(engineeringPlan!=null)evidence.put("engineeringPlan",engineeringPlan);
             audit("MOLD_APPLICATION_DRAFT_SAVE",applicationId,evidence,request,actor);migrateResearchDraft(applicationId,request);return responseRow(applicationId);
@@ -813,27 +845,283 @@ public class MoldApplicationService implements ApplicationRunner {
             if(row.get("phoneModelId")==null&&submissionPolicy(row,repo.schema(effectiveProcess(row))).requiresStandardPhone())throw invalid("提交前请选择标准手机型号");
         }
     }
+    public Map<String,Object> previewMoldCodes(Long applicationId,Draft draft,Long researchProjectId,Long researchVersion){
+        createPermission();return buildCodePreview(applicationId,draft,researchProjectId,researchVersion).response();
+    }
+    private CodePreview buildCodePreview(Long applicationId,Draft input,Long researchProjectId,Long researchVersion){
+        if(input==null)throw invalid("请填写本次开模申请后再预览编码");
+        Map<String,Object> existing=null;
+        boolean foundByRequestId=false;
+        if(applicationId==null&&text(input.draftRequestId())!=null){
+            existing=requestDraft(input.draftRequestId(),input.phoneModelId(),input.productLineId());
+            if(existing!=null){applicationId=((Number)existing.get("applicationId")).longValue();foundByRequestId=true;ownDraft(existing);}
+        }
+        if(applicationId!=null){
+            if(existing==null)existing=require(applicationId,false);
+            ownDraft(existing);
+            if((input.version()==null&&!foundByRequestId)
+                ||(input.version()!=null&&((Number)existing.get("version")).longValue()!=input.version()))
+                throw new BusinessException(40901,"申请已更新，请刷新后重新预览");
+            if(existing.get("sourceSnapshot") instanceof JsonNode source&&source.path("research").isObject()){
+                long sourceProject=source.path("research").path("projectId").asLong();
+                if(researchProjectId!=null&&researchProjectId!=sourceProject)throw invalid("新品来源项目与申请不一致");
+                researchProjectId=sourceProject;
+                if(researchVersion==null&&source.path("research").path("workflowVersion").canConvertToLong())researchVersion=source.path("research").path("workflowVersion").asLong();
+            }
+        }
+        Long productLineId=input.productLineId();
+        if(productLineId==null&&existing!=null&&existing.get("productLineId") instanceof Number number)productLineId=number.longValue();
+        if(productLineId==null)throw invalid("请先选择开模产品");
+        if(researchProjectId!=null&&researchProjectId.longValue()!=productLineId.longValue())throw invalid("新品项目与申请产品线不一致");
+        access.requireProduct(productLineId);
+        if(researchProjectId!=null){
+            if(researchVersion==null)throw invalid("新品项目资料版本缺失，请刷新后重试");
+            if(productDevelopment==null)throw invalid("新品研发服务暂不可用，请稍后重试");
+            productDevelopment.moldApplicationPreviewContext(researchProjectId,input.phoneModelId(),researchVersion);
+        }
+
+        JsonNode plan=MoldEngineeringPlan.normalize(json,input.engineeringPlan());
+        var form=clean(input.form());
+        String intent=Objects.requireNonNullElse(text(input.executionIntent()),plan==null?"new":plan.path("handling").asText("new"));
+        if(!Set.of("new","new_set").contains(intent))throw invalid("当前办理方式不生成新模具编码");
+        Long phoneModelId=plan!=null&&plan.hasNonNull("codePhoneModelId")?plan.path("codePhoneModelId").asLong():input.phoneModelId();
+        Long phoneCodeItemId=input.phoneCodeItemId();
+        if("new_set".equals(intent)){
+            if(input.targetItemId()==null)throw invalid("加开一套须先选择并核对已有模具主档");
+            if(input.targetMoldSetId()==null)throw invalid("加开一套须选择已核实的原实物套");
+            long basePhoneId=resolveExistingMoldCodeBase(input.targetItemId(),input.targetMoldSetId(),productLineId);
+            if(plan!=null&&plan.hasNonNull("codePhoneModelId")&&plan.path("codePhoneModelId").asLong()!=basePhoneId)throw invalid("加开一套的编码基准必须沿用已有模具原码");
+            phoneModelId=basePhoneId;
+            var enriched=plan==null?null:((com.fasterxml.jackson.databind.node.ObjectNode)plan.deepCopy());
+            if(enriched!=null)enriched.put("codePhoneModelId",basePhoneId);
+            plan=enriched;
+        }
+        if(phoneModelId==null)throw invalid("请先选择有 PLM 四位手机码的编码基准手机");
+        var phone=codes.references().phone(phoneModelId);
+        if(!"enabled".equals(phone.get("status")))throw invalid("编码基准手机已停用");
+        Object actualCodeItem=phone.get("codeItemId");
+        if(!(actualCodeItem instanceof Number))throw invalid("编码基准手机缺少 PLM 四位手机码");
+        long actualCodeItemId=((Number)actualCodeItem).longValue();
+        if(phoneCodeItemId!=null&&phoneCodeItemId.longValue()!=actualCodeItemId)throw invalid("编码基准手机与四位手机码不一致");
+        phoneCodeItemId=actualCodeItemId;
+
+        if(MoldEngineeringPlan.present(plan)){
+            MoldEngineeringPlan.requireCoding(plan);
+            if(!intent.equals(plan.path("handling").asText()))throw invalid("工程办理方式与申请执行方式不一致");
+            if(!MoldEngineeringPlan.phones(plan).contains(phoneModelId))throw invalid("编码基准手机不属于本次适用范围");
+            if(plan.path("saveAsReusableCombination").asBoolean(false)){
+                String name=text(plan.path("phoneCombinationName"));
+                if(!Objects.equals(name,text(form.get("model")))&&text(form.get("moldMarking"))!=null
+                    &&!DingTalkPhoneModelCombinationService.normalize(name).equals(DingTalkPhoneModelCombinationService.normalize(text(form.get("moldMarking")))))
+                    throw invalid("PLM 申请型号或模具印字须与拟保存的组合印字一致");
+                form.put("model",name);
+                if(phoneCombinations==null)throw invalid("组合型号登记服务暂不可用，请稍后重试");
+                phoneCombinations.validateRegistration(new DingTalkPhoneModelCombinationService.Registration(
+                    productLineId,name,MoldEngineeringPlan.phones(plan),plan.path("codePhoneModelId").asLong(),
+                    text(plan.path("phoneCombinationBasis")),access.actor().username()));
+            }else{
+                var members=codes.references().requireEnabledModels(MoldEngineeringPlan.phones(plan));
+                String display=researchProjectId!=null
+                    ?com.yuewei.plm.module.moldreference.PhoneDisplayNames.applicationModel(MoldEngineeringPlan.phones(plan).stream().map(members::get).toList())
+                    :MoldEngineeringPlan.phones(plan).stream().map(id->Objects.toString(members.get(id).get("modelName"),"")).collect(java.util.stream.Collectors.joining(" / "));
+                form.put("model",display);
+            }
+            requireReferencedTargets(previewTargetRow(productLineId,input),plan);
+            var holes=new LinkedHashSet<String>();plan.path("specifications").forEach(spec->holes.add(spec.path("holeType").asText()));
+            if(holes.size()==1)form.put("holeType",holeLabel(holes.iterator().next()));
+        }else{
+            form.put("model",Objects.toString(phone.get("modelName"),""));
+        }
+        String tipo=text(form.get("tipo"));
+        Map<String,Object> config=researchProjectId==null?codes.config(tipo):codes.researchConfig(productLineId);
+        if(!Objects.equals(((Number)config.get("productLineId")).longValue(),productLineId))throw invalid("审批类型配置的产品线与当前申请不一致");
+        codes.requireOnSaleProduct(productLineId,researchProjectId==null?tipo:null);
+        List<Map<String,Object>> product=repo.jdbc().queryForList("select product_name as \"productName\",product_specific_code as \"productSpecificCode\" from plm_product where product_id=? and product_type='product_line' and deleted_flag=0",productLineId);
+        if(product.size()!=1)throw invalid("PLM 产品线不存在或已删除");
+        if(!Objects.equals(text(product.get(0).get("productSpecificCode")),text(config.get("productSpecificCode"))))throw invalid("PLM 产品特定编码与开模配置不一致");
+        var requestModel=Objects.toString(phone.get("modelName"),"");
+        var codeRequest=new MoldApplicationCodes.Request("preview:"+Objects.toString(input.draftRequestId(),UUID.randomUUID().toString()),tipo,requestModel,
+            phoneCodeItemId,applicationId,phoneModelId,null,null,null,false);
+        Long newSetItemId="new_set".equals(intent)?input.targetItemId():null;
+        long conflictApplicationId=applicationId==null?0:applicationId;
+        var preview=codes.preview(codeRequest,config,plan,newSetItemId,input.targetMoldSetId(),conflictApplicationId);
+        var fingerprintContext=new LinkedHashMap<String,Object>();
+        fingerprintContext.put("form",form);fingerprintContext.put("productLineId",productLineId);fingerprintContext.put("phoneModelId",phoneModelId);
+        fingerprintContext.put("phoneCodeItemId",phoneCodeItemId);fingerprintContext.put("executionIntent",intent);
+        fingerprintContext.put("targetItemId",input.targetItemId());fingerprintContext.put("targetMoldSetId",input.targetMoldSetId());
+        fingerprintContext.put("targetProjectId",input.targetProjectId());fingerprintContext.put("executionReason",input.executionReason());
+        fingerprintContext.put("newApplication",input.newApplication());fingerprintContext.put("draftRequestId",input.draftRequestId());
+        fingerprintContext.put("engineeringPlan",plan);fingerprintContext.put("researchProjectId",researchProjectId);
+        fingerprintContext.put("researchVersion",researchVersion);fingerprintContext.put("configuration",config);
+        var responseFingerprint=new LinkedHashMap<String,Object>(preview);responseFingerprint.put("productName",product.get(0).get("productName"));
+        fingerprintContext.put("result",responseFingerprint);
+        String fingerprint=codes.previewFingerprint(fingerprintContext);
+        responseFingerprint.put("previewFingerprint",fingerprint);
+        responseFingerprint.put("productName",product.get(0).get("productName"));
+        responseFingerprint.put("materialCodes",((JsonNode)config.get("materials")).findValuesAsText("code"));
+        responseFingerprint.put("holeTypeLabel",plan!=null&&plan.path("specifications").size()>0?holeLabel(plan.path("specifications").get(0).path("holeType").asText()):text(form.get("holeType")));
+        var prepared=new Draft(json.valueToTree(form),productLineId,phoneCodeItemId,input.version(),phoneModelId,intent,input.targetItemId(),input.targetMoldSetId(),input.targetProjectId(),input.executionReason(),input.draftRequestId(),input.newApplication(),plan);
+        return new CodePreview(prepared,plan,config,responseFingerprint,fingerprint,researchProjectId,researchVersion);
+    }
+    private Map<String,Object> previewTargetRow(Long productLineId,Draft draft){
+        var row=new LinkedHashMap<String,Object>();row.put("productLineId",productLineId);row.put("targetItemId",draft.targetItemId());row.put("targetMoldSetId",draft.targetMoldSetId());return row;
+    }
+    private long resolveExistingMoldCodeBase(long itemId,long moldSetId,long productLineId){
+        var rows=repo.jdbc().queryForList("select product_line_id as \"productLineId\",coalesce(nullif(engraved_code,''),phone_model_code) as \"engravedCode\" from plm_collaboration_item where item_id=? and deleted_flag=0",itemId);
+        if(rows.size()!=1||((Number)rows.get(0).get("productLineId")).longValue()!=productLineId)throw invalid("加开主档与产品线不一致");
+        var sets=repo.jdbc().queryForList("select mold_set_id from plm_collaboration_mold_set where mold_set_id=? and item_id=? and deleted_flag=0",moldSetId,itemId);
+        if(sets.size()!=1)throw invalid("加开选择的原实物套不属于所选模具主档");
+        String original=text(rows.get(0).get("engravedCode"));
+        String phoneCode=original!=null&&original.matches("[0-9]{4}")?original:null;
+        if(original!=null&&!original.matches("[0-9]{4}"))try{phoneCode=com.yuewei.plm.common.util.ProductBusinessCodeGenerator.moldPhoneCode(original);}catch(BusinessException incomplete){phoneCode=null;}
+        var partCodes=repo.jdbc().queryForList("""
+            select coalesce(nullif(upper(btrim(catalog.mold_code)),''),
+                            nullif(upper(btrim(part.original_mold_code)),''),
+                            nullif(upper(btrim(inventory.inventory_code)),'')) as "moldCode"
+              from plm_collaboration_mold_set set_row
+              join plm_collaboration_mold_part part on part.mold_set_id=set_row.mold_set_id
+              left join plm_product_mold_code catalog on catalog.product_mold_code_id=part.product_mold_code_id and catalog.deleted_flag=0
+              left join plm_inventory inventory on inventory.inventory_id=part.inventory_id
+             where set_row.mold_set_id=? and set_row.item_id=? and set_row.deleted_flag=0
+             order by part.part_type
+            """,moldSetId,itemId);
+        var partPhoneCodes=new TreeSet<String>();
+        for(var part:partCodes){String code=text(part.get("moldCode"));if(com.yuewei.plm.common.util.ProductBusinessCodeGenerator.isCompleteMoldCode(code))partPhoneCodes.add(com.yuewei.plm.common.util.ProductBusinessCodeGenerator.moldPhoneCode(code));}
+        if(partPhoneCodes.size()>1)throw invalid("所选原实物套的 PC/TPU 原刻码对应不同手机基准，不能作为同一模具加开");
+        if(phoneCode==null&&!partPhoneCodes.isEmpty())phoneCode=partPhoneCodes.first();
+        if(phoneCode!=null&&!partPhoneCodes.isEmpty()&&!partPhoneCodes.contains(phoneCode))throw invalid("模具主档原刻手机码与所选实物套的部件编码不一致");
+        if(phoneCode==null||!phoneCode.matches("[0-9]{4}"))throw invalid("已有模具主档原刻手机码待核对，不能选择新的编码基准");
+        var phones=repo.jdbc().queryForList("""
+            select member.id as \"phoneModelId\" from plm_phone_model_member member
+              join plm_code_item code on code.code_item_id=member.code_item_id and code.code_type='phone_model'
+              join plm_phone_brand brand on brand.id=member.brand_id
+             where code.code_value=? and member.status='enabled' and member.deleted_flag=0
+               and code.status='enabled' and code.deleted_flag=0 and brand.status='enabled' and brand.deleted_flag=0
+             order by member.id
+            """,phoneCode);
+        if(phones.size()!=1)throw invalid("已有模具原刻手机码没有唯一对应的 PLM 手机身份，请先核对手机资料");
+        return ((Number)phones.get(0).get("phoneModelId")).longValue();
+    }
+    private Draft draftFromApplication(Map<String,Object> row){
+        return new Draft((JsonNode)row.get("form"),(Long)row.get("productLineId"),(Long)row.get("phoneCodeItemId"),
+            ((Number)row.get("version")).longValue(),(Long)row.get("phoneModelId"),Objects.toString(row.get("executionIntent"),"new"),
+            (Long)row.get("targetItemId"),(Long)row.get("targetMoldSetId"),(Long)row.get("targetProjectId"),text(row.get("executionReason")),
+            text(row.get("draftRequestId")),Boolean.TRUE.equals(row.get("newApplication")),MoldEngineeringPlan.from(row));
+    }
+    public Map<String,Object> confirmMoldCodeReservation(Long applicationId,Draft draft,String previewFingerprint,
+                                                          Long researchProjectId,Long researchVersion,HttpServletRequest request){
+        createPermission();if(text(previewFingerprint)==null)throw invalid("请先预览模具编码，再确认预留");var actor=access.actor();
+        return tx().execute(status->{
+            if(applicationId!=null){var initial=require(applicationId,false);lockPhones((Long)initial.get("phoneModelId"));lockResearchProject(initial);}
+            var before=buildCodePreview(applicationId,draft,researchProjectId,researchVersion);
+            if(!before.fingerprint().equals(previewFingerprint))throw new BusinessException(40901,"申请资料或编码配置已变化，请重新预览并确认");
+            if(!Boolean.TRUE.equals(before.response().get("available")))throw new BusinessException(40901,String.join("；",(List<String>)before.response().get("conflicts")));
+            Map<String,Object> saved;
+            if(applicationId!=null)saved=save(applicationId,before.draft(),request,before.plan(),false);
+            else if(before.researchProjectId()!=null){
+                String requestId=text(before.draft().draftRequestId());
+                saved=startFromResearch(new ResearchDraft(before.researchProjectId(),before.draft().phoneModelId(),requestId,before.researchVersion(),before.draft()),request);
+            }else saved=save(null,before.draft(),request,before.plan(),false);
+            if(!(saved.get("applicationId") instanceof Number id))throw invalid("保存申请草稿失败，未返回申请编号");
+            long savedId=id.longValue();var current=repo.row(savedId,true);ownDraft(current);
+            var currentPreview=buildCodePreview(savedId,draftFromApplication(current),before.researchProjectId(),before.researchVersion());
+            if(!currentPreview.fingerprint().equals(previewFingerprint))throw new BusinessException(40901,"保存后申请资料或编码配置与预览不同，草稿未更改；请重新预览确认");
+            var activeReservations=repo.jdbc().queryForList("select response::text as response from plm_mold_code_reservation where application_id=? and reservation_state='active' order by created_at desc,request_id for update",savedId);
+            if(!activeReservations.isEmpty()){
+                if(activeReservations.size()!=1)throw new BusinessException(40901,"该草稿存在多条有效模具编码预留，请核对后再操作");
+                var activeReservation=json.convertValue(repo.node(activeReservations.get(0).get("response")),new TypeReference<Map<String,Object>>(){});
+                String activeCodes=text(activeReservation.get("generatedCodes"));
+                requireReservedCodesMatchPreview(currentPreview.response(),activeReservation);
+                codes.requireActiveReservation(savedId,activeCodes);
+                return detail(savedId);
+            }
+            var reserved=reserve(savedId,((Number)current.get("version")).longValue(),currentPreview.draft().phoneModelId(),
+                currentPreview.draft().targetItemId(),currentPreview.draft().targetMoldSetId(),null,currentPreview.fingerprint(),request);
+            if(currentPreview.plan()!=null&&currentPreview.plan().path("saveAsReusableCombination").asBoolean(false)){
+                long line=((Number)currentPreview.config().get("productLineId")).longValue();
+                String name=text(currentPreview.plan().path("phoneCombinationName"));
+                String basis=text(currentPreview.plan().path("phoneCombinationBasis"));
+                var combination=phoneCombinations.register(new DingTalkPhoneModelCombinationService.Registration(line,name,
+                    MoldEngineeringPlan.phones(currentPreview.plan()),currentPreview.plan().path("codePhoneModelId").asLong(),basis,actor.username()));
+                var metadata=Map.of("phoneModelGroup",combination.snapshot());
+                int updated=repo.jdbc().update("update plm_mold_code_reservation set response=response||?::jsonb where application_id=? and reservation_state='active' and response->>'generatedCodes'=?",repo.json(metadata),savedId,reserved.get("generatedCodes"));
+                if(updated!=1)throw invalid("编码预留已变化，组合关系未能关联，请刷新后核对");
+                repo.jdbc().update("update plm_mold_application set execution_resolution_json=jsonb_set(coalesce(execution_resolution_json,'{}'::jsonb),'{phoneModelCombination}',?::jsonb,true) where application_id=? and deleted_flag=0",repo.json(combination.snapshot()),savedId);
+                audit("MOLD_APPLICATION_PHONE_COMBINATION_REGISTER",savedId,combination.snapshot(),request,actor);
+            }
+            return detail(savedId);
+        });
+    }
     public Map<String,Object> reserve(long id,long version,HttpServletRequest request){
-        return reserve(id,version,null,null,null,null,request);
+        throw invalid("请先预览模具编码，再确认预留");
     }
     public Map<String,Object> reserve(long id,long version,Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest,HttpServletRequest request){
-        createPermission();var actor=access.actor();return tx().execute(tx->{var original=require(id,false);lockPhones(phoneModelId,(Long)original.get("phoneModelId"));lockResearchProject(original);var row=require(id,true);ownDraft(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");
+        throw invalid("请先预览模具编码，再确认预留");
+    }
+    public Map<String,Object> reserve(long id,long version,Long phoneModelId,Long itemId,Long moldSetId,String compatibilityDigest,String previewFingerprint,HttpServletRequest request){
+        createPermission();if(text(previewFingerprint)==null)throw invalid("请先预览模具编码，再确认预留");var actor=access.actor();return tx().execute(tx->{var original=require(id,false);lockPhones(phoneModelId,(Long)original.get("phoneModelId"));lockResearchProject(original);var row=require(id,true);ownDraft(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");
             if("shared_existing".equals(row.get("executionIntent")))throw invalid("共模申请不预留新实物模具编码；审批和工程确认后生成机型映射码");
             assertResearchScope(row);
+            Long researchProject=null,researchVersion=null;
+            if(row.get("sourceSnapshot") instanceof JsonNode source&&source.path("research").isObject()){
+                researchProject=source.path("research").path("projectId").asLong();researchVersion=source.path("research").path("workflowVersion").asLong();
+            }
+            var currentPreview=buildCodePreview(id,draftFromApplication(row),researchProject,researchVersion);
+            if(!currentPreview.fingerprint().equals(previewFingerprint))throw new BusinessException(40901,"申请资料或编码配置已变化，请重新预览并确认");
+            if(!Boolean.TRUE.equals(currentPreview.response().get("available")))throw new BusinessException(40901,String.join("；",(List<String>)currentPreview.response().get("conflicts")));
             var plan=MoldEngineeringPlan.from(row);MoldEngineeringPlan.requireCoding(plan);
             requireReferencedTargets(row,plan);
             if(MoldEngineeringPlan.present(plan)&&(itemId!=null||moldSetId!=null||compatibilityDigest!=null))throw invalid("结构化工程申请须使用已确认的制造关系，不能从旧单手机入口改变沿用对象");
             if(MoldEngineeringPlan.present(plan)&&!"reuse".equals(plan.path("handling").asText())&&phoneModelId!=null&&phoneModelId!=plan.path("codePhoneModelId").asLong())throw invalid("正式预留须使用工程确认的制造编码基准，不取所选手机首项");
-            if(props.getResearchProcessCode().equals(storedProcess(row))&&trustedResearch(row))throw invalid("新品在 Tiffany 授权后自动编码，请在原项目第5步办理");
             if(phoneModelId==null&&row.get("phoneModelId")==null)throw invalid("预留正式模具编码前请选择标准手机型号");
-            codes.requireOnSaleProduct((Long)row.get("productLineId"),props.getResearchProcessCode().equals(storedProcess(row))?null:text(row.get("tipo")));
-            if(row.get("sourceSnapshot") instanceof JsonNode source&&source.path("research").isObject()&&!Objects.equals(codes.config(text(row.get("tipo"))).get("productLineId"),row.get("productLineId")))throw invalid("所选Tipo与新品产品不一致，请选择该产品的LEMOS类型配置，不能改变来源产品");
+            boolean research=researchProject!=null;
+            codes.requireOnSaleProduct((Long)row.get("productLineId"),research?null:text(row.get("tipo")));
+            Map<String,Object> config=research?codes.researchConfig((Long)row.get("productLineId")):codes.config(text(row.get("tipo")));
+            if(!Objects.equals(((Number)config.get("productLineId")).longValue(),((Number)row.get("productLineId")).longValue()))throw invalid("开模配置与新品产品线不一致，不能改变来源产品");
             Long chosen=phoneModelId==null?(Long)row.get("phoneModelId"):phoneModelId;
             checkExistingExecution(chosen,(Long)row.get("productLineId"),id,Objects.toString(row.get("executionIntent"),"new"),Boolean.TRUE.equals(row.get("newApplication"))||moldSetId!=null);
-            Long selectedPhone=phoneModelId==null?(Long)row.get("phoneModelId"):phoneModelId;var r=codes.reserve(new MoldApplicationCodes.Request("application:"+id+":"+version,text(row.get("tipo")),codingModel(row),(Long)row.get("phoneCodeItemId"),id,selectedPhone,itemId,moldSetId,compatibilityDigest),actor.username(),"new_set".equals(row.get("executionIntent"))?(Long)row.get("targetItemId"):null);
-            if(row.get("sourceSnapshot") instanceof JsonNode source&&source.path("research").isObject()&&!Objects.equals(r.get("productLineId"),row.get("productLineId")))throw invalid("Tipo配置的产品关联已变化，请刷新后核对原新品配置");
+            Long selectedPhone=phoneModelId==null?(Long)row.get("phoneModelId"):phoneModelId;
+            var codeRequest=new MoldApplicationCodes.Request("application:"+id+":"+version,text(row.get("tipo")),codingModel(row),(Long)row.get("phoneCodeItemId"),id,selectedPhone,itemId,moldSetId,compatibilityDigest);
+            Map<String,Object> r;
+            if(research){var materialCodes=new ArrayList<String>();((JsonNode)config.get("materials")).forEach(material->materialCodes.add(material.path("code").asText()));r=codes.reserveResearch(codeRequest,(Long)row.get("productLineId"),materialCodes,actor.username(),"new_set".equals(row.get("executionIntent"))?(Long)row.get("targetItemId"):null,"new_set".equals(row.get("executionIntent"))?(Long)row.get("targetMoldSetId"):null);}
+            else r=codes.reserve(codeRequest,actor.username(),"new_set".equals(row.get("executionIntent"))?(Long)row.get("targetItemId"):null,"new_set".equals(row.get("executionIntent"))?(Long)row.get("targetMoldSetId"):null);
+            requireReservedCodesMatchPreview(currentPreview.response(),r);
             repo.jdbc().update("update plm_mold_application set generated_codes=?,phone_code_item_id=?,product_line_id=?,phone_model_id=coalesce(?,phone_model_id),execution_intent=case when ? then 'reuse' else execution_intent end,target_item_id=coalesce(?,target_item_id),target_mold_set_id=coalesce(?,target_mold_set_id),version_no=version_no+1,updated_at=now() where application_id=?",r.get("generatedCodes"),r.get("phoneCodeItemId"),r.get("productLineId"),phoneModelId,moldSetId!=null,itemId,moldSetId,id);
             audit("MOLD_APPLICATION_CODES_RESERVE",id,r,request,actor);return responseRow(id);});
+    }
+    private void requireReservedCodesMatchPreview(Map<String,Object> preview,Map<String,Object> reservation){
+        boolean matches=Objects.equals(preview.get("productLineId"),reservation.get("productLineId"))
+            &&Objects.equals(preview.get("productSpecificCode"),reservation.get("productSpecificCode"))
+            &&Objects.equals(preview.get("phoneModelId"),reservation.get("phoneModelId"))
+            &&Objects.equals(preview.get("phoneCodeItemId"),reservation.get("phoneCodeItemId"))
+            &&Objects.equals(preview.get("phoneModelCode"),reservation.get("phoneModelCode"))
+            &&Objects.equals(preview.get("generatedCodes"),reservation.get("generatedCodes"))
+            &&Objects.equals(preview.get("codeRuleVersion"),reservation.get("codeRuleVersion"))
+            &&Objects.equals(preview.get("holeType"),reservation.get("holeType"))
+            &&samePreviewMaterials(preview.get("materials"),reservation.get("moldCodes"));
+        if(!matches)throw new BusinessException(40901,"最终编码与已确认的预览不一致，预留已回滚；请重新预览确认");
+    }
+    private boolean samePreviewMaterials(Object previewValue,Object reservationValue){
+        if(!(previewValue instanceof List<?> previewMaterials)||!(reservationValue instanceof List<?> reservedMaterials)
+            ||previewMaterials.isEmpty()||previewMaterials.size()!=reservedMaterials.size())return false;
+        for(int index=0;index<previewMaterials.size();index++){
+            if(!(previewMaterials.get(index) instanceof Map<?,?> preview)||!(reservedMaterials.get(index) instanceof Map<?,?> reserved))return false;
+            for(String field:List.of("code","materialCode","partType"))
+                if(!Objects.equals(preview.get(field),reserved.get(field)))return false;
+        }
+        return true;
+    }
+    public Map<String,Object> releaseMoldCodes(long id,long version,String reason,HttpServletRequest request){
+        createPermission();if(text(reason)==null)throw invalid("请填写释放预留的原因");var actor=access.actor();return tx().execute(tx->{
+            var initial=require(id,false);lockPhones((Long)initial.get("phoneModelId"));lockResearchProject(initial);var row=require(id,true);ownDraft(row);
+            if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新后再释放编码");
+            if(!deletableDraft(row))
+                throw invalid("已提交、提交结果待核对或已建档的申请不能直接释放模具编码");
+            int released=codes.releaseDraftReservations(id,actor.username(),reason.trim());
+            if(released==0)throw invalid("此申请没有有效的编码预留可释放");
+            repo.jdbc().update("update plm_mold_application set generated_codes=null,version_no=version_no+1,updated_at=now(),updated_by=? where application_id=?",actor.username(),id);
+            audit("MOLD_APPLICATION_CODES_RELEASE",id,Map.of("releasedRequests",released,"reason",reason.trim()),request,actor);return detail(id);
+        });
     }
     public Map<String,Object> upload(long id,String category,MultipartFile file,HttpServletRequest request){createPermission();var actor=access.actor();return tx().execute(tx->{var r=lockEditableDraft(id);long attachment=media.upload(id,category,file,actor.username());repo.jdbc().update("update plm_mold_application set version_no=version_no+1,updated_at=now() where application_id=?",id);audit("MOLD_APPLICATION_UPLOAD",id,Map.of("attachmentId",attachment),request,actor);return detail(id);});}
     public Map<String,Object> upload(long id,String category,MultipartFile file,String selection,HttpServletRequest request){createPermission();var actor=access.actor();return tx().execute(tx->{lockEditableDraft(id);long attachment=media.upload(id,category,file,actor.username(),selection);repo.jdbc().update("update plm_mold_application set version_no=version_no+1,updated_at=now() where application_id=?",id);audit("MOLD_APPLICATION_UPLOAD",id,Map.of("attachmentId",attachment),request,actor);return detail(id);});}
@@ -890,6 +1178,7 @@ public class MoldApplicationService implements ApplicationRunner {
             if(text(form.get("generatedCodes"))==null)throw invalid("请完善型号、Tipo、交期并生成编码");
             var config=codes.config(text(row.get("tipo")));if(!Objects.equals(config.get("productLineId"),row.get("productLineId")))throw invalid("产品线配置已改变，请重新生成编码");
             if(row.get("phoneCodeItemId")==null||!hasValidCodes(text(row.get("generatedCodes"))))throw invalid("请重新生成有效模具编码");
+            codes.requireActiveReservation(id,text(row.get("generatedCodes")));
             var phone=repo.jdbc().queryForList("select code_value from plm_code_item where code_item_id=? and code_type='phone_model' and status='enabled' and deleted_flag=0",row.get("phoneCodeItemId"));if(phone.size()!=1)throw invalid("手机型号编码已改变或停用，请重新选择");
             var expected=new HashSet<String>();for(var material:(JsonNode)config.get("materials"))expected.add("M"+config.get("productSpecificCode")+material.path("code").asText()+phone.get(0).get("code_value"));
             if(!codes.validateV2(id,text(row.get("generatedCodes")),engineeringPlan,config)) {
@@ -1047,9 +1336,13 @@ public class MoldApplicationService implements ApplicationRunner {
         });autoProvision(id,false);return detail(id);
     }
     public Map<String,Object> registerDingTalkCodes(long id,long version,String reason,HttpServletRequest request){
-        return registerDingTalkCodes(id,version,reason,null,request);
+        return registerDingTalkCodes(id,version,reason,null,null,request);
     }
     public Map<String,Object> registerDingTalkCodes(long id,long version,String reason,List<String> requestedMoldCodes,HttpServletRequest request){
+        return registerDingTalkCodes(id,version,reason,requestedMoldCodes,null,request);
+    }
+    public Map<String,Object> registerDingTalkCodes(long id,long version,String reason,List<String> requestedMoldCodes,
+                                                     PhoneCombinationRegistration phoneCombinationRegistration,HttpServletRequest request){
         convertPermission();if(text(reason)==null)throw invalid("请填写编码关联依据");var actor=access.actor();
         tx().executeWithoutResult(tx->{
             var row=require(id,true);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");
@@ -1060,7 +1353,7 @@ public class MoldApplicationService implements ApplicationRunner {
             if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("historicalAssociation").path("associationOnly").asBoolean())throw invalid("历史资料关联不授予自动建档权限");
 
             if(isDingTalkNewProductMoldFlow(row)) {
-                registerDingTalkNewProductCodes(id,row,reason,requestedMoldCodes,request,actor);
+                registerDingTalkNewProductCodes(id,row,reason,requestedMoldCodes,phoneCombinationRegistration,request,actor);
                 return;
             }
             if(requestedMoldCodes!=null&&!requestedMoldCodes.isEmpty())throw invalid("型号开模审批应使用已按实例号生成的 PLM 编码预留");
@@ -1073,6 +1366,7 @@ public class MoldApplicationService implements ApplicationRunner {
                   from plm_mold_code_reservation r
                   join plm_code_item c on c.code_item_id=r.phone_code_item_id and c.code_type='phone_model' and c.deleted_flag=0
                  where (r.request_id=? or r.request_id=? or r.response->>'requestId'=? )
+                   and r.reservation_state='active'
                    and (r.application_id is null or r.application_id=?)
                  order by r.created_at desc,r.request_id desc
                  for update of r
@@ -1088,6 +1382,7 @@ public class MoldApplicationService implements ApplicationRunner {
             if(!resolutionStatus.isBlank()&&!"new".equals(resolutionStatus))throw invalid("编码预留状态不允许关联到待审批单");
 
             String reservedCodes=text(response.path("generatedCodes"));if(!hasValidCodes(reservedCodes))throw invalid("PLM 编码预留没有有效的完整模具编码");
+            requireActiveDingTalkReservation(requestId,codes(reservedCodes));
             if(hasValidCodes(text(row.get("generatedCodes")))&&!new TreeSet<>(codes(text(row.get("generatedCodes")))).equals(new TreeSet<>(codes(reservedCodes))))throw invalid("申请中已有模具编码与 PLM 预留不一致，请先核对冲突");
             var configurations=codes.config(text(row.get("tipo")));long configuredLine=((Number)configurations.get("productLineId")).longValue();
             String configuredPrefix=text(configurations.get("productSpecificCode"));
@@ -1105,32 +1400,55 @@ public class MoldApplicationService implements ApplicationRunner {
             Long responsePhoneModel=response.path("phoneModelId").canConvertToLong()?response.path("phoneModelId").longValue():null;
             Long phoneModelId=row.get("phoneModelId") instanceof Number currentPhone?currentPhone.longValue():responsePhoneModel;
             if(phoneModelId==null||responsePhoneModel!=null&&!responsePhoneModel.equals(phoneModelId))throw invalid("编码预留与申请缺少一致的标准手机身份");
-            codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,phoneCode,null);
+            boolean combinedMarking=hasDingTalkPhoneCombinationMarking(row);
+            String combinationMarking=dingTalkPhoneCombinationMarking(row);
+            boolean selectedPhoneMatchesMarking=dingTalkMarkingMatchesSelectedPhone(
+                row,phoneModelId,phoneCodeItemId,phoneCode);
+            DingTalkPhoneModelCombinationService.Combination phoneCombination=combinedMarking
+                ?combinationMarking==null?null:phoneCombinations.resolve(configuredLine,combinationMarking):null;
+            if(phoneCombinationRegistration!=null) {
+                phoneCombination=registerDingTalkPhoneCombination(configuredLine,row,phoneModelId,phoneCombinationRegistration,reason,actor);
+                selectedPhoneMatchesMarking=true;
+            }
+            if(phoneCombination!=null){
+                var base=phoneCombination.moldCodeBase();
+                if(base.phoneModelId()!=phoneModelId||base.codeItemId()!=phoneCodeItemId||!base.phoneModelCode().equals(phoneCode))
+                    throw invalid("PLM 组合型号的模具编码基准与审批预留手机身份不一致");
+                selectedPhoneMatchesMarking=true;
+                repo.jdbc().update("update plm_mold_code_reservation set response=jsonb_set(coalesce(response,'{}'::jsonb),'{phoneModelGroup}',?::jsonb,true) where request_id=? and (application_id is null or application_id=?)",repo.json(phoneCombination.snapshot()),requestId,id);
+            }
+            boolean autoProvision=selectedPhoneMatchesMarking;
 
             var allowedMaterials=new ArrayList<String>();((JsonNode)configurations.get("materials")).forEach(material->allowedMaterials.add(material.path("code").asText()));
             var moldCodes=codes(reservedCodes);var observedMaterials=new TreeSet<String>();
             for(String moldCode:moldCodes){var parts=codes.parseMoldCode(moldCode,configuredPrefix,allowedMaterials,phoneCode);observedMaterials.add(parts.materialCode());}
             if(moldCodes.size()!=allowedMaterials.size()||!observedMaterials.equals(new TreeSet<>(allowedMaterials)))throw invalid("编码预留未完整覆盖 Tipo 配置的材质，不能启用自动建档");
 
-            var registration=new LinkedHashMap<String,Object>();registration.put("requestId",requestId);registration.put("instanceId",instance);registration.put("productLineId",configuredLine);registration.put("phoneModelId",phoneModelId);registration.put("phoneCodeItemId",phoneCodeItemId);registration.put("phoneModelCode",phoneCode);registration.put("generatedCodes",reservedCodes);registration.put("reason",reason.trim());registration.put("actorId",actor.userId());registration.put("actorName",actor.displayName());registration.put("registeredAt",OffsetDateTime.now().toString());
+            var registration=new LinkedHashMap<String,Object>();registration.put("requestId",requestId);registration.put("instanceId",instance);registration.put("productLineId",configuredLine);registration.put("phoneModelId",phoneModelId);registration.put("phoneCodeItemId",phoneCodeItemId);registration.put("phoneModelCode",phoneCode);registration.put("generatedCodes",reservedCodes);registration.put("manualCodeRegistration",true);registration.put("reason",reason.trim());registration.put("actorId",actor.userId());registration.put("actorName",actor.displayName());registration.put("registeredAt",OffsetDateTime.now().toString());registration.put("automaticProvisioningEnabled",autoProvision);
+            if(!autoProvision)registration.put("automaticProvisioningBlockedReason","编码已登记，但审批组合印字没有匹配到 PLM 明确登记的手机成员关系");
+            if(phoneCombination!=null)registration.put("phoneModelGroup",phoneCombination.snapshot());
             int linked=repo.jdbc().update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",id,requestId,id);
             if(linked!=1)throw invalid("编码预留已被其他操作修改，请刷新后重试");
             repo.jdbc().update("""
                 update plm_mold_application
-                   set dingtalk_code_request_id=?,dingtalk_auto_provision=true,product_line_id=?,phone_model_id=?,phone_code_item_id=?,
-                       generated_codes=?,execution_intent='new',provisioning_status='pending',provisioning_error=null,
+                   set dingtalk_code_request_id=?,dingtalk_auto_provision=?,product_line_id=?,phone_model_id=?,phone_code_item_id=?,
+                       generated_codes=?,execution_intent='new',provisioning_status=?,provisioning_error=?,
                        execution_resolution_json=jsonb_set(coalesce(execution_resolution_json,'{}'::jsonb),'{dingtalkCodeRegistration}',?::jsonb,true),
                        version_no=version_no+1,updated_at=now(),updated_by=?
                  where application_id=?
-                """,requestId,configuredLine,phoneModelId,phoneCodeItemId,reservedCodes,repo.json(registration),actor.username(),id);
+                """,requestId,autoProvision,configuredLine,phoneModelId,phoneCodeItemId,reservedCodes,autoProvision?"pending":"blocked",autoProvision?null:"编码已登记，但审批组合印字没有匹配到 PLM 明确登记的手机成员关系",repo.json(registration),actor.username(),id);
             audit("MOLD_APPLICATION_DINGTALK_CODES_REGISTER",id,registration,request,actor);
         });
         return detail(id);
     }
     private void registerDingTalkNewProductCodes(long id,Map<String,Object> row,String reason,List<String> requestedMoldCodes,
+                                                  PhoneCombinationRegistration phoneCombinationRegistration,
                                                   HttpServletRequest request,com.yuewei.plm.common.security.CurrentUser actor) {
         String instance=text(row.get("instanceId"));if(instance==null||instance.length()>123)throw invalid("钉钉实例标识缺失或过长，请先同步审批");
-        String requestId=instance+":mold";
+        String defaultRequestId=instance+":mold";
+        var candidateRequestIds=new LinkedHashSet<String>();candidateRequestIds.add(instance);candidateRequestIds.add(defaultRequestId);
+        String linkedRequestId=text(row.get("dingtalkCodeRequestId"));if(linkedRequestId!=null)candidateRequestIds.add(linkedRequestId);
+        String requestId=defaultRequestId;
         JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
         String productName=text(form.path("productName"));
         Long currentLine=row.get("productLineId") instanceof Number value?value.longValue():null;
@@ -1187,14 +1505,17 @@ public class MoldApplicationService implements ApplicationRunner {
                    and exists(select 1 from regexp_split_to_table(coalesce(a.generated_codes,''),'[[:space:]/，,、;；]+') existing(code)
                                where upper(btrim(existing.code))=?)
                 """,Long.class,id,code)>0)throw invalid("模具编码已登记到其他开模申请，不能重复绑定");
-            if(repo.jdbc().queryForObject("""
+            String otherReservationIds=String.join(",",Collections.nCopies(candidateRequestIds.size(),"?"));
+            var reservationArgs=new ArrayList<Object>(candidateRequestIds);reservationArgs.add(code);reservationArgs.add(code);
+            String reservationSql="""
                 select count(*) from plm_mold_code_reservation r
-                 where r.request_id<>?
+                 where r.request_id not in (%s)
                    and (exists(select 1 from regexp_split_to_table(coalesce(r.response->>'generatedCodes',''),'[[:space:]/，,、;；]+') existing(code)
                                 where upper(btrim(existing.code))=?)
                      or exists(select 1 from jsonb_array_elements(case when jsonb_typeof(r.response->'moldCodes')='array' then r.response->'moldCodes' else '[]'::jsonb end) part
                                 where upper(part->>'code')=?))
-                """,Long.class,requestId,code,code)>0)throw invalid("模具编码预留已关联到其他申请，不能重复绑定");
+                """.formatted(otherReservationIds);
+            if(repo.jdbc().queryForObject(reservationSql,Long.class,reservationArgs.toArray())>0)throw invalid("模具编码预留已关联到其他申请，不能重复绑定");
         }
         if(!observedMaterials.equals(allowedMaterials))throw invalid("登记模具编码没有完整覆盖 PLM 产品线的材质配置");
         String registeredPhoneCode=phoneCode;
@@ -1216,9 +1537,25 @@ public class MoldApplicationService implements ApplicationRunner {
         boolean selectedPhoneMatchesMarking=true;
         try{codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,registeredPhoneCode,codingModel(row));}
         catch(BusinessException mismatch){
-            boolean combined=text(row.get("model")).contains("/")||text(row.get("model")).contains("／");
+            boolean combined=hasDingTalkPhoneCombinationMarking(row);
             if(!combined||!"型号名称与明确选择的标准手机不一致，请核对资料".equals(mismatch.getMessage()))throw mismatch;
             selectedPhoneMatchesMarking=false;
+        }
+        boolean combinedMarking=hasDingTalkPhoneCombinationMarking(row);
+        String combinationMarking=dingTalkPhoneCombinationMarking(row);
+        if(combinedMarking)selectedPhoneMatchesMarking=dingTalkMarkingMatchesSelectedPhone(
+            row,phoneModelId,phoneCodeItemId,registeredPhoneCode);
+        DingTalkPhoneModelCombinationService.Combination phoneCombination=combinedMarking
+            ?combinationMarking==null?null:phoneCombinations.resolve(productLine,combinationMarking):null;
+        if(phoneCombinationRegistration!=null) {
+            phoneCombination=registerDingTalkPhoneCombination(productLine,row,phoneModelId,phoneCombinationRegistration,reason,actor);
+            selectedPhoneMatchesMarking=true;
+        }
+        if(phoneCombination!=null){
+            var base=phoneCombination.moldCodeBase();
+            if(base.phoneModelId()!=phoneModelId||base.codeItemId()!=phoneCodeItemId||!base.phoneModelCode().equals(registeredPhoneCode))
+                throw invalid("PLM 组合型号的模具编码基准与审批预留手机身份不一致");
+            selectedPhoneMatchesMarking=true;
         }
         String generated=String.join(" / ",moldCodes);
         var moldParts=new ArrayList<Map<String,Object>>();
@@ -1227,28 +1564,62 @@ public class MoldApplicationService implements ApplicationRunner {
             moldParts.add(Map.of("code",code,"materialCode",parts.materialCode(),"partType",com.yuewei.plm.common.util.ProductBusinessCodeGenerator.moldPartType(parts.materialCode())));
         }
         var response=new LinkedHashMap<String,Object>();response.put("requestId",instance);response.put("resolutionStatus","new");response.put("productLineId",productLine);response.put("productSpecificCode",prefix);response.put("phoneModelId",phoneModelId);response.put("phoneCodeItemId",phoneCodeItemId);response.put("phoneModelCode",registeredPhoneCode);response.put("generatedCodes",generated);response.put("moldCodes",moldParts);response.put("manualCodeRegistration",true);
+        if(phoneCombination!=null)response.put("phoneModelGroup",phoneCombination.snapshot());
         var fingerprint=Map.of("applicationId",id,"instanceId",instance,"productLineId",productLine,"productSpecificCode",prefix,"phoneModelId",phoneModelId,"phoneCodeItemId",phoneCodeItemId,"generatedCodes",generated);
         String requestHash=MoldApplicationMedia.hash(repo.json(fingerprint).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        var prior=repo.jdbc().queryForList("select request_hash,application_id,response::text as response from plm_mold_code_reservation where request_id=? for update",requestId);
+        String candidatePlaceholders=String.join(",",Collections.nCopies(candidateRequestIds.size(),"?"));
+        var reservationLookupArgs=new ArrayList<Object>(candidateRequestIds);reservationLookupArgs.add(id);
+        String reservationLookupSql="""
+            select request_id as "requestId",request_hash as "requestHash",application_id as "applicationId",
+                   phone_code_item_id as "phoneCodeItemId",reservation_state as "reservationState",response::text as response
+              from plm_mold_code_reservation
+             where request_id in (%s) or application_id=?
+             order by created_at desc,request_id
+             for update
+            """.formatted(candidatePlaceholders);
+        var prior=repo.jdbc().queryForList(reservationLookupSql,reservationLookupArgs.toArray());
         if(prior.size()>1)throw invalid("此钉钉实例对应多个 PLM 编码预留，请管理员核对");
         if(!prior.isEmpty()){
-            Object linked=prior.get(0).get("application_id");if(linked!=null&&((Number)linked).longValue()!=id)throw invalid("此钉钉实例的编码预留已关联到其他申请");
-            var previous=repo.node(prior.get(0).get("response"));
-            if(!requestHash.equals(text(prior.get(0).get("request_hash")))
-                ||!Objects.equals(phoneCodeItemId,prior.get(0).get("phone_code_item_id") instanceof Number value?value.longValue():null))
-                throw invalid("此钉钉实例的编码预留记录与 PLM 手机编码关联不一致");
+            var reservation=prior.get(0);
+            requestId=text(reservation.get("requestId"));
+                if(!"active".equals(reservation.get("reservationState")))throw invalid("此钉钉实例的 PLM 编码预留已释放或失效，不能关联到审批");
+            if(requestId==null||!candidateRequestIds.contains(requestId))throw invalid("申请已关联不属于当前钉钉实例的编码预留");
+            Object linked=reservation.get("applicationId");if(linked!=null&&((Number)linked).longValue()!=id)throw invalid("此钉钉实例的编码预留已关联到其他申请");
+            if(text(reservation.get("requestHash"))==null||!Objects.equals(phoneCodeItemId,reservation.get("phoneCodeItemId") instanceof Number value?value.longValue():null))
+                throw invalid("此钉钉实例的编码预留缺少请求摘要或 PLM 手机编码关联");
+            var previous=repo.node(reservation.get("response"));
+            String previousRequest=text(previous.path("requestId"));
+            if(previousRequest!=null&&!instance.equals(previousRequest)&&!requestId.equals(previousRequest))throw invalid("编码预留中的钉钉实例标识不匹配");
+            String previousInstance=text(previous.path("instanceId"));
+            if(previousInstance!=null&&!instance.equals(previousInstance))throw invalid("编码预留中的审批实例标识不匹配");
             Long previousPhoneCodeItem=previous.path("phoneCodeItemId").canConvertToLong()?previous.path("phoneCodeItemId").longValue():null;
-            if(!previous.path("manualCodeRegistration").asBoolean(false)||!"new".equals(previous.path("resolutionStatus").asText())||!instance.equals(text(previous.path("requestId")))||!Objects.equals(phoneCodeItemId,previousPhoneCodeItem))throw invalid("此钉钉实例已有非本操作创建的编码预留，不能改作新产品编码登记");
-            if(!Objects.equals(generated,text(previous.path("generatedCodes")))||!Objects.equals(productLine,previous.path("productLineId").isNumber()?previous.path("productLineId").longValue():null)||!Objects.equals(prefix,text(previous.path("productSpecificCode")))||!Objects.equals(phoneModelId,previous.path("phoneModelId").isNumber()?previous.path("phoneModelId").longValue():null)||!Objects.equals(registeredPhoneCode,text(previous.path("phoneModelCode"))))throw invalid("此钉钉实例已有不同编码预留，不能覆盖");
+            if(!"new".equals(previous.path("resolutionStatus").asText())
+                ||!new TreeSet<>(codes(text(previous.path("generatedCodes")))).equals(moldCodes)
+                ||!Objects.equals(productLine,previous.path("productLineId").isNumber()?previous.path("productLineId").longValue():null)
+                ||!Objects.equals(prefix,text(previous.path("productSpecificCode")))
+                ||!Objects.equals(phoneModelId,previous.path("phoneModelId").isNumber()?previous.path("phoneModelId").longValue():null)
+                ||!Objects.equals(registeredPhoneCode,text(previous.path("phoneModelCode")))
+                ||previousPhoneCodeItem!=null&&!Objects.equals(phoneCodeItemId,previousPhoneCodeItem))
+                throw invalid("此钉钉实例已有不同产品线、手机身份或模具编码的预留，不能覆盖");
+            if(previous.path("moldCodes").isArray()&&!previous.path("moldCodes").isEmpty()){
+                var previousParts=new TreeSet<String>();previous.path("moldCodes").forEach(part->{String code=text(part.path("code"));if(code!=null)previousParts.add(code.toUpperCase(Locale.ROOT));});
+                if(!previousParts.equals(moldCodes))throw invalid("编码预留的模具部件明细与编码列表不一致");
+            }
         }else{
+            requestId=defaultRequestId;
             repo.jdbc().update("insert into plm_mold_code_reservation(request_id,request_hash,application_id,phone_code_item_id,response,created_by) values(?,?,?,?,?::jsonb,?)",requestId,requestHash,id,phoneCodeItemId,repo.json(response),actor.username());
+            for(String code:moldCodes)repo.jdbc().update("insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state) values(?,?,'new','active')",requestId,code);
+            repo.jdbc().update("insert into plm_mold_code_reservation_event(request_id,action,actor,reason) values(?,'reserved',?,?)",requestId,actor.username(),reason.trim());
         }
+            requireActiveDingTalkReservation(requestId,moldCodes);
         boolean autoProvision=selectedPhoneMatchesMarking;
         String blockedReason=autoProvision?null:"编码已登记，但模具印字不能唯一对应所选 PLM 手机身份；请工程核对组合型号及建档范围";
         var registration=new LinkedHashMap<String,Object>();registration.put("requestId",requestId);registration.put("instanceId",instance);registration.put("processCode",row.get("processCode"));registration.put("productName",productName);registration.put("productLineId",productLine);registration.put("productSpecificCode",prefix);registration.put("phoneModelId",phoneModelId);registration.put("phoneCodeItemId",phoneCodeItemId);registration.put("phoneModelCode",registeredPhoneCode);registration.put("generatedCodes",generated);registration.put("manualCodeRegistration",true);registration.put("reason",reason.trim());registration.put("actorId",actor.userId());registration.put("actorName",actor.displayName());registration.put("registeredAt",OffsetDateTime.now().toString());registration.put("automaticProvisioningEnabled",autoProvision);if(blockedReason!=null)registration.put("automaticProvisioningBlockedReason",blockedReason);
+        if(phoneCombination!=null)registration.put("phoneModelGroup",phoneCombination.snapshot());
         if(hasValidCodes(text(row.get("generatedCodes")))&&!new TreeSet<>(codes(text(row.get("generatedCodes")))).equals(moldCodes))throw invalid("申请已有模具编码与本次登记不一致，请先核对冲突");
         if(text(row.get("dingtalkCodeRequestId"))!=null&&!requestId.equals(row.get("dingtalkCodeRequestId")))throw invalid("申请已关联另一编码预留，不能覆盖");
-        int linked=repo.jdbc().update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",id,requestId,id);
+        var reservationMetadata=new LinkedHashMap<String,Object>();reservationMetadata.put("manualCodeRegistration",true);reservationMetadata.put("registrationInstanceId",instance);if(phoneCombination!=null)reservationMetadata.put("phoneModelGroup",phoneCombination.snapshot());
+        int linked=repo.jdbc().update("update plm_mold_code_reservation set application_id=?,response=response||?::jsonb where request_id=? and (application_id is null or application_id=?)",id,repo.json(reservationMetadata),requestId,id);
         if(linked!=1)throw invalid("编码预留已被其他操作修改，请刷新后重试");
         repo.jdbc().update("""
             update plm_mold_application
@@ -1262,6 +1633,52 @@ public class MoldApplicationService implements ApplicationRunner {
         audit("MOLD_APPLICATION_DINGTALK_CODES_REGISTER",id,registration,request,actor);
     }
     boolean isDingTalkNewProductMoldFlow(Map<String,Object> row){return "dingtalk".equals(row.get("sourceSystem"))&&Objects.equals(props.getResearchProcessCode(),row.get("processCode"));}
+    private DingTalkPhoneModelCombinationService.Combination registerDingTalkPhoneCombination(long productLineId,Map<String,Object> row,
+            long reservedBasePhoneModelId,PhoneCombinationRegistration input,String registrationReason,
+            com.yuewei.plm.common.security.CurrentUser actor) {
+        boolean combined=hasDingTalkPhoneCombinationMarking(row);String marking=dingTalkPhoneCombinationMarking(row);
+        if(!combined||marking==null)throw invalid("仅当钉钉型号印字对应组合型号时，才能登记组合成员关系");
+        if(!DingTalkPhoneModelCombinationService.normalize(marking).equals(DingTalkPhoneModelCombinationService.normalize(input.combinationName())))
+            throw invalid("组合关系印字必须与钉钉审批中的型号或模具印字完全一致");
+        if(input.moldCodeBasePhoneModelId()==null||input.moldCodeBasePhoneModelId()!=reservedBasePhoneModelId)
+            throw invalid("所选模具编码基准与预留编码的手机身份不一致");
+        if(input.phoneModelIds()==null||!input.phoneModelIds().contains(reservedBasePhoneModelId))
+            throw invalid("组合成员必须包含模具编码预留对应的基准手机");
+        String basis=text(input.registrationBasis());if(basis==null)basis=text(registrationReason);
+        return phoneCombinations.register(new DingTalkPhoneModelCombinationService.Registration(productLineId,
+            marking,input.phoneModelIds(),reservedBasePhoneModelId,basis,actor.username()));
+    }
+    private void requireActiveDingTalkReservation(String requestId,Collection<String> expectedCodes) {
+        try {
+            codes.requireActiveReservation(requestId,expectedCodes);
+        } catch(BusinessException invalidReservation) {
+            throw invalid("PLM 模具编码预留已释放、冲突、不完整或不存在，不能关联到钉钉审批");
+        }
+    }
+    boolean hasDingTalkPhoneCombinationMarking(Map<String,Object> row){
+        JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
+        return containsPhoneSlash(text(row.get("model")))||containsPhoneSlash(text(form.path("moldMarking")));
+    }
+    private boolean dingTalkMarkingMatchesSelectedPhone(Map<String,Object> row,long phoneModelId,long phoneCodeItemId,String phoneCode){
+        if(!hasDingTalkPhoneCombinationMarking(row))return true;
+        String marking=dingTalkPhoneCombinationMarking(row);
+        if(marking==null)return false;
+        try{
+            codes.references().requireSelectedPhone(phoneModelId,phoneCodeItemId,phoneCode,marking);
+            return true;
+        }catch(BusinessException mismatch){
+            if("型号名称与明确选择的标准手机不一致，请核对资料".equals(mismatch.getMessage()))return false;
+            throw mismatch;
+        }
+    }
+    String dingTalkPhoneCombinationMarking(Map<String,Object> row){
+        JsonNode form=row.get("form") instanceof JsonNode value?value:repo.node("{}");
+        String model=text(row.get("model"));String marking=text(form.path("moldMarking"));
+        boolean modelCombined=containsPhoneSlash(model);boolean markingCombined=containsPhoneSlash(marking);
+        if(modelCombined&&markingCombined&&!DingTalkPhoneModelCombinationService.normalize(model).equals(DingTalkPhoneModelCombinationService.normalize(marking)))return null;
+        return markingCombined?marking:modelCombined?model:null;
+    }
+    private static boolean containsPhoneSlash(String value){return value!=null&&(value.contains("/")||value.contains("／"));}
     public Map<String,Object> retryProvision(long id,long version,HttpServletRequest request){convertPermission();var row=require(id,false);if(!researchSubmission(row))requireModelExecution(row);if(((Number)row.get("version")).longValue()!=version)throw new BusinessException(40901,"申请已更新，请刷新");if(!Boolean.TRUE.equals(row.get("approvalGranted")))throw invalid("钉钉审批尚未确认通过");boolean directDingTalk="dingtalk".equals(row.get("sourceSystem"))&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"));if(!"plm".equals(row.get("sourceSystem"))&&!directDingTalk)throw invalid("历史申请请先确认目标后转入，不能自动批量创建");if(directDingTalk&&(!"COMPLETED".equals(row.get("remoteStatus"))||!Set.of("agree","approve").contains(Objects.toString(row.get("remoteResult"),"").toLowerCase(Locale.ROOT))))throw invalid("钉钉审批流程尚未最终通过，PLM 会在流程通过后自动建档");autoProvision(id,!directDingTalk);return detail(id);}
     private void enrichResearchCoding(Map<String,Object> row){
         if(!(row.get("sourceSnapshot") instanceof JsonNode source)||!source.path("research").isObject())return;

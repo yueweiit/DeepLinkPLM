@@ -97,6 +97,9 @@ plm:
         enabled: ${PLM_CRM_CATALOG_SYNC_ENABLED:false}
         base-url: ${PLM_CRM_CATALOG_SYNC_BASE_URL:}
         api-key: ${PLM_CRM_CATALOG_SYNC_API_KEY:}
+      product-listing:
+        photo-base-url: ${PLM_CRM_PRODUCT_LISTING_PHOTO_BASE_URL:${APP_MOLD_APPLICATION_APPROVAL_PHOTO_BASE_URL:}}
+        template-id: ${PLM_CRM_PRODUCT_LISTING_TEMPLATE_ID:}
     dingtalk:
       enabled: ${DINGTALK_INTEGRATION_ENABLED:true}
       corp-id: ${DINGTALK_CORP_ID:}

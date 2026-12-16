@@ -1,0 +1,292 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { CrmDictionary, CrmOrderMode, CrmProductCandidate, CrmSpecField } from '@/api/modules/crmCatalogSync'
+import { crmListingProductCandidates, crmListingPublicationTarget } from '@/api/modules/partnerOperations'
+import type { CrmListingPublication, CrmListingPushOptions, CrmListingSku, CrmListingSkuPublication, CrmListingSource,
+  CrmListingTarget, CrmListingTargetDetails } from '@/types/partnerLifecycle'
+import { partnerError } from '@/utils/partnerError'
+
+const props = defineProps<{ option: CrmListingPushOptions; dictionaries: CrmDictionary[]; linked?: CrmListingTargetDetails; saving: boolean }>()
+const emit = defineEmits<{ change: [CrmListingPublication | null] }>()
+const drafts = ref<Record<number, CrmListingSkuPublication>>({})
+const selected = ref<number[]>([])
+const mode = ref<'create' | 'bind'>(props.linked ? 'bind' : 'create')
+const target = ref<CrmListingTargetDetails | undefined>(props.linked)
+const targetId = ref(props.linked?.crmProductId ?? '')
+const keyword = ref(props.option.product.name)
+const candidates = ref<CrmProductCandidate[]>([])
+const candidateTotal = ref(0), candidatePage = ref(0)
+const searching = ref(false), resolving = ref(false), error = ref('')
+let searchEpoch = 0, targetEpoch = 0
+onBeforeUnmount(() => { searchEpoch++; targetEpoch++ })
+
+const source = ref<CrmListingSource>(props.linked?.catalog.source || 'EXTERNAL_PURCHASE')
+const templateId = ref('')
+const hasVersion = ref(props.linked?.hasVersion ?? false)
+const supplierIds = ref<string[]>([...(props.linked?.catalog.supplierIds ?? [])])
+const tagIds = ref<string[]>([...(props.linked?.catalog.tagIds ?? [])])
+const mold = ref(props.linked?.catalog.sales?.mold ?? false)
+const production = ref(props.linked?.catalog.sales?.production ?? false)
+const orderModes = ref<CrmOrderMode[]>([...(props.linked?.catalog.sales?.orderModes ?? ['NO_PRINT'])])
+
+const templates = computed(() => props.dictionaries.filter(row => row.kind === 'SPEC_TEMPLATE' && row.active !== false))
+const suppliers = computed(() => props.dictionaries.filter(row => row.kind === 'SUPPLIER' && row.active !== false))
+const tagGroups = computed(() => props.dictionaries.filter(row => row.kind === 'TAG_GROUP' && row.active !== false)
+  .map(group => ({ ...group, options: (group.options ?? []).filter(option => option.active !== false) })))
+const template = computed(() => mode.value === 'create' ? templates.value.find(row => row.id === templateId.value) : target.value?.catalog.template)
+const phoneFields = new Set(['brandName', 'modelName', 'phoneModelId', 'phoneBrandId', 'colorCode', 'colorShortCode',
+  'colorNameZh', 'colorNameEn', 'colorNameEs', 'comboName', 'version', 'moldStatus'])
+const extraFields = computed(() => (template.value?.fields ?? []).filter(field => !template.value?.legacyPhone || !phoneFields.has(field.id)))
+const alreadyListed = computed(() => new Set(props.option.publishedSkuIds ?? []))
+const allowedSkus = computed(() => new Set(props.option.skus.filter(sku => sku.eligible && !alreadyListed.value.has(sku.internalSkuId)
+  && (!template.value?.legacyPhone || !!sku.phoneModelCode)).map(sku => sku.internalSkuId)))
+const orderChoices: { value: CrmOrderMode; label: string; needsVersion?: boolean }[] = [
+  { value: 'NO_PRINT', label: '不印刷' }, { value: 'PC_PRINT', label: 'PC 印刷', needsVersion: true },
+  { value: 'PC_PRINT_X2', label: 'PC 双片印刷', needsVersion: true }, { value: 'TWO_IN_ONE', label: '二合一' },
+  { value: 'THREE_IN_ONE', label: '三合一' },
+]
+const availableOrders = computed(() => orderChoices.filter(item => !item.needsVersion || hasVersion.value))
+const restrictedTemplate = computed(() => mode.value === 'create' && template.value?.legacyCombo)
+const formDisabled = computed(() => props.saving || !props.option.canSubmit || !!props.option.reasons.length)
+
+function fieldOptions(field: CrmSpecField) {
+  const groups = target.value?.catalog.codeGroups ?? props.dictionaries
+  return (field.codeGroupId ? groups.find(row => row.id === field.codeGroupId)?.options ?? [] : field.options ?? [])
+    .filter(option => option.active !== false)
+}
+
+function savedSku(sku: CrmListingSku) {
+  const code = sku.skuCode?.trim().toUpperCase()
+  const matches = (target.value?.skus ?? []).filter(row => row.itemCode.trim().toUpperCase() === code)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+function initializeSku(sku: CrmListingSku) {
+  const saved = savedSku(sku)
+  drafts.value[sku.internalSkuId] = { basePrice: saved?.basePrice, version: saved?.version, comboName: saved?.comboName,
+    moldStatus: saved?.moldStatus === '1' || saved?.moldStatus === '2' ? saved.moldStatus : undefined,
+    specValues: { ...saved?.specValues } }
+}
+
+function resetSkuInputs() {
+  drafts.value = {}
+  for (const sku of props.option.skus) if (selected.value.includes(sku.internalSkuId)) initializeSku(sku)
+}
+
+function setSpec(id: number, field: string, value: string | number | null | undefined) {
+  if (value == null || value === '') delete drafts.value[id].specValues[field]
+  else drafts.value[id].specValues[field] = String(value)
+}
+
+function setTemplate() {
+  const selectedTemplate = template.value
+  hasVersion.value = selectedTemplate?.hasVersion ?? false
+  mold.value = source.value === 'SELF_DEVELOPED' && !!selectedTemplate?.sales?.mold
+  production.value = source.value === 'SELF_DEVELOPED' && !!selectedTemplate?.sales?.production
+  orderModes.value = [...(selectedTemplate?.sales?.orderModes ?? ['NO_PRINT'])]
+  resetSkuInputs()
+}
+
+function changeMode() {
+  targetEpoch++
+  target.value = undefined
+  targetId.value = ''
+  resolving.value = false
+  error.value = ''
+  source.value = 'EXTERNAL_PURCHASE'
+  supplierIds.value = []
+  tagIds.value = []
+  setTemplate()
+}
+
+async function search(append = false) {
+  const epoch = ++searchEpoch
+  const page = append ? candidatePage.value + 1 : 1
+  searching.value = true
+  error.value = ''
+  try {
+    const found = await crmListingProductCandidates(props.option.listingId, keyword.value.trim(), page)
+    if (epoch !== searchEpoch) return
+    candidates.value = append ? [...candidates.value, ...found.records] : found.records
+    candidateTotal.value = found.total
+    candidatePage.value = page
+  } catch (failure) {
+    if (epoch === searchEpoch) error.value = partnerError(failure)
+  } finally {
+    if (epoch === searchEpoch) searching.value = false
+  }
+}
+
+async function chooseTarget(id: string) {
+  const epoch = ++targetEpoch
+  const choice = candidates.value.find(item => item.crmProductId === id)
+  target.value = undefined
+  error.value = ''
+  resolving.value = !!choice
+  if (!choice) return
+  const selectedTarget: CrmListingTarget = { crmProductId: choice.crmProductId, productSeriesId: choice.productSeriesId,
+    productName: choice.productName || choice.seriesNameZh || choice.crmProductId }
+  try {
+    const info = await crmListingPublicationTarget(props.option.listingId, selectedTarget)
+    if (epoch !== targetEpoch) return
+    if (!info?.crmProductId) throw new Error('CRM 未返回商品规格')
+    target.value = { ...info, productName: selectedTarget.productName }
+    const saved = info.catalog
+    source.value = saved.source || 'EXTERNAL_PURCHASE'
+    hasVersion.value = info.hasVersion
+    supplierIds.value = [...(saved.supplierIds ?? [])]
+    tagIds.value = [...(saved.tagIds ?? [])]
+    mold.value = saved.sales?.mold ?? false
+    production.value = saved.sales?.production ?? false
+    orderModes.value = [...(saved.sales?.orderModes ?? ['NO_PRINT'])]
+    resetSkuInputs()
+  } catch (failure) {
+    if (epoch === targetEpoch) error.value = partnerError(failure)
+  } finally {
+    if (epoch === targetEpoch) resolving.value = false
+  }
+}
+
+watch(availableOrders, options => { orderModes.value = orderModes.value.filter(mode => options.some(item => item.value === mode)) })
+watch(allowedSkus, allowed => { selected.value = selected.value.filter(id => allowed.has(id)) })
+watch(selected, ids => {
+  for (const sku of props.option.skus) if (ids.includes(sku.internalSkuId) && !drafts.value[sku.internalSkuId]) initializeSku(sku)
+}, { flush: 'sync' })
+
+const publication = computed<CrmListingPublication | null>(() => {
+  const chosenTemplate = template.value
+  if (!chosenTemplate?.revision || restrictedTemplate.value || resolving.value || !selected.value.length || !orderModes.value.length) return null
+  if (mode.value === 'bind' && !target.value) return null
+  const skus: Record<number, CrmListingSkuPublication> = {}
+  for (const id of selected.value) {
+    const sku = drafts.value[id]
+    if (!sku || !allowedSkus.value.has(id) || sku.basePrice == null || !Number.isFinite(sku.basePrice) || sku.basePrice < 0
+      || mold.value && !sku.moldStatus || chosenTemplate.legacyCombo && !sku.comboName?.trim()
+      || chosenTemplate.legacyPhone && chosenTemplate.fields?.some(field => field.id === 'version' && field.required) && !sku.version?.trim()) return null
+    const specValues: Record<string, string> = {}
+    for (const field of extraFields.value) {
+      const value = sku.specValues[field.id]?.trim()
+      if (!value && field.required) return null
+      if (value) specValues[field.id] = value
+    }
+    const original = props.option.skus.find(option => option.internalSkuId === id)
+    const savedPrice = original ? savedSku(original)?.basePrice : undefined
+    skus[id] = { ...sku, basePrice: sku.basePrice === savedPrice ? undefined : sku.basePrice, specValues }
+  }
+  const bound = target.value
+  return { target: bound ? { crmProductId: bound.crmProductId, productSeriesId: bound.productSeriesId,
+    productName: bound.productName || bound.crmProductId } : undefined, templateId: chosenTemplate.id,
+    templateRevision: chosenTemplate.revision, source: source.value, hasVersion: hasVersion.value,
+    supplierIds: [...supplierIds.value], tagIds: [...tagIds.value], sales: { mold: mold.value,
+      production: source.value === 'SELF_DEVELOPED' && production.value, orderModes: [...orderModes.value] }, skus }
+})
+watch(publication, value => emit('change', value), { immediate: true })
+</script>
+
+<template>
+  <el-form label-position="top" :disabled="formDisabled" class="publication-form">
+    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <el-form-item v-if="linked" label="已绑定 CRM 商品"><strong>{{ linked.productName || linked.crmProductId }}</strong></el-form-item>
+    <el-form-item v-else label="CRM 商品">
+      <el-radio-group v-model="mode" @change="changeMode"><el-radio value="create">新建商品</el-radio><el-radio value="bind">绑定已有商品</el-radio></el-radio-group>
+    </el-form-item>
+    <div v-if="!linked && mode === 'bind'" class="publication-search">
+      <el-input v-model="keyword" placeholder="搜索 CRM 商品名称或系列码" @keyup.enter="search()" />
+      <el-button :loading="searching" @click="search()">查询</el-button>
+      <el-select v-model="targetId" filterable clearable :loading="resolving" placeholder="选择已有 CRM 商品" @change="chooseTarget">
+        <el-option v-for="item in candidates" :key="item.crmProductId" :value="item.crmProductId"
+          :label="[item.productName || item.seriesNameZh || item.crmProductId, item.seriesCode].filter(Boolean).join(' · ')"
+          :disabled="!!item.externalProductId && item.externalProductId !== `partner-${option.product.productId}`" />
+      </el-select>
+      <el-button v-if="candidates.length < candidateTotal" :loading="searching" @click="search(true)">更多商品</el-button>
+    </div>
+    <div class="publication-settings">
+      <el-form-item label="规格模板" required>
+        <el-select v-if="mode === 'create'" v-model="templateId" filterable data-test="publication-template" placeholder="选择 CRM 规格模板" @change="setTemplate">
+          <el-option v-for="item in templates" :key="item.id" :label="item.name" :value="item.id" />
+        </el-select>
+        <span v-else>{{ template?.name || '等待选择商品或在 CRM 设置规格模板' }}</span>
+      </el-form-item>
+      <el-form-item label="商品来源" required>
+        <el-select v-model="source" data-test="publication-source"><el-option label="贸易款" value="EXTERNAL_PURCHASE" /><el-option label="自研款" value="SELF_DEVELOPED" /></el-select>
+      </el-form-item>
+      <el-form-item label="CRM 供应商">
+        <el-select v-model="supplierIds" multiple filterable clearable placeholder="选填">
+          <el-option v-for="item in suppliers" :key="item.id" :label="item.name" :value="item.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="商品标签">
+        <el-select v-model="tagIds" multiple filterable clearable placeholder="选填">
+          <el-option-group v-for="group in tagGroups" :key="group.id" :label="group.name">
+            <el-option v-for="item in group.options" :key="item.id" :label="item.name" :value="item.id" />
+          </el-option-group>
+        </el-select>
+      </el-form-item>
+      <el-form-item label="下单方式" required>
+        <el-select v-model="orderModes" multiple :disabled="!template" placeholder="选择可用下单方式">
+          <el-option v-for="item in availableOrders" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="商品规则">
+        <el-checkbox v-model="hasVersion">支持打印款</el-checkbox>
+        <el-checkbox v-model="mold">记录开模状态</el-checkbox>
+        <el-checkbox v-if="source === 'SELF_DEVELOPED'" v-model="production">启用生产流程</el-checkbox>
+      </el-form-item>
+    </div>
+    <el-alert v-if="restrictedTemplate" title="请先在 CRM 配好套餐，再绑定该商品上架" type="warning" :closable="false" />
+    <el-checkbox-group v-model="selected" class="publication-skus">
+      <section v-for="sku in option.skus" :key="sku.specId" class="publication-sku">
+        <el-checkbox :value="sku.internalSkuId" :disabled="!allowedSkus.has(sku.internalSkuId)">
+          {{ sku.skuCode || sku.specName }}{{ sku.skuName ? ` · ${sku.skuName}` : '' }}
+        </el-checkbox>
+        <small v-if="sku.phoneModelName || sku.color" class="publication-sku-details">
+          {{ [sku.phoneModelName, sku.phoneModelCode, sku.color, sku.colorCode].filter(Boolean).join(' · ') }}
+        </small>
+        <span v-if="alreadyListed.has(sku.internalSkuId)">已上架</span>
+        <small v-else-if="!sku.eligible" class="publication-error">{{ sku.reason }}</small>
+        <small v-else-if="template?.legacyPhone && !sku.phoneModelCode" class="publication-error">所选模板需要已关联的手机型号</small>
+        <div v-if="selected.includes(sku.internalSkuId) && drafts[sku.internalSkuId]" class="publication-settings">
+          <el-form-item label="销售价" required>
+            <el-input-number v-model="drafts[sku.internalSkuId].basePrice" :min="0" :precision="4" :controls="false" placeholder="本次销售价" data-test="publication-price" />
+          </el-form-item>
+          <el-form-item v-if="template?.legacyPhone && hasVersion" label="版本">
+            <el-input v-model="drafts[sku.internalSkuId].version" maxlength="50" />
+          </el-form-item>
+          <el-form-item v-if="template?.legacyCombo" label="套餐名称" required>
+            <el-input v-model="drafts[sku.internalSkuId].comboName" maxlength="128" />
+          </el-form-item>
+          <el-form-item v-if="mold" label="开模状态" required>
+            <el-select v-model="drafts[sku.internalSkuId].moldStatus" placeholder="选择状态">
+              <el-option label="已开模" value="1" /><el-option label="未开模" value="2" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-for="field in extraFields" :key="field.id" :label="field.name" :required="field.required">
+            <el-select v-if="field.type === 'SELECT'" :model-value="drafts[sku.internalSkuId].specValues[field.id]" filterable clearable
+              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)">
+              <el-option v-for="entry in fieldOptions(field)" :key="entry.id" :label="entry.name" :value="entry.id" />
+            </el-select>
+            <el-input-number v-else-if="field.type === 'NUMBER'" :controls="false"
+              :model-value="drafts[sku.internalSkuId].specValues[field.id] ? Number(drafts[sku.internalSkuId].specValues[field.id]) : undefined"
+              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)" />
+            <el-input v-else :model-value="drafts[sku.internalSkuId].specValues[field.id]" maxlength="500"
+              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)" />
+          </el-form-item>
+        </div>
+      </section>
+    </el-checkbox-group>
+  </el-form>
+</template>
+
+<style scoped>
+.publication-settings,.publication-search{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.publication-search{align-items:center;gap:8px;margin-bottom:12px}
+.publication-search .el-button{justify-self:start}
+.publication-skus{display:block}
+.publication-sku{padding:6px 0;border-top:1px solid var(--el-border-color-lighter)}
+.publication-sku .el-checkbox{max-width:100%;height:auto;min-height:28px}
+.publication-sku :deep(.el-checkbox__label){white-space:normal;overflow-wrap:anywhere}
+.publication-sku>span,.publication-error{margin-left:8px}
+.publication-sku-details{margin-left:8px;color:var(--el-text-color-secondary)}
+.publication-error{color:var(--el-color-danger)}
+@media(max-width:620px){.publication-settings,.publication-search{grid-template-columns:minmax(0,1fr)}}
+</style>

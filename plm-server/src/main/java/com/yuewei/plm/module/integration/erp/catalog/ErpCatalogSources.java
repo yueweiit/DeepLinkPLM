@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -23,7 +24,7 @@ class ErpCatalogSources {
     private static final String PRODUCT_GROUP = """
             select line.product_id::text id,line.product_specific_code code,line.product_name label,line.product_code extra
               from plm_product line where line.product_type='product_line' and %s
-            """.formatted(active("line"));
+            """.formatted(activeProductLine("line"));
     private static final String MATERIAL = """
             select i.inventory_id::text id,i.inventory_code code,i.inventory_name label,i.specification extra,
                    i.stock_uom unit,g.material_group_id::text group_id,g.group_code,g.display_name group_label
@@ -38,8 +39,8 @@ class ErpCatalogSources {
                and not exists (select 1 from plm_finished_product_mapping f where f.mapping_code=i.inventory_code)
             """;
     private static final String FINISHED = """
-            select sku.product_id::text id,sku.finished_product_code code,sku.product_name label,
-                   concat_ws(' ',line.product_name,model.model_name,sku.color) extra,
+            select sku.product_id::text id,sku.finished_product_code code,phone.code_name label,
+                   concat_ws(' ',sku.product_name,line.product_name,model.model_name,sku.color) extra,
                    line.product_id line_id,line.product_name line_name,line.product_specific_code specific,
                    phone.code_value phone_code,sku.color_code,sku.color specification
               from plm_product sku
@@ -56,12 +57,13 @@ class ErpCatalogSources {
                and coalesce(nullif(sku.phone_model_code,''),phone.code_value)=phone.code_value
                and coalesce(nullif(sku.product_specific_code,''),line.product_specific_code)=line.product_specific_code
                and nullif(btrim(sku.finished_product_code),'') is not null
-            """.formatted(active("project"), active("line"), active("sku"));
+            """.formatted(active("project"), activeProductLine("line"), active("sku"));
     private static final String SEMI_FINISHED = """
             select concat(o.process_production_operation_selection_id,':',c.product_production_color_decision_id) id,
                    coalesce(nullif(op.operation_craft_code,''),op.process_param_json->>'operationCraftCode','') code,
-                   concat_ws(' · ',line.product_name,model.model_name,c.color_name,op.process_name) label,
-                   concat_ws(' ',project.product_name,phone.code_value,c.color_code) extra,
+                   phone.code_name label,
+                   concat_ws(' ',concat_ws(' · ',line.product_name,model.model_name,c.color_name,op.process_name),
+                             project.product_name,phone.code_value,c.color_code) extra,
                    line.product_id line_id,line.product_name line_name,line.product_specific_code specific,
                    phone.code_value phone_code,c.color_code,c.color_name specification,op.finished_product_flag,
                    coalesce(nullif(op.business_operation_code,''),op.process_param_json->>'businessOperationCode','') route_code
@@ -93,16 +95,20 @@ class ErpCatalogSources {
                    and phone.status='enabled' and phone.deleted_flag=0 and phone.code_value=project.phone_model_code
              where o.status='confirmed' and o.deleted_flag=0
                and project.product_specific_code=line.product_specific_code
-            """.formatted(active("project"), active("line"));
+            """.formatted(active("project"), activeProductLine("line"));
+    // The fourth capture of the shared complete-code pattern is the base phone code in both mold formats.
     private static final String MOLD = """
-            select m.product_mold_code_id::text id,m.mold_code code,
-                   coalesce(nullif(btrim(m.mold_name),''),concat_ws(' · ',line.product_name,m.mold_code)) label,
-                   line.product_name extra,line.product_id line_id,line.product_name line_name,
-                   line.product_specific_code specific
+            select m.product_mold_code_id::text id,m.mold_code code,phone.code_name label,
+                   concat_ws(' ',line.product_name,coalesce(nullif(btrim(m.mold_name),''),
+                             concat_ws(' · ',line.product_name,m.mold_code))) extra,
+                   line.product_id line_id,line.product_name line_name,line.product_specific_code specific,
+                   phone.code_value phone_code
               from plm_product_mold_code m
               join plm_product line on line.product_id=m.product_id and line.product_type='product_line' and %s
-             where m.deleted_flag=0 and m.status='active' and btrim(m.mold_code) ~* :completeMold
-            """.formatted(active("line"));
+              join plm_code_item phone on phone.code_type='phone_model' and phone.status='enabled' and phone.deleted_flag=0
+                   and phone.code_value=(regexp_match(btrim(m.mold_code),:completeMold,'i'))[4]
+             where m.deleted_flag=0 and m.status='active'
+            """.formatted(activeProductLine("line"));
     private static final String COMPLETE_MOLD = "^" + ProductBusinessCodeGenerator.COMPLETE_MOLD_CODE_REGEX + "$";
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -126,7 +132,7 @@ class ErpCatalogSources {
     }
 
     Slice search(Kind kind, String keyword, int offset, int limit, Long productLineId) {
-        var rows = load(kind, "", keyword, offset, limit + 1, productLineId);
+        var rows = load(kind, "", keyword, offset, limit + 1, productLineId, false);
         return new Slice(verified(kind, rows.stream().limit(limit).toList()), rows.size() > limit);
     }
 
@@ -135,8 +141,28 @@ class ErpCatalogSources {
                 new BusinessException(40901, "PLM 来源资料已变更、未正式确认或编码关系待核对"));
     }
 
+    Optional<Source> findProductionItem(Kind kind, String code, long productLineId) {
+        var rows = verified(kind, load(kind, "", code, 0, 3, productLineId, true)).stream()
+                .filter(row -> code.equals(row.code())).toList();
+        if (rows.size() > 1) throw new BusinessException(40901, "PLM 存在多个同码来源，请核对 " + code);
+        return rows.stream().findFirst();
+    }
+
+    Optional<String> phoneFactoryName(String phoneCode) {
+        return jdbc.queryForList("""
+                select code_name from plm_code_item where code_type='phone_model' and status='enabled'
+                  and deleted_flag=0 and code_value=:phoneCode
+                """, Map.of("phoneCode", phoneCode), String.class).stream()
+                .map(String::strip).filter(name -> !name.isEmpty()).findFirst();
+    }
+
     private List<Map<String, Object>> load(Kind kind, String id, String keyword, int offset, int limit,
                                            Long productLineId) {
+        return load(kind, id, keyword, offset, limit, productLineId, false);
+    }
+
+    private List<Map<String, Object>> load(Kind kind, String id, String keyword, int offset, int limit,
+                                           Long productLineId, boolean exactCode) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("sourceId", id).addValue("keyword", keyword).addValue("completeMold", COMPLETE_MOLD)
                 .addValue("offset", offset).addValue("limit", limit).addValue("productLineId", productLineId);
@@ -144,9 +170,10 @@ class ErpCatalogSources {
                 (:keyword='' or strpos(lower(concat_ws(' ',code,label,extra)),lower(:keyword))>0)
                 """;
         String lineFilter = "";
-        if (productLineId != null && (kind == Kind.FINISHED || kind == Kind.SEMI_FINISHED)) {
+        if (productLineId != null && (kind == Kind.FINISHED || kind == Kind.SEMI_FINISHED || kind == Kind.MOLD)) {
             lineFilter = " and line_id=:productLineId";
         }
+        if (exactCode) match = "code=:keyword";
         if (kind == Kind.SEMI_FINISHED && !keyword.isEmpty()) {
             match = semiFinishedMatch(keyword, match, params);
         }
@@ -217,7 +244,7 @@ class ErpCatalogSources {
     private Source mold(Map<String, Object> row, String id, String code, String label) {
         String specific = text(row, "specific");
         if (specific.isBlank()) return null;
-        var parts = codes.parseMoldCode(code, specific, List.of("10", "20"), null);
+        var parts = codes.parseMoldCode(code, specific, List.of("10", "20"), text(row, "phone_code"));
         String material = ProductBusinessCodeGenerator.moldPartType(parts.materialCode());
         String groupCode = "M" + parts.productSpecificCode() + parts.materialCode();
         var group = new GroupSource("mold:" + text(row, "line_id") + ":" + parts.materialCode(), groupCode,
@@ -244,6 +271,12 @@ class ErpCatalogSources {
 
     private static String active(String alias) {
         return "%1$s.deleted_flag=0 and %1$s.master_data_status='active' and %1$s.status not in ('archived','abandoned') "
+                .formatted(alias)
+                + "and coalesce(" + alias + ".lock_status,'') not in ('frozen','abandoned')";
+    }
+
+    private static String activeProductLine(String alias) {
+        return "%1$s.deleted_flag=0 and %1$s.master_data_status='active' and %1$s.status<>'abandoned' "
                 .formatted(alias) + "and coalesce(" + alias + ".lock_status,'') not in ('frozen','abandoned')";
     }
 

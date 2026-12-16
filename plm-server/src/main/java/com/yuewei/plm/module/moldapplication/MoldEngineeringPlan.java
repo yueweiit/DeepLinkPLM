@@ -19,15 +19,22 @@ public final class MoldEngineeringPlan {
         if(input==null||input.isNull()||input.isMissingNode())return null;
         if(!input.isObject())throw invalid("请按申请规格填写工程方案");
         String handling=input.path("handling").asText("pending");
-        if(!Set.of("pending","new","new_set","reuse").contains(handling))throw invalid("请选择有效的工程办理方式");
+        if(!Set.of("pending","new","new_set","reuse","shared_existing").contains(handling))throw invalid("请选择有效的工程办理方式");
         var result=json.createObjectNode();result.put("handling",handling);var rows=result.putArray("specifications");
+        if(input.path("codeRuleVersion").asInt()==2)result.put("codeRuleVersion",2);
+        String identityMode=input.path("identityMode").asText("");
+        if(!identityMode.isBlank()){
+            if(!Set.of("mold_only","manufacturing").contains(identityMode))throw invalid("共模身份方式无效");
+            if("manufacturing".equals(identityMode))result.put("identityMode","manufacturing");
+            else result.put("identityMode",identityMode);
+        }
         JsonNode specs=input.path("specifications");if(!specs.isArray())throw invalid("请提供本次适用规格");
         var keys=new HashSet<String>();
         for(JsonNode value:specs) {
             if(!value.isObject())throw invalid("申请规格无效");
             String key=value.path("key").asText("").strip(),hole=value.path("holeType").asText("").strip();
             if(key.isBlank()||!keys.add(key))throw invalid("申请规格标识缺失或重复");
-            if(!Set.of("","large","precision","other").contains(hole))throw invalid("孔型请选择大孔、精孔或其他");
+            if(!Set.of("","large","precision","mixed","other").contains(hole))throw invalid("孔型请选择大孔、精孔、混合孔或其他");
             String description=value.path("structureDescription").asText("").strip();
             if(description.length()>1000)throw invalid("结构说明不能超过1000字");
             var row=rows.addObject();row.put("key",key);row.put("holeType",hole);row.put("structureDescription",description);
@@ -41,6 +48,28 @@ public final class MoldEngineeringPlan {
         }
         if(input.hasNonNull("codePhoneModelId")) {
             long phone=input.path("codePhoneModelId").asLong();if(!input.path("codePhoneModelId").isIntegralNumber()||!phones(result).contains(phone))throw invalid("刻码基准手机必须属于本次适用范围");result.put("codePhoneModelId",phone);
+        }
+        boolean saveCombination=input.path("saveAsReusableCombination").asBoolean(false);
+        result.put("saveAsReusableCombination",saveCombination);
+        if(input.hasNonNull("phoneCombinationName")) {
+            String name=input.path("phoneCombinationName").asText("").strip();
+            if(name.length()>256)throw invalid("组合型号印字不能超过256字");
+            result.put("phoneCombinationName",name);
+        }
+        if(input.hasNonNull("phoneCombinationBasis")) {
+            String basis=input.path("phoneCombinationBasis").asText("").strip();
+            if(basis.length()>2000)throw invalid("组合成员关系核对依据不能超过2000字");
+            result.put("phoneCombinationBasis",basis);
+        }
+        if(saveCombination) {
+            if(!Set.of("new","new_set").contains(handling))throw invalid("仅新开或加开一套可以登记可复用组合型号关系");
+            String name=result.path("phoneCombinationName").asText("").strip();
+            String basis=result.path("phoneCombinationBasis").asText("").strip();
+            if(name.isBlank())throw invalid("请填写与审批表单一致的组合型号印字");
+            if(basis.isBlank())throw invalid("请填写组合成员关系核对依据");
+            if(phones(result).size()<2)throw invalid("可复用组合型号关系至少需要两个手机身份");
+            if(!result.hasNonNull("codePhoneModelId")&&"new".equals(handling))throw invalid("请选择组合型号的模具编码基准手机");
+            if("new_set".equals(handling)&&result.path("specifications").size()<2)throw invalid("加开一套登记组合关系时，请逐项选择至少两个适用手机");
         }
         return result;
     }

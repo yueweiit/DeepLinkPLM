@@ -45,6 +45,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> {
                 auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                     .requestMatchers(SimpleTokenAuthenticationFilter.APPROVAL_PHOTO_REQUEST).permitAll()
+                    .requestMatchers(SimpleTokenAuthenticationFilter.CRM_LISTING_PHOTO_REQUEST).permitAll()
                     .requestMatchers(
                         "/api/v1/health/**",
                         "/api/v1/auth/login",
@@ -59,8 +60,16 @@ public class SecurityConfig {
                         "/api/v1/integrations/dingtalk/mold-code-resolution",
                         "/api/v1/integrations/dingtalk/catalog",
                         "/api/v1/integrations/dingtalk/product-codes/resolve",
+                        "/api/v1/integrations/dingtalk/crm-skus/prepare",
+                        "/api/v1/integrations/dingtalk/crm-skus/begin",
+                        "/api/v1/integrations/dingtalk/crm-skus/finish",
+                        "/api/v1/integrations/dingtalk/erp-items/reconcile",
                         "/api/v1/integrations/dingtalk/sync-records",
                         "/api/v1/integrations/dingtalk/sync-records/claim",
+                        "/api/v1/integrations/dingtalk/master-data/snapshot",
+                        "/api/v1/integrations/dingtalk/external-sync/claim",
+                        "/api/v1/integrations/dingtalk/external-sync/complete",
+                        "/api/v1/integrations/dingtalk/external-sync/crm-skus/reconcile",
                         "/api/v1/integrations/dingtalk/outbound",
                         "/api/dingtalk/outbound",
                         "/swagger-ui.html",

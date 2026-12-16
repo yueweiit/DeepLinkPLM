@@ -14,7 +14,8 @@ create table plm_product (
     status text, lock_status text, deleted_flag int default 0
 );
 create table plm_code_item (
-    code_item_id bigint primary key, code_type text, code_value text, status text, deleted_flag int default 0
+    code_item_id bigint primary key, code_type text, code_value text, code_name text not null,
+    status text, deleted_flag int default 0
 );
 create table plm_phone_brand (id bigint primary key, status text, deleted_flag int default 0);
 create table plm_phone_model_member (
@@ -55,8 +56,8 @@ values(1,null,'product_line','NBA4030','亮甲2.0','BA',null,null,null,null,null
       (4,2,'sku','VARIANT-1-02','草稿','BA','0185',100,'NBA4030018502','02','红色','draft'),
       (5,2,'sku','VARIANT-1-03','错误基准机','BA','0185',100,'NBA4030112103','03','蓝色','released');
 insert into plm_phone_brand(id,status) values(7,'enabled');
-insert into plm_code_item(code_item_id,code_type,code_value,status)
-values(50,'phone_model','0185','enabled'),(51,'color','01','enabled');
+insert into plm_code_item(code_item_id,code_type,code_value,code_name,status)
+values(50,'phone_model','0185','SM A17 5G','enabled'),(51,'color','01','黑色','enabled');
 insert into plm_phone_model_member(id,brand_id,code_item_id,model_name,status) values(100,7,50,'手机A','enabled');
 insert into plm_product_mold_code(product_mold_code_id,product_id,mold_code,mold_name,status)
 values(70,1,'MBA100185','历史模具','active'),(71,1,'MBA10J0185','精孔模具','active'),(72,1,'MBA10','目录','active');

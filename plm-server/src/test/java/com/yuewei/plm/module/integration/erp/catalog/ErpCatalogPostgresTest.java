@@ -18,6 +18,7 @@ import com.yuewei.plm.module.pilot.PilotAccessService;
 import com.yuewei.plm.module.product.service.ResearchProductCodingService;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -134,8 +135,90 @@ class ErpCatalogPostgresTest {
                 item(Kind.MOLD, "70", "个：pieza", false), item(Kind.MOLD, "71", "个：pieza", true)));
         assertThat(site.calls("create_item_from_crm")).extracting(call -> call.body().path("item_code").asText())
                 .containsExactly("NBA4030018501", "NBA1020018501", "MBA100185", "MBA10J0185");
+        assertThat(site.calls("create_item_from_crm")).extracting(call -> call.body().path("item_name").asText())
+                .containsExactly("SM A17 5G", "SM A17 5G", "SM A17 5G", "SM A17 5G");
+        assertThat(service.sources(Kind.FINISHED, "亮甲成品黑色", 1).rows()).hasSize(1);
+        assertThat(service.sources(Kind.MOLD, "精孔模具", 1).rows()).hasSize(1);
+        assertThat(service.sources(Kind.MOLD, "SM A17 5G", 1).rows()).hasSize(2);
         assertThat(site.calls("create_item_from_crm").get(3).body().path("custom_specifications").asText()).isEqualTo("TPU");
         assertThat(history().subList(0, 4)).allSatisfy(row -> assertThat(row.state()).isEqualTo("succeeded"));
+    }
+
+    @Test
+    void includesArchivedProductLinesButKeepsArchivedVariantsAndSkusOutOfTheCatalog() {
+        jdbc.update("update plm_product set status='archived' where product_id=1");
+
+        assertThat(service.sources(Kind.PRODUCT_GROUP, "", 1).rows())
+                .extracting(row -> row.source().id()).containsExactly("1");
+        assertThat(service.sources(Kind.FINISHED, "", 1).rows())
+                .extracting(row -> row.source().code()).containsExactly("NBA4030018501");
+        assertThat(service.sources(Kind.SEMI_FINISHED, "", 1).rows())
+                .extracting(row -> row.source().code()).containsExactly("NBA1020018501");
+        assertThat(service.sources(Kind.MOLD, "", 1).rows())
+                .extracting(row -> row.source().code()).containsExactly("MBA100185", "MBA10J0185");
+
+        run(group(Kind.PRODUCT_GROUP, "1", GroupMode.CREATE, "NBA 亮甲", "ERP 根组"));
+
+        jdbc.update("update plm_product set status='archived' where product_id=2");
+        assertThat(service.sources(Kind.FINISHED, "", 1).rows()).isEmpty();
+        assertThat(service.sources(Kind.SEMI_FINISHED, "", 1).rows()).isEmpty();
+        assertThat(service.sources(Kind.MOLD, "", 1).rows())
+                .extracting(row -> row.source().code()).containsExactly("MBA100185", "MBA10J0185");
+
+        jdbc.update("update plm_product set status='released' where product_id=2");
+        jdbc.update("update plm_product set status='archived' where product_id=3");
+        assertThat(service.sources(Kind.FINISHED, "", 1).rows()).isEmpty();
+    }
+
+    @Test
+    void reconcilesAConnectorUpdatedSkuAgainstTheSamePlmItemAndLeafGroup() {
+        var coding = mock(com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService.class);
+        when(coding.resolveProductLine("BA", 1L, null)).thenReturn(Map.of(
+                "productLineId", 1L, "productSpecificCode", "BA", "productName", "亮甲"));
+        var client = context.getBean(ErpCatalogClient.class);
+        var connector = new DingTalkProductCodeCatalog(context.getBean(ErpCatalogSources.class), coding,
+                context.getBean(ProductBusinessCodeGenerator.class), store, client);
+        var catalog = connector.resolve("不同的型号简称", "0185", 1L, "BA");
+        assertThat(catalog).hasSize(2).allSatisfy(item -> assertThat(item).containsEntry("erpItemName", "SM A17 5G"));
+        var sku = catalog.stream().filter(row -> Boolean.TRUE.equals(row.get("finishedProduct"))).findFirst().orElseThrow();
+        assertThat(sku).containsEntry("code", "NBA4030018501").containsEntry("skuId", "3")
+                .containsEntry("phoneModelCode", "0185").containsEntry("colorCode", "01")
+                .containsEntry("label", "SM A17 5G").containsEntry("erpItemName", "SM A17 5G");
+        String group = "NBA4030 旧ERP末级组";
+        site.group(group, "ERP 根组", false);
+        String code = sku.get("code").toString();
+        site.item(code, "旧名称", group, sku.get("erpStockUnit").toString());
+        assertThatThrownBy(() -> connector.reconcile(1, "finished", code, client.baseUrl(), group))
+                .hasMessageContaining("名称");
+        assertThat(store.itemBinding(client.target(), code)).isEmpty();
+        site.item(code, sku.get("label").toString(), group, sku.get("erpStockUnit").toString());
+        site.items.get(code).put("custom_specifications", sku.get("erpSpecification").toString());
+        assertThat(connector.reconcile(1, "finished", code, client.baseUrl(), group)).containsEntry("status", "linked");
+        assertThat(store.itemBinding(client.target(), code)).hasValueSatisfying(binding -> assertThat(binding.verified()).isTrue());
+        assertThat(store.groupBinding(client.target(), "process:1:4030")).contains(group);
+    }
+
+    @Test
+    void approvedMoldOutsideTheArchiveUsesItsOwnBasePhoneCodeAndWaitsForAFactoryName() {
+        var coding = mock(com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService.class);
+        when(coding.resolveProductLine(null, 1L, null)).thenReturn(Map.of(
+                "productLineId", 1L, "productSpecificCode", "BA", "productName", "亮甲"));
+        var connector = new DingTalkProductCodeCatalog(context.getBean(ErpCatalogSources.class), coding,
+                context.getBean(ProductBusinessCodeGenerator.class), store, context.getBean(ErpCatalogClient.class));
+        String code = "MBA10J1121";
+        var approval = Map.<String, Object>of("productLineId", 1L, "phoneModelCode", "0185", "moldCodes", List.of(code));
+        assertThat(connector.resolveErpItem(1, "mold", code)).containsEntry("status", "waiting");
+        assertThat(connector.molds(approval, null, null)).singleElement().satisfies(item ->
+                assertThat(item).containsEntry("label", "").containsEntry("erpItemName", ""));
+
+        jdbc.update("insert into plm_code_item(code_item_id,code_type,code_value,code_name,status) values(52,'phone_model','1121','基准机工厂简称','enabled')");
+
+        assertThat(connector.molds(approval, null, null)).singleElement().satisfies(item ->
+                assertThat(item).containsEntry("erpItemName", "基准机工厂简称").containsEntry("code", code));
+        assertThat(connector.resolveErpItem(1, "mold", code))
+                .containsEntry("erpItemName", "基准机工厂简称").containsEntry("productGroupCode", "MBA10");
+        assertThat(connector.resolveErpItem(1, "semi_finished", "NBA1020018501"))
+                .containsEntry("erpItemName", "SM A17 5G");
     }
 
     @Test

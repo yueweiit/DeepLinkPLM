@@ -208,6 +208,19 @@ class CrmCatalogService {
         return Map.of("jobId",jobId);
     }
 
+    Map<String,Object> confirmSkuAbsent(long context, long skuId, boolean previousWriteEnded) {
+        var line = resolve(context);
+        access.requirePermission("product:write");
+        access.requireProduct(skuId);
+        if (!previousWriteEnded) throw invalid("请先确认上次 CRM 写入已经结束");
+        var sku = data.skus(line, null, null, visibility()).stream().filter(row -> row.id() == skuId)
+                .findFirst().orElseThrow(() -> invalid("请选择可见的普通成品 SKU"));
+        return withCrmErrors(() -> {
+            workflow.confirmAbsent(sku, line.id());
+            return Map.of("confirmed", true, "itemCode", sku.itemCode());
+        });
+    }
+
     private CrmCatalogData.Product resolve(long context) {
         access.requireDomesticView();
         if (!access.hasPermission("project:view")) access.requirePermission("collaboration:view");
@@ -259,6 +272,11 @@ class CrmCatalogService {
     }
 
     private <T> T remote(java.util.function.Supplier<T> operation) {
+        if (!crm.ready()) throw invalid("CRM 商品同步尚未启用");
+        return withCrmErrors(operation);
+    }
+
+    private <T> T withCrmErrors(java.util.function.Supplier<T> operation) {
         try { return operation.get(); }
         catch (CrmCatalogClient.Failure failure) { throw invalid(failure.getMessage()); }
     }

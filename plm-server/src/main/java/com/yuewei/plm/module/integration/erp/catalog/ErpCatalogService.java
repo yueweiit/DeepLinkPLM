@@ -166,14 +166,28 @@ class ErpCatalogService {
         if (unit.isEmpty() && existing != null) unit = existing.unit();
         if (unit.isEmpty()) throw conflict("请填写目标 ERP 的库存单位主键");
         String specification = selection.includeSpecification() ? source.specification().strip() : "";
-        var action = existing == null ? Action.CREATE_ITEM : Action.LINK_ITEM;
+        Action action = existing == null ? Action.CREATE_ITEM : Action.LINK_ITEM;
         var plan = new ErpCatalogPlan(action, source, groupName, group.parent(), false, unit, specification, group,
                 existing == null ? "" : existing.name());
-        if (existing != null) requireItemMatch(existing, plan);
+        if (existing != null && !itemMatches(existing, plan)) {
+            plan = new ErpCatalogPlan(Action.UPDATE_ITEM, source, groupName, group.parent(), false, unit,
+                    specification, group, existing.name());
+        }
         return plan;
     }
 
     static void requireItemMatch(Item item, ErpCatalogPlan plan) {
+        var differences = itemDifferences(item, plan);
+        if (!differences.isEmpty()) {
+            throw conflict("ERP 同码物料的" + String.join("、", differences) + "与本次同步内容不一致");
+        }
+    }
+
+    static boolean itemMatches(Item item, ErpCatalogPlan plan) {
+        return itemDifferences(item, plan).isEmpty();
+    }
+
+    private static List<String> itemDifferences(Item item, ErpCatalogPlan plan) {
         var differences = new ArrayList<String>();
         if (!plan.source().code().equals(item.code())) differences.add("编码");
         if (!plan.source().label().equals(item.label())) differences.add("名称");
@@ -181,7 +195,7 @@ class ErpCatalogService {
         if (!plan.unit().equals(item.unit())) differences.add("库存单位");
         if (item.disabled()) differences.add("启用状态");
         if (!plan.specification().isEmpty() && !plan.specification().equals(item.specification())) differences.add("规格");
-        if (!differences.isEmpty()) throw conflict("ERP 同码物料的" + String.join("、", differences) + "与本次同步内容不一致");
+        return differences;
     }
 
     private void requireParent(String name, String parent) {

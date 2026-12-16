@@ -176,11 +176,7 @@ public class DingTalkProductLineService {
             .eq(Product::getDeletedFlag, 0)
             .apply("lower(btrim(product_name))=lower({0})", productName.trim()));
         if (matches.size() > 1) throw validation("PLM 中存在多个同名产品线，请先核对产品身份");
-        Product product = first(matches);
-        if (product != null && "archived".equals(product.getStatus())) {
-            throw validation("同名 PLM 产品线已归档，不能自动关联钉钉审批");
-        }
-        return product;
+        return first(matches);
     }
 
     private String normalizeProductLineCodeCandidate(String value, String expectedProductSpecificCode) {

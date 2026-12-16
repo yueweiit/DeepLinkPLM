@@ -9,7 +9,9 @@ export type MoldExecutionIntent='new'|'new_set'|'reuse'|'shared_existing'
 export type HoleType='large'|'precision'|'mixed'|'other'
 export interface MoldSharingSelection {referencePhoneModelId:number;mappings:{materialCode:string;mappingId:number;version:number}[]}
 export interface EngineeringSpecification {key:string;holeType:HoleType|'';structureDescription:string;phoneModelIds:number[];manufacturingRelationId?:number;manufacturingRelationVersion?:number;moldSharing?:MoldSharingSelection}
-export interface EngineeringPlan {handling:'pending'|'new'|'new_set'|'reuse'|'shared_existing';specifications:EngineeringSpecification[];codePhoneModelId?:number;codeRuleVersion?:2;identityMode?:'mold_only'}
+export interface EngineeringPlan {handling:'pending'|'new'|'new_set'|'reuse'|'shared_existing';specifications:EngineeringSpecification[];codePhoneModelId?:number;codeRuleVersion?:2;identityMode?:'mold_only'|'manufacturing';saveAsReusableCombination?:boolean;phoneCombinationName?:string;phoneCombinationBasis?:string}
+export interface PhoneModelCombinationMember {phoneModelId:number;codeItemId:number;modelName:string;phoneModelCode:string;brandName:string;networkType?:string|null;moldCodeBase:boolean}
+export interface PhoneModelCombinationSnapshot {combinationId:number;productLineId:number;combinationName:string;normalizedName?:string;versionNo?:number;combinationVersion?:number;moldCodeBasePhoneModelId:number;registrationBasis?:string;members:PhoneModelCombinationMember[]}
 /** Server-derived policy from the real product and persisted application provenance. */
 export interface MoldSubmissionPolicy {mode:'research'|'model';requiresCodes:boolean;requiresStandardPhone:boolean;requiresTipoMapping:boolean;allowedTipos:string[];filingMissing:string[]}
 export interface MoldTargetOptions{projects:{projectId:number;productName:string}[];items:{itemId:number;moldName:string;compatibleModels:string}[];existingApplications?:{applicationId:number;approvalNo?:string|null;status:string;businessStatus?:MoldBusinessStatus;executionIntent:MoldExecutionIntent}[]}
@@ -34,7 +36,7 @@ export interface ResearchCoding {
 export interface MoldApplication {
   engineeringPlan?:EngineeringPlan
   terminal?:boolean;isOwnDraft?:boolean;refusal?:{reason:string|null;actorId:string|null;actorName:string|null;occurredAt:string|null}|null
-  applicationId:number; version:number; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; dingtalkCodeRequestId?:string|null; dingtalkAutoProvision?:boolean; dingtalkNewProductMoldFlow?:boolean; instanceId:string|null; approvalNo:string|null; title:string|null
+  applicationId:number; version:number; draftRequestId?:string; canEditDraft?:boolean; canDeleteDraft?:boolean; canArchiveFiles?:boolean; sourceSystem:string; dingtalkCodeRequestId?:string|null; dingtalkAutoProvision?:boolean; dingtalkNewProductMoldFlow?:boolean; instanceId:string|null; approvalNo:string|null; title:string|null
   model:string|null; tipo:string|null; generatedCodes:string|null; form:Record<string,string|null>; status:string; remoteStatus:string|null
   businessStatus?:MoldBusinessStatus; remoteResult?:string|null
   scheduleStatus?:string|null;assetNumber?:string|null
@@ -44,7 +46,7 @@ export interface MoldApplication {
   provisioningStatus?:'not_requested'|'pending'|'ready'|'blocked';provisioningError?:string|null;executionStatus?:'pending'|'active'|'paused'|'terminated'
   authorization?:{approverUserId:string;approverName:string;taskId?:string|null;activityId?:string|null;approvedAt?:string|null}|null
   executionException?:{state:string;reason:string;key:string}|null
-  executionResolution?:{action?:string;reason?:string;actorName?:string;resolvedAt?:string;historicalAssociation?:MoldHistoricalAssociation;dingtalkCodeRegistration?:{manualCodeRegistration?:boolean;automaticProvisioningEnabled?:boolean;automaticProvisioningBlockedReason?:string;generatedCodes?:string;reason?:string;actorName?:string;registeredAt?:string};sharedMoldMappingStatus?:string;sharedMoldMappings?:{mappingCode:string;primaryCode:string;phoneModelId:number;materialCode:string;moldSetId:number}[]}|null;historicalAssociation?:MoldHistoricalAssociation;updatedAt?:string;progressStatus?:MoldBusinessStatus
+  executionResolution?:{action?:string;reason?:string;actorName?:string;resolvedAt?:string;historicalAssociation?:MoldHistoricalAssociation;phoneModelCombination?:PhoneModelCombinationSnapshot;dingtalkCodeRegistration?:{manualCodeRegistration?:boolean;automaticProvisioningEnabled?:boolean;automaticProvisioningBlockedReason?:string;generatedCodes?:string;reason?:string;actorName?:string;registeredAt?:string;phoneModelGroup?:PhoneModelCombinationSnapshot};sharedMoldMappingStatus?:string;sharedMoldMappings?:{mappingCode:string;primaryCode:string;phoneModelId:number;materialCode:string;moldSetId:number}[]}|null;historicalAssociation?:MoldHistoricalAssociation;updatedAt?:string;progressStatus?:MoldBusinessStatus
   applicationLinks?:{applicationId:number;phoneModelId?:number|null;projectId:number|null;itemId:number|null;moldSetId:number|null};alreadyExists?:boolean
   approvalGranted:boolean; originatorName:string|null; departmentName:string|null; sourceCreatedAt:string|null; sourceFinishedAt:string|null
   productLineId:number|null; phoneCodeItemId:number|null; projectId:number|null; itemId:number|null; moldSetId:number|null
@@ -59,6 +61,7 @@ export interface ResearchApplicationSummary {applications:SafeResearchApplicatio
 export type MoldResearchContext=Partial<Omit<MoldApplication,'applicationId'|'productLineId'|'form'|'status'|'sourceSnapshot'>> & {applicationId:null;productLineId:number;form:Record<string,string|null>;status:'draft';sourceSnapshot:Record<string,unknown>&{research:MoldResearchSource};existingApplication?:MoldApplication;existingApplications?:MoldApplication[];activeApplications?:MoldApplication[];historyApplications?:MoldApplication[];existingApplicationNotice?:string}
 export interface MoldControl { key:string; id:string; label:string; type:string; required:boolean; options:string[] }
 export interface MoldConfig { tipo:string; productLineId:number; productSpecificCode:string; materials:{code:string;partType:string}[]; version:number }
+export interface MoldCodePreview {productLineId:number;productName:string;productSpecificCode:string;phoneModelId:number;phoneModelName:string;phoneModelCode:string;materials:{code:string;materialCode:string;partType:string}[];materialCodes:string[];holeType:string|null;holeTypeLabel:string|null;generatedCodes:string;conflicts:string[];available:boolean;resolutionStatus:string;previewFingerprint:string;codeRuleVersion?:number}
 /** Filling eligibility; server submission policy separately governs research approval and model coding. */
 export interface MoldApplicationEligibility {eligible:boolean;kind:'catalog'|'research'|'blocked';reason:string|null}
 export interface MoldOptions {
@@ -91,6 +94,9 @@ export async function saveMoldApplication(id:number|null,data:MoldDraftInput):Pr
 }
 export interface MoldReuseSelection {phoneModelId:number;itemId?:number;moldSetId?:number;compatibilityDigest?:string}
 export async function reserveMoldCodes(id:number,version:number,reuse?:MoldReuseSelection):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/codes`,{version,...reuse}))}
+export async function previewMoldCodes(data:{applicationId:number|null;draft:MoldDraftInput;researchProjectId?:number;researchVersion?:number}):Promise<MoldCodePreview>{return unwrapResponse(await request.post(`${root}/codes/preview`,data))}
+export async function confirmMoldCodeReservation(data:{applicationId:number|null;draft:MoldDraftInput;previewFingerprint:string;researchProjectId?:number;researchVersion?:number}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/codes/confirm`,data,{timeout:90000}))}
+export async function releaseMoldCodeReservation(id:number,version:number,reason:string):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/codes/release`,{version,reason}))}
 export async function uploadMoldFile(id:number,category:string,file:File,selectionId?:string):Promise<MoldApplication> {const data=new FormData();data.append('file',file);data.append('category',category);if(selectionId)data.append('selectionId',selectionId);return unwrapResponse(await request.post(`${root}/${id}/files`,data))}
 export async function selectMoldFiles(id:number,selections:{selectionId:string;category:string;fileName:string;fileSize:number;contentType:string}[]):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/file-selections`,selections))}
 export async function discardMoldSelection(id:number,file:number):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/files/${file}/discard-selection`))}
@@ -108,7 +114,8 @@ export async function startResearchMoldApplication(data:{projectId:number;phoneM
 export async function startMoldApplication(data:StartMoldApplication):Promise<MoldStartResult>{return unwrapResponse(await request.post(`${root}/from-phone`,data))}
 export async function getMoldTargetOptions(phoneModelId:number,productLineId:number):Promise<MoldTargetOptions>{return unwrapResponse(await request.get(`${root}/target-options`,{params:{phoneModelId,productLineId}}))}
 export async function retryMoldProvision(id:number,version:number):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/provision-retry`,{version}))}
-export async function registerDingTalkMoldCodes(id:number,data:{version:number;reason:string;moldCodes?:string[]}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/dingtalk-code-registration`,data))}
+export interface PhoneCombinationRegistration {combinationName:string;phoneModelIds:number[];moldCodeBasePhoneModelId:number;registrationBasis:string}
+export async function registerDingTalkMoldCodes(id:number,data:{version:number;reason:string;moldCodes?:string[];phoneCombination?:PhoneCombinationRegistration}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/dingtalk-code-registration`,data))}
 export async function saveResearchMoldCoding(id:number,data:ResearchCodingInput&{version:number}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/research-coding`,data))}
 export async function resolveMoldExecution(id:number,data:{version:number;action:'resume'|'terminate';reason:string}):Promise<MoldApplication>{return unwrapResponse(await request.post(`${root}/${id}/execution-resolution`,data))}
 

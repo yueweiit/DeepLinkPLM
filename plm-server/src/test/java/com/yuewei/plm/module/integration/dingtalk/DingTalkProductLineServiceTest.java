@@ -106,6 +106,7 @@ class DingTalkProductLineServiceTest {
         existingProduct.setProductId(77L);
         existingProduct.setProductName("超队 HA 新产品");
         existingProduct.setProductType("product_line");
+        existingProduct.setStatus("archived");
 
         when(integrationRepository.selectList(any())).thenReturn(List.of());
         when(productRepository.selectList(any())).thenReturn(List.of(existingProduct));
@@ -139,6 +140,7 @@ class DingTalkProductLineServiceTest {
         assertThat(result.getProductSpecificCode()).isEqualTo("AB");
         assertThat(result.getProductCode()).isEqualTo("NAB4030");
         assertThat(existingProduct.getMoldCodePrefix()).isEqualTo("MAB");
+        assertThat(existingProduct.getStatus()).isEqualTo("archived");
         verify(productRepository).updateById(existingProduct);
         verify(codeRegistry).reserve(null, "dingtalk", "DT-PRODUCT-001", "tester", "超队 HA 新产品", 77L);
         verify(codeRegistry).bind("dingtalk", "DT-PRODUCT-001", 77L, "超队 HA 新产品");

@@ -4,20 +4,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService;
 import com.yuewei.plm.module.moldapplication.MoldApplicationProperties;
+import com.yuewei.plm.module.moldapplication.DingTalkPhoneModelCombinationService;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 class UnifiedDingTalkCodingServiceTest {
     @Test
@@ -63,19 +67,42 @@ class UnifiedDingTalkCodingServiceTest {
         UnifiedDingTalkCodingService service = service(jdbc, properties);
 
         var result = service.resolvePhone(new UnifiedDingTalkCodingService.PhoneRequest(
-            "approval:phone:2", "Samsung A17", null, true, "Samsung", "4G"));
+            "approval:phone:2", "Samsung Galaxy A17 4G", null, true, "Samsung", "4G", "SM A17 4G"));
 
         assertThat(result).containsEntry("status", "ready")
             .containsEntry("phoneModelCode", "1300")
             .containsEntry("phoneModelId", 72L)
             .containsEntry("codeItemId", 71L)
             .containsEntry("codeItemIds", List.of(71L))
+            .containsEntry("canonicalName", "Samsung Galaxy A17 4G")
             .containsEntry("networkType", "4G")
             .containsEntry("created", true);
-        assertThat(executedSql(jdbc))
-            .anyMatch(sql -> sql.contains("insert into plm_code_item"))
-            .anyMatch(sql -> sql.contains("insert into plm_phone_model_member"))
-            .anyMatch(sql -> sql.contains("insert into plm_mold_model_alias"));
+        verify(jdbc).queryForObject(contains("insert into plm_code_item"), eq(Long.class), eq("1300"),
+            eq("SM A17 4G"), anyString(), anyString());
+        verify(jdbc).queryForObject(contains("insert into plm_phone_model_member"), eq(Long.class), eq(70L),
+            eq("Samsung Galaxy A17 4G"), eq("SM A17 4G"), eq(71L), eq("4G"), anyString(), anyString(), anyString(), anyString());
+        assertThat(executedSql(jdbc)).anyMatch(sql -> sql.contains("insert into plm_mold_model_alias"));
+    }
+
+    @Test
+    void sameApprovalUsesItsExistingCodeWhenLegacyGenerationRecordedOnlyTheMoldMarking() throws Exception {
+        JdbcTemplate jdbc = jdbcWithNoKnownPhones();
+        var json = new ObjectMapper();
+        String id = "approval:phone:legacy";
+        var before = new UnifiedDingTalkCodingService.PhoneRequest(id, "SM A17 4G", null, true, "Samsung", "4G");
+        var snapshot = json.writeValueAsString(before);
+        assertThat(snapshot).doesNotContain("factoryName");
+        var digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(snapshot.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(jdbc.queryForList(contains("from plm_dingtalk_phone_request"), eq(id)))
+            .thenReturn(List.of(Map.of("request_hash", java.util.HexFormat.of().formatHex(digest),
+                "response", "{\"status\":\"ready\",\"phoneModelCode\":\"0185\"}")));
+
+        var result = service(jdbc, new MoldApplicationProperties()).resolvePhone(
+            new UnifiedDingTalkCodingService.PhoneRequest(id, "Samsung Galaxy A17 4G", null, true, "Samsung", "4G", "SM A17 4G"));
+
+        assertThat(result).containsEntry("phoneModelCode", "0185");
+        assertThat(executedSql(jdbc)).noneMatch(sql -> sql.contains("insert into plm_code_item"));
     }
 
     @Test
@@ -110,6 +137,82 @@ class UnifiedDingTalkCodingServiceTest {
         assertThat(executedSql(jdbc))
             .anyMatch(sql -> sql.contains("insert into plm_mold_code_reservation"))
             .anyMatch(sql -> sql.contains("insert into plm_dingtalk_mold_resolution"));
+    }
+
+    @Test
+    void legacyConnectorCanGenerateMoldCodeForAnArchivedProductLine() {
+        JdbcTemplate jdbc = jdbcForMoldResolution();
+        when(jdbc.queryForList(contains("select p.product_id as \"productLineId\""), any(Object[].class)))
+            .thenReturn(List.of(new java.util.LinkedHashMap<>(Map.of(
+                "productLineId", 10L, "productName", "亮甲 2.0", "productSpecificCode", "BA",
+                "declaredMaterials", "TPU", "status", "archived"))));
+        UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
+
+        var result = service.resolveLegacyMold(new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval:mold:archived-line", "亮甲 2.0", "IP 17 Pro", "IP 17 Pro", 10L, 72L,
+            "1360", false, "5G", "new", "large", "", null, null,
+            null, null, null, null, 2));
+
+        assertThat(result).containsEntry("resolutionStatus", "new")
+            .containsEntry("generatedCodes", "MBA10D1360");
+    }
+
+    @Test
+    void approvalConfirmsTheReservationMadeByGenerationWithTheSameInstanceId() throws Exception {
+        JdbcTemplate jdbc = jdbcForMoldResolution();
+        UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
+        var generated = service.resolveLegacyMold(new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval-verified-1", "亮甲", "IP 17 PRO", "IP 17 PRO", 10L, 72L,
+            "1360", true, "5G", "new", "large", "", null, null,
+            null, null, null, null, 2));
+        String stored = new ObjectMapper().writeValueAsString(generated);
+        when(jdbc.queryForList(contains("from plm_mold_code_reservation"), any(Object[].class)))
+            .thenReturn(List.of(Map.of("response", stored, "request_hash", "original-generation-hash")));
+
+        var approved = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval-verified-1", "亮甲2.0", "another display name", "another display name", null, null,
+            null, true, "5G", "new", "large", "", null, null,
+            List.of("10"), null, null, List.of("MBA10D1360"), 2);
+        assertThatThrownBy(() -> service.resolveLegacyMold(approved)).hasMessageContaining("同一请求ID");
+        assertThat(service.verifyApprovedMold(approved, "Apple"))
+            .containsEntry("generatedCodes", "MBA10D1360").containsEntry("resolutionStatus", "new");
+
+        var conflicts = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "approval-verified-1", "亮甲2.0", "IP 17 PRO", "IP 17 PRO", 10L, 72L,
+            "1360", true, "5G", "new", "precision", "", null, null,
+            List.of("10"), null, null, List.of("MBA10J1360"), 2);
+        assertThatThrownBy(() -> service.verifyApprovedMold(conflicts, "Apple"))
+            .hasMessageContaining("与已登记的 PLM 编码预留不一致");
+        assertThat(executedSql(jdbc).stream().filter(sql -> sql.contains("insert into plm_mold_code_reservation(")))
+            .hasSize(1);
+    }
+
+    @Test
+    void approvalReusesItsManuallyRegisteredReservationAndRejectsAConflictingPhone() throws Exception {
+        JdbcTemplate jdbc = jdbcForMoldResolution();
+        UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
+        String stored = """
+            {"requestId":"manual-approval", "resolutionStatus":"new", "productLineId":10,
+             "phoneModelId":72, "phoneModelCode":"1360", "generatedCodes":"MBA101360",
+             "moldCodes":[{"code":"MBA101360","materialCode":"10"}], "manualCodeRegistration":true}
+            """;
+        when(jdbc.queryForList(contains("r.request_id in (?,?)"), eq("manual-approval"), eq("manual-approval"),
+            eq("manual-approval:mold"))).thenReturn(List.of(Map.of("response", "{}", "linked", false),
+                Map.of("response", stored, "linked", true)));
+        var approved = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "manual-approval", "亮甲", "审批型号", "审批型号", null, null,
+            null, false, null, "new", "large", null, null, null,
+            null, null, null, List.of("MBA101360"), null);
+        assertThat(service.verifyApprovedMold(approved, null))
+            .containsEntry("generatedCodes", "MBA101360").containsEntry("manualCodeRegistration", true);
+
+        var conflict = new UnifiedDingTalkCodingService.MoldResolutionRequest(
+            "manual-approval", "亮甲", "审批型号", "审批型号", null, 73L,
+            "1361", false, null, "new", "large", null, null, null,
+            null, null, null, List.of("MBA101360"), null);
+        assertThatThrownBy(() -> service.verifyApprovedMold(conflict, null))
+            .hasMessageContaining("手机型号与 PLM 模具编码预留不一致");
+        assertThat(executedSql(jdbc)).noneMatch(sql -> sql.contains("insert into plm_mold_code_reservation"));
     }
 
     @Test
@@ -218,10 +321,13 @@ class UnifiedDingTalkCodingServiceTest {
                     "productLineId", 10L, "productName", "亮甲",
                     "productSpecificCode", "BA", "declaredMaterials", "TPU")));
             }
-            if (sql.contains("from plm_collaboration_item i")) {
+            if (sql.contains("from plm_phone_model_combination\n")) {
+                return List.of(combination(1L, 17L));
+            }
+            if (sql.contains("from plm_phone_model_combination_member member")) {
                 return List.of(
-                    phoneGroupMember(1L, 17L, "IP 17 Pro", "1144", 170L),
-                    phoneGroupMember(1L, 18L, "IP 18 Pro", "1145", 180L));
+                    combinationMember(17L, "IP 17 Pro", "1144", 170L, true),
+                    combinationMember(18L, "IP 18 Pro", "1145", 180L, false));
             }
             return List.of();
         });
@@ -234,13 +340,14 @@ class UnifiedDingTalkCodingServiceTest {
             new UnifiedDingTalkCodingService.PhoneGroupRequest(10L, null, "IP 17 Pro / 18 Pro"));
 
         assertThat(result).containsEntry("status", "ready")
-            .containsEntry("itemId", 1L)
+            .containsEntry("combinationId", 1L)
+            .containsEntry("moldCodeBasePhoneModelId", 17L)
             .containsEntry("phoneModelCodes", List.of("1144", "1145"));
         assertThat(result.get("members")).isEqualTo(List.of(
             Map.of("phoneModelId", 17L, "modelName", "IP 17 Pro", "phoneModelCode", "1144",
-                "codeItemId", 170L, "brandName", "Apple", "networkType", "5G"),
+                "codeItemId", 170L, "brandName", "Apple", "networkType", "5G", "moldCodeBase", true),
             Map.of("phoneModelId", 18L, "modelName", "IP 18 Pro", "phoneModelCode", "1145",
-                "codeItemId", 180L, "brandName", "Apple", "networkType", "5G")));
+                "codeItemId", 180L, "brandName", "Apple", "networkType", "5G", "moldCodeBase", false)));
     }
 
     @Test
@@ -253,10 +360,13 @@ class UnifiedDingTalkCodingServiceTest {
                     "productLineId", 10L, "productName", "亮甲",
                     "productSpecificCode", "BA", "declaredMaterials", "TPU")));
             }
-            if (sql.contains("from plm_collaboration_item i")) {
+            if (sql.contains("from plm_phone_model_combination\n")) {
+                return List.of(combination(1L, 17L));
+            }
+            if (sql.contains("from plm_phone_model_combination_member member")) {
                 return List.of(
-                    phoneGroupMember(1L, 17L, "IP 17 Pro", "1144", 170L),
-                    phoneGroupMember(1L, 18L, "IP 18 Pro", "1145", 180L));
+                    combinationMember(17L, "IP 17 Pro", "1144", 170L, true),
+                    combinationMember(18L, "IP 18 Pro", "1145", 180L, false));
             }
             if (sql.contains("from plm_mold_entity_code_mapping m")) {
                 return List.of(
@@ -303,8 +413,10 @@ class UnifiedDingTalkCodingServiceTest {
     }
 
     private UnifiedDingTalkCodingService service(JdbcTemplate jdbc, MoldApplicationProperties properties) {
-        return new UnifiedDingTalkCodingService(jdbc, new ObjectMapper(),
+        var service = new UnifiedDingTalkCodingService(jdbc, new ObjectMapper(),
             new ProductBusinessCodeGenerator(), properties);
+        ReflectionTestUtils.setField(service, "phoneCombinations", new DingTalkPhoneModelCombinationService(jdbc));
+        return service;
     }
 
     private JdbcTemplate jdbcWithNoKnownPhones() {
@@ -368,5 +480,23 @@ class UnifiedDingTalkCodingServiceTest {
         row.put("tpuConfirmed", true);
         row.put("evidence", "同一实物套试模确认");
         return row;
+    }
+
+    private Map<String, Object> combination(long id, long basePhoneId) {
+        return Map.of("combinationId", id, "productLineId", 10L,
+            "combinationName", "IP 17 Pro / 18 Pro", "normalizedName", "ip 17 pro/18 pro",
+            "versionNo", 1, "moldCodeBasePhoneModelId", basePhoneId);
+    }
+
+    private Map<String, Object> combinationMember(long phoneId, String name, String code,
+                                                  long codeItemId, boolean base) {
+        return Map.ofEntries(
+            Map.entry("phoneModelId", phoneId), Map.entry("memberOrder", base ? 1 : 2),
+            Map.entry("codeItemId", codeItemId), Map.entry("modelName", name),
+            Map.entry("phoneStatus", "enabled"), Map.entry("phoneDeletedFlag", 0),
+            Map.entry("networkType", "5G"), Map.entry("brandName", "Apple"),
+            Map.entry("brandStatus", "enabled"), Map.entry("brandDeletedFlag", 0),
+            Map.entry("phoneModelCode", code), Map.entry("codeStatus", "enabled"),
+            Map.entry("codeDeletedFlag", 0));
     }
 }

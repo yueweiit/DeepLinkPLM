@@ -141,6 +141,14 @@ class CrmCatalogStore {
         if (!retry && "MODEL".equals(job.action())) finishModel(job, message);
     }
 
+    void waitForSkuWriter(Job job, String message) {
+        jdbc.update("""
+                update plm_crm_catalog_job set state='pending',error_message=?,lease_token=null,
+                    lease_until=null,attempts=greatest(attempts-1,0),available_at=now()+interval '15 seconds',updated_at=now()
+                where job_id=? and lease_token=?
+                """, message, job.id(), job.token());
+    }
+
     void finishModel(Job job, String error) {
         long phone = job.payload().path("phoneId").asLong();
         long revision = job.payload().path("revision").asLong();

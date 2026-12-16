@@ -2,7 +2,7 @@ import request, { unwrapResponse } from '@/api/request'
 
 export type ErpSourceKind = 'INVENTORY_GROUP' | 'PRODUCT_GROUP' | 'MATERIAL' | 'FINISHED' | 'SEMI_FINISHED' | 'MOLD'
 export type ErpGroupMode = 'LINK' | 'CREATE' | 'UPDATE'
-export type ErpAction = 'LINK_GROUP' | 'CREATE_GROUP' | 'UPDATE_GROUP' | 'LINK_ITEM' | 'CREATE_ITEM'
+export type ErpAction = 'LINK_GROUP' | 'CREATE_GROUP' | 'UPDATE_GROUP' | 'LINK_ITEM' | 'CREATE_ITEM' | 'UPDATE_ITEM'
 
 export interface ErpGroupSource {
   key: string

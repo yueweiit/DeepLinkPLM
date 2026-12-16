@@ -59,6 +59,12 @@ class ErpCatalogClient {
         }
     }
 
+    /** Canonical site identity shared with both connectors' external-write leases. */
+    String syncTarget() {
+        if (!configured()) throw new BusinessException(40001, "ERPNext 站点地址或认证配置不完整");
+        return baseUrl();
+    }
+
     Optional<Item> item(String code) {
         return exact(page("C9", "query_items", Map.of("item_code", code, "page_size", 2), this::readItem),
                 code, Item::code, "C9");
@@ -88,6 +94,39 @@ class ErpCatalogClient {
         if (!item.specification().isEmpty()) fields.put("custom_specifications", item.specification());
         var message = request("C5", "create_item_from_crm", Map.of(), fields);
         return receipt("C5", message, "item_code", true);
+    }
+
+    Receipt updateItem(String currentName, ItemData item) {
+        if (!enabled()) throw new BusinessException(40001, "ERP 主数据同步尚未启用");
+        if (!configured()) throw new BusinessException(40001, "ERPNext 站点地址或认证配置不完整");
+        var fields = json.createObjectNode()
+                .put("item_code", item.code())
+                .put("item_name", item.label())
+                .put("item_group", item.group())
+                .put("stock_uom", item.unit());
+        if (!item.specification().isEmpty()) fields.put("custom_specifications", item.specification());
+        URI uri = URI.create(baseUrl() + "/api/resource/Item/" + encode(currentName));
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("Authorization", "token " + properties.getApiKey() + ":" + properties.getApiSecret())
+                .PUT(HttpRequest.BodyPublishers.ofString(fields.toString()));
+        try {
+            var response = http.send(request.build(), SafeHttpTransport.boundedBody(MAX_RESPONSE_BYTES));
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw new ErpFailure("Item update", response.statusCode(), errorType(response.body()));
+            }
+            JsonNode root = json.readTree(response.body());
+            JsonNode data = root == null ? null : root.path("data");
+            String code = data == null ? "" : data.path("item_code").asText("");
+            if (!item.code().equals(code)) throw failure("Item update");
+            return new Receipt(code, false);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw failure("Item update");
+        } catch (IOException transportFailure) {
+            throw failure("Item update");
+        }
     }
 
     Receipt createGroup(String name, String parent, boolean branch) {
@@ -186,7 +225,7 @@ class ErpCatalogClient {
         }
     }
 
-    private String baseUrl() {
+    String baseUrl() {
         return SafeHttpTransport.endpoint(properties.getBaseUrl().strip()).toASCIIString().replaceAll("/+$", "");
     }
 

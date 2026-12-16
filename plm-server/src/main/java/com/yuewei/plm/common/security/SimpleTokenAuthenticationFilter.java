@@ -6,6 +6,7 @@ import com.yuewei.plm.common.constant.ErrorCodeConstants;
 import com.yuewei.plm.common.util.RequestIdUtil;
 import com.yuewei.plm.common.vo.ResponseVO;
 import com.yuewei.plm.module.auth.service.TokenSessionService;
+import com.yuewei.plm.module.integration.crm.productlisting.CrmProductListingPhotoController;
 import com.yuewei.plm.module.moldapplication.MoldApplicationController;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -35,6 +36,12 @@ public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
         PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, APPROVAL_PHOTO_PATTERN),
         PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.HEAD, APPROVAL_PHOTO_PATTERN)
     );
+    private static final String CRM_LISTING_PHOTO_PATTERN = CrmProductListingPhotoController.PATH
+        + "/{taskId:[0-9]+}/{fileId:[0-9]+}";
+    public static final RequestMatcher CRM_LISTING_PHOTO_REQUEST = new OrRequestMatcher(
+        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, CRM_LISTING_PHOTO_PATTERN),
+        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.HEAD, CRM_LISTING_PHOTO_PATTERN)
+    );
     private final AppProperties appProperties;
     private final TokenSessionService tokenSessionService;
     private final ObjectMapper objectMapper;
@@ -51,7 +58,7 @@ public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         if (!appProperties.getSecurity().isEnabled() || isPublicPath(request.getRequestURI())
-                || APPROVAL_PHOTO_REQUEST.matches(request)) {
+                || APPROVAL_PHOTO_REQUEST.matches(request) || CRM_LISTING_PHOTO_REQUEST.matches(request)) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -116,8 +123,16 @@ public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
             || path.equals("/api/v1/integrations/dingtalk/mold-code-resolution")
             || path.equals("/api/v1/integrations/dingtalk/catalog")
             || path.equals("/api/v1/integrations/dingtalk/product-codes/resolve")
+            || path.equals("/api/v1/integrations/dingtalk/crm-skus/prepare")
+            || path.equals("/api/v1/integrations/dingtalk/crm-skus/begin")
+            || path.equals("/api/v1/integrations/dingtalk/crm-skus/finish")
+            || path.equals("/api/v1/integrations/dingtalk/erp-items/reconcile")
             || path.equals("/api/v1/integrations/dingtalk/sync-records")
             || path.equals("/api/v1/integrations/dingtalk/sync-records/claim")
+            || path.equals("/api/v1/integrations/dingtalk/master-data/snapshot")
+            || path.equals("/api/v1/integrations/dingtalk/external-sync/claim")
+            || path.equals("/api/v1/integrations/dingtalk/external-sync/complete")
+            || path.equals("/api/v1/integrations/dingtalk/external-sync/crm-skus/reconcile")
             || path.equals("/api/v1/integrations/dingtalk/outbound")
             || path.equals("/api/dingtalk/outbound")
             || path.startsWith("/swagger-ui")

@@ -19,16 +19,26 @@ const emit=defineEmits<{changed:[row:api.MoldApplication];deleted:[id:number];ed
 const user=useUserStore(),workspace=useCollaborationWorkspace(),router=useRouter(),{width:viewportWidth}=useWindowSize()
 const localOptions=ref<api.MoldOptions>(),options=computed(()=>localOptions.value||props.options)
 const detail=ref<api.MoldApplication>(),drawer=ref(false),loading=ref(false),busy=ref(false),error=ref(''),deletingId=ref<number|null>(null)
-const registrationOpen=ref(false),registrationCodes=ref(''),registrationReason=ref('')
+const registrationOpen=ref(false),registrationCodes=ref(''),registrationReason=ref(''),registrationSaveCombination=ref(false),registrationPhoneModelIds=ref<number[]>([]),registrationMoldCodeBasePhoneModelId=ref<number|null>(null)
 let detailEpoch=0
 const selectedId=ref<number>(),expectedProject=ref<number>()
 const hasHistoricalAssociation=(r:api.MoldApplication)=>!!r.historicalAssociation?.associationOnly
 const dingTalkCodeRegistration=(r:api.MoldApplication)=>r.executionResolution?.dingtalkCodeRegistration
+const phoneModelCombination=computed(()=>{const row=detail.value;return row?.executionResolution?.phoneModelCombination||(row?dingTalkCodeRegistration(row)?.phoneModelGroup:undefined)})
 const hasDingTalkCodeRegistration=(r:api.MoldApplication)=>dingTalkCodeRegistration(r)?.manualCodeRegistration===true
 const label=(r:api.MoldApplication)=>api.moldBusinessStatusNames[r.businessStatus||'approval_unknown']
 const currentPhoneName=(row:api.MoldApplication)=>row.standardPhone?phoneMemberName(row.standardPhone):row.model||'未填写型号'
 const applicationTitle=(row:api.MoldApplication)=>[row.dingtalkNewProductMoldFlow?row.form.productName:row.tipo,currentPhoneName(row)].filter(value=>!!value?.trim()).join(' · ')
 const currentPhoneCode=(row:api.MoldApplication)=>row.standardPhone?row.standardPhone.phoneModelCode||'待分配':row.phoneModelCode||'待核对'
+function dingTalkCombinationMarking(row?:api.MoldApplication):string|null{
+ if(!row)return null
+ const model=String(row.model||'').trim(),marking=String(row.form.moldMarking||'').trim()
+ const modelCombined=/[\/／]/.test(model),markingCombined=/[\/／]/.test(marking)
+ if(modelCombined&&markingCombined&&model.replace(/\s+/g,' ').toLocaleLowerCase()!==marking.replace(/\s+/g,' ').toLocaleLowerCase())return null
+ return markingCombined?marking:modelCombined?model:null
+}
+const canRegisterPhoneCombination=computed(()=>!!dingTalkCombinationMarking(detail.value))
+const registrationBasePhoneId=computed(()=>detail.value?.phoneModelId||detail.value?.standardPhone?.phoneModelId||null)
 const researchProjectId=(row:api.MoldApplication)=>row.sourceSnapshot?.research?.projectId||(props.researchHost?expectedProject.value||props.projectId||undefined:undefined)
 const controls=computed(()=>(detail.value?.submissionControls?.length?detail.value.submissionControls:options.value?.controls)?.filter(c=>!['DDPhotoField','DDAttachment'].includes(c.type)&&!['generatedCodes','informationComplete'].includes(c.key)&&!(detail.value?.dingtalkNewProductMoldFlow&&c.key==='productName'))||[])
 const statusNames:Record<string,string>={draft:'草稿',submitting:'提交中',submission_unknown:'提交待核对',submitted:'审批中',withdrawing:'撤回中',withdrawal_unknown:'撤回待核对',terminated:'已终止',completed:'流程已结束',converted:'已转项目',RUNNING:'运行中',COMPLETED:'流程已结束',TERMINATED:'已终止'}
@@ -69,7 +79,7 @@ const approvalTimeline = computed(() => detail.value?.activities
 function sourceRecords(row?:api.MoldApplication):Record<string,unknown>[] {const sources=row?.sourceSnapshot?.sources;return Array.isArray(sources)?sources as Record<string,unknown>[]:[]}
 function sourceUrl(source:Record<string,unknown>){const raw=source.source_url||source.sourceUrl;try{const value=new URL(String(raw||''));return ['http:','https:'].includes(value.protocol)?value.href:undefined}catch{return undefined}}
 function current(epoch:number,auth:string){return drawer.value&&epoch===detailEpoch&&auth===user.token}
-function close(){++detailEpoch;++historyEpoch;drawer.value=false;detail.value=undefined;loading.value=false;busy.value=false;error.value='';historyOpen.value=false;registrationOpen.value=false;registrationCodes.value='';registrationReason.value='';targetCorrectionOpen.value=false;historyPreview.value=undefined;historyError.value='';historyBusy.value=false;deletingId.value=null}
+function close(){++detailEpoch;++historyEpoch;drawer.value=false;detail.value=undefined;loading.value=false;busy.value=false;error.value='';historyOpen.value=false;registrationOpen.value=false;registrationCodes.value='';registrationReason.value='';registrationSaveCombination.value=false;registrationPhoneModelIds.value=[];targetCorrectionOpen.value=false;historyPreview.value=undefined;historyError.value='';historyBusy.value=false;deletingId.value=null}
 async function open(id:number,context:{projectId?:number;initial?:api.MoldApplication;reviewHistorical?:boolean}={}){
  close();const epoch=detailEpoch,auth=user.token;selectedId.value=id;expectedProject.value=context.projectId||props.projectId||undefined;drawer.value=true;loading.value=true
  try{
@@ -101,21 +111,18 @@ async function archiveFiles(){if(detail.value?.canArchiveFiles)await write(row=>
 async function retryProvision(){if(options.value?.canConvert&&detail.value?.approvalGranted)await write(row=>api.retryMoldProvision(row.applicationId,row.version))}
 async function registerDingTalkMoldCodes(){
  if(!detail.value||!options.value?.canConvert||busy.value)return
- const row=detail.value
- if(row.dingtalkNewProductMoldFlow){registrationCodes.value='';registrationReason.value='';registrationOpen.value=true;return}
- const epoch=detailEpoch,auth=user.token
- const response=await ElMessageBox.prompt(uiText('PLM 将把与此钉钉实例精确匹配的现有模具编码预留关联到申请，并在钉钉流程最终同意后自动建档。请填写核对依据。'),uiText('登记模具编码并启用通过后建档'),{inputType:'textarea',inputValidator:value=>!!value?.trim()||uiText('请填写核对依据'),confirmButtonText:uiText('确认登记'),cancelButtonText:uiText('取消')})
- if(!current(epoch,auth))return
- await write(currentRow=>api.registerDingTalkMoldCodes(currentRow.applicationId,{version:currentRow.version,reason:response.value.trim()}))
- if(current(epoch,auth))ElMessage.success(uiText('编码已关联，PLM 会等待钉钉流程最终同意后自动建档'))
+ registrationCodes.value='';registrationReason.value='';registrationSaveCombination.value=false;registrationPhoneModelIds.value=registrationBasePhoneId.value?[registrationBasePhoneId.value]:[];registrationMoldCodeBasePhoneModelId.value=registrationBasePhoneId.value;registrationOpen.value=true
 }
 function parseRegistrationCodes(){return registrationCodes.value.split(/[\s/，,、;；]+/).map(code=>code.trim()).filter(Boolean)}
-const registrationCanSubmit=computed(()=>!!detail.value&&!!options.value?.canConvert&&!!registrationReason.value.trim()&&parseRegistrationCodes().length>0&&parseRegistrationCodes().length<=8&&!busy.value)
+const registrationCanSubmit=computed(()=>{const row=detail.value;if(!row||!options.value?.canConvert||!registrationReason.value.trim()||busy.value)return false;const codeCount=parseRegistrationCodes().length;if(row.dingtalkNewProductMoldFlow&&(codeCount<1||codeCount>8))return false;if(registrationSaveCombination.value){const base=row.dingtalkNewProductMoldFlow?registrationMoldCodeBasePhoneModelId.value:registrationBasePhoneId.value;if(!canRegisterPhoneCombination.value||registrationPhoneModelIds.value.length<2||!base||!registrationPhoneModelIds.value.includes(base))return false}return true})
 async function submitDingTalkCodeRegistration(){
- if(!detail.value||!options.value?.canConvert||busy.value||!registrationReason.value.trim())return
+ if(!detail.value||!options.value?.canConvert||busy.value||!registrationCanSubmit.value)return
  const row=detail.value,epoch=detailEpoch,auth=user.token,codes= parseRegistrationCodes()
  if(row.dingtalkNewProductMoldFlow&&(!codes.length||codes.length>8))return
- await write(currentRow=>api.registerDingTalkMoldCodes(currentRow.applicationId,{version:currentRow.version,reason:registrationReason.value.trim(),...(currentRow.dingtalkNewProductMoldFlow?{moldCodes:codes}:{})}))
+ const marking=dingTalkCombinationMarking(row)
+ const basePhoneModelId=row.dingtalkNewProductMoldFlow?registrationMoldCodeBasePhoneModelId.value:registrationBasePhoneId.value
+ const phoneCombination=registrationSaveCombination.value&&marking?{combinationName:marking,phoneModelIds:registrationPhoneModelIds.value,moldCodeBasePhoneModelId:basePhoneModelId!,registrationBasis:registrationReason.value.trim()}:undefined
+ await write(currentRow=>api.registerDingTalkMoldCodes(currentRow.applicationId,{version:currentRow.version,reason:registrationReason.value.trim(),...(currentRow.dingtalkNewProductMoldFlow?{moldCodes:codes}:{}),...(phoneCombination?{phoneCombination}:{})}))
  if(!current(epoch,auth))return
  registrationOpen.value=false
  const registration=detail.value?dingTalkCodeRegistration(detail.value):undefined
@@ -163,6 +170,13 @@ defineExpose({open,close,removeDraft})
         <el-alert v-if="detail.sourceSystem==='dingtalk'&&detail.dingtalkAutoProvision&&!detail.moldSetId" :title='uiText("模具编码已关联 PLM；流程最终同意后自动建档。当前钉钉状态：{value0}",{value0:statusNames[detail.remoteStatus||""]||detail.remoteStatus||"—"})' type="info" :closable="false"/>
         <el-alert v-if="detail.sourceSystem==='dingtalk'&&hasDingTalkCodeRegistration(detail)&&!detail.dingtalkAutoProvision&&!detail.moldSetId&&!detail.provisioningError" :title='dingTalkCodeRegistration(detail)?.automaticProvisioningBlockedReason||uiText("编码已登记到 PLM；自动建档暂未启用，请先核对型号成员关系")' type="warning" :closable="false"/>
         <p v-if="detail.sourceSystem==='dingtalk'&&hasDingTalkCodeRegistration(detail)&&dingTalkCodeRegistration(detail)?.reason" class="registration-context">{{uiText('登记依据')}}：{{dingTalkCodeRegistration(detail)?.reason}} · {{dingTalkCodeRegistration(detail)?.actorName||uiText('登记人待核对')}}<span v-if="dingTalkCodeRegistration(detail)?.registeredAt"> · {{chinaTime(dingTalkCodeRegistration(detail)?.registeredAt)}}</span></p>
+        <section v-if="phoneModelCombination" :aria-label="uiText('组合型号成员关系')" class="phone-combination-record">
+          <h3>{{uiText('组合型号成员关系')}}</h3>
+          <p>{{phoneModelCombination.combinationName}} · {{uiText('产品线')}} #{{phoneModelCombination.productLineId}} · V{{phoneModelCombination.versionNo||phoneModelCombination.combinationVersion}}</p>
+          <p>{{uiText('模具编码基准')}}：{{phoneModelCombination.members.find(member=>member.moldCodeBase)?.brandName}} {{phoneModelCombination.members.find(member=>member.moldCodeBase)?.modelName}} · {{phoneModelCombination.members.find(member=>member.moldCodeBase)?.phoneModelCode}}</p>
+          <p v-for="member in phoneModelCombination.members" :key="member.phoneModelId">{{uiText('成员身份')}}：{{member.brandName}} {{member.modelName}} · {{member.phoneModelCode}}{{member.moldCodeBase?' · '+uiText('编码基准'):''}}</p>
+          <p>{{uiText('核对依据')}}：{{phoneModelCombination.registrationBasis||'—'}}</p>
+        </section>
         <section v-if="detail.executionIntent==='shared_existing'" aria-label="共模映射结果"><h3>{{uiText('共模映射与实体主码')}}</h3><p v-if="!detail.executionResolution?.sharedMoldMappings?.length">{{detail.approvalGranted?uiText('审批已通过，等待工程确认'):uiText('审批和工程确认完成后才可用于生产流转')}}</p><p v-for="mapping in detail.executionResolution?.sharedMoldMappings||[]" :key="mapping.mappingCode">{{uiText('机型映射码')}} {{mapping.mappingCode}} → {{uiText('实体主码')}} {{mapping.primaryCode}} · {{uiText('实物套')}} #{{mapping.moldSetId}} · {{mapping.materialCode==='10'?'TPU':'PC'}}</p></section>
         <el-alert v-if="detail.historicalAssociation" :title='uiText("历史关系已关联，适配待确认")' type="info" :closable="false"><p>{{detail.historicalAssociation.reason}} · {{detail.historicalAssociation.actorName}} · {{chinaTime(detail.historicalAssociation.associatedAt)}}</p><p>{{ uiText("本次只补已有资料关联；审批原文与刻码保留，不授予执行或共模适配。") }}</p></el-alert>
         <el-alert v-if="detail.provisioningError" :title="detail.provisioningError" type="warning" :closable="false"><el-button v-if="options?.canConvert&&detail.approvalGranted&&(detail.sourceSystem!=='dingtalk'||detail.dingtalkAutoProvision)" size="small" @click="attempt(retryProvision)">{{ uiText("重试自动建档") }}</el-button><el-button v-if="options?.canConvert&&detail.approvalGranted&&!researchProjectId(detail)&&(detail.sourceSystem!=='dingtalk'||detail.dingtalkAutoProvision)" size="small" @click="attempt(openTargetCorrection)">{{ uiText("核对建档目标") }}</el-button></el-alert>
@@ -187,7 +201,25 @@ defineExpose({open,close,removeDraft})
         <h3>{{ uiText("当前任务") }}</h3><template v-if="detail.currentHandlers!==undefined"><p v-for="(handler,index) in detail.currentHandlers" :key="handler.taskId||index" class="handler-evidence">{{moldHandlerName(handler)}}{{ uiText(" · 原账号 ") }}{{handler.userId||uiText('未提供')}}{{ uiText(" · 任务 ") }}{{handler.taskId||uiText('待核对')}}</p></template><template v-else-if="detail.remoteStatus==='RUNNING'&&!detail.terminal&&!['rejected','withdrawn','terminated'].includes(detail.businessStatus||detail.status)"><p v-for="task in detail.activities?.filter(a=>a.type==='task'&&a.payload.task_status==='RUNNING')" :key="task.activityId">{{ uiText("处理人 ") }}{{ uiText(moldHandlerName({name:task.actorName,userId:task.actorId,taskId:task.taskId})) }}{{ uiText(" · 任务 ") }}{{ task.taskId }}</p></template>
       </template></div>
     </el-drawer>
-    <el-dialog v-model="registrationOpen" :title='uiText("登记模具编码并启用通过后建档")' width="min(620px,94vw)" :close-on-click-modal="false"><el-alert :title='uiText("按产品名称精确匹配 PLM 产品线，编码须覆盖该产品线配置的全部材质。")' type="info" :closable="false"/><p v-if="detail" class="registration-context">{{ uiText("产品名称") }}：{{detail.form.productName||'—'}} · {{uiText("型号")}}：{{detail.model||'—'}}</p><el-form label-position="top"><el-form-item :label='uiText("完整模具编码")' required><el-input v-model="registrationCodes" type="textarea" :rows="4" :placeholder='uiText("每行输入一条完整模具编码")'/><small>{{uiText("每行一条完整模具编码；也可用空格或逗号分隔，最多8条。")}}</small></el-form-item><el-form-item :label='uiText("登记依据")' required><el-input v-model="registrationReason" type="textarea" :rows="3" :maxlength="4000"/></el-form-item></el-form><template #footer><el-button @click="registrationOpen=false">{{uiText("取消")}}</el-button><el-button type="primary" :loading="busy" :disabled="!registrationCanSubmit" @click="attempt(submitDingTalkCodeRegistration)">{{uiText("确认登记")}}</el-button></template></el-dialog>
+    <el-dialog v-model="registrationOpen" :title='uiText("登记模具编码并启用通过后建档")' width="min(700px,94vw)" :close-on-click-modal="false">
+      <el-alert :title='detail?.dingtalkNewProductMoldFlow?uiText("按产品名称精确匹配 PLM 产品线，编码须覆盖产品线已配置的全部材质。"):uiText("PLM 将查找与此钉钉实例精确匹配的有效编码预留。审批同意后才会尝试建档。")' type="info" :closable="false"/>
+      <p v-if="detail" class="registration-context">{{uiText("产品")}}：{{detail.form.productName||detail.tipo||'—'}} · {{uiText("型号印字")}}：{{dingTalkCombinationMarking(detail)||'—'}}</p>
+      <el-form label-position="top">
+        <el-form-item v-if="detail?.dingtalkNewProductMoldFlow" :label='uiText("完整模具编码")' required><el-input v-model="registrationCodes" type="textarea" :rows="4" :placeholder='uiText("每行输入一条完整模具编码")'/><small>{{uiText("每行一条完整模具编码；也可用空格或逗号分隔，最多8条。")}}</small></el-form-item>
+        <el-form-item v-if="canRegisterPhoneCombination" :label='uiText("可复用组合型号关系")'><el-checkbox v-model="registrationSaveCombination">{{uiText("核对后保存为产品线下可复用关系")}}</el-checkbox><small>{{uiText("这只登记审批印字与手机身份的对应，不建立实物共模关系。")}}</small></el-form-item>
+        <template v-if="registrationSaveCombination">
+          <el-form-item :label='uiText("组合型号成员")' required><SharedCompatiblePhoneSelector v-model="registrationPhoneModelIds" :multiple="true"/><small>{{uiText("选择两个或更多 PLM 手机身份；必须包含本次预留编码所用的基准手机。")}}</small></el-form-item>
+          <el-form-item :label='uiText("模具编码基准")' required>
+            <SharedCompatiblePhoneSelector v-if="detail?.dingtalkNewProductMoldFlow" :model-value="registrationMoldCodeBasePhoneModelId?[registrationMoldCodeBasePhoneModelId]:[]" :multiple="false" :allowed-ids="registrationPhoneModelIds" @update:model-value="registrationMoldCodeBasePhoneModelId=$event[0]||null"/>
+            <span v-else>{{detail?.standardPhone?.modelName||detail?.model||uiText("标准手机资料待核对")}} · {{detail?.standardPhone?.phoneModelCode||detail?.phoneModelCode||uiText("手机码待核对")}}</span>
+            <small v-if="detail?.dingtalkNewProductMoldFlow">{{uiText("从已选组合成员中选择基准手机；PLM 会核对输入模具码末尾的四位手机码。")}}</small>
+            <small v-else>{{uiText("此处沿用已登记编码预留的基准身份，登记人不能另选其他手机码。")}}</small>
+          </el-form-item>
+        </template>
+        <el-form-item :label='uiText("登记依据")' required><el-input v-model="registrationReason" type="textarea" :rows="3" :maxlength="4000" :placeholder='uiText("说明编码预留与申请对应关系；如保存组合关系，说明成员和基准的核对依据。")'/></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="registrationOpen=false">{{uiText("取消")}}</el-button><el-button type="primary" :loading="busy" :disabled="!registrationCanSubmit" @click="attempt(submitDingTalkCodeRegistration)">{{uiText("确认登记")}}</el-button></template>
+    </el-dialog>
     <el-dialog v-model="targetCorrectionOpen" :title='uiText("核对自动建档目标")' width="min(620px,94vw)"><el-form label-position="top"><el-form-item :label='uiText("开模方式")'><el-radio-group v-model="correction.executionIntent"><el-radio value="new">{{ uiText("新建模具主档") }}</el-radio><el-radio value="new_set">{{ uiText("已有主档加开一套") }}</el-radio></el-radio-group></el-form-item><el-form-item v-if="correction.executionIntent==='new_set'" :label='uiText("已有模具主档")'><el-select v-model="correction.targetItemId" filterable><el-option v-for="item in correctionTargets.items" :key="item.itemId" :value="item.itemId" :label="`${item.moldName} · ${item.compatibleModels}`"/></el-select></el-form-item><el-form-item :label='uiText("型号项目")'><el-select v-model="correction.targetProjectId" clearable :placeholder='uiText("无匹配项目则新建")'><el-option v-for="project in correctionTargets.projects" :key="project.projectId" :value="project.projectId" :label="project.productName"/></el-select></el-form-item><el-form-item :label='uiText("工程核对原因")'><el-input v-model="correction.reason" type="textarea" :rows="3"/></el-form-item></el-form><template #footer><el-button type="primary" :disabled="!correction.reason.trim()" @click="attempt(saveTargetCorrection)">{{ uiText("保存目标并重试") }}</el-button></template></el-dialog>
     <el-dialog v-model="historyOpen" :title='uiText("核对并关联已有资料")' width="min(900px,94vw)" :style="{'--el-font-size-base':'12px'}" :close-on-click-modal="false" class="history-association-dialog">
       <el-alert :title='uiText("仅关联已存在的项目、主档和实物套；不新建任何实物，也不确认适配。")' type="info" :closable="false"/>
@@ -217,4 +249,5 @@ defineExpose({open,close,removeDraft})
   overflow-wrap: anywhere;
 }
 .tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:10px 0}.tools .el-button+.el-button{margin-left:0}.source-record{display:flex;flex-wrap:wrap;gap:4px 12px;padding:4px 0;overflow-wrap:anywhere}.photo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px}.registration-context{margin:12px 0}.el-descriptions{margin-top:12px}.el-descriptions :deep(.el-descriptions__table){table-layout:fixed}.el-descriptions :deep(.el-descriptions__cell){overflow-wrap:anywhere}.refusal{color:var(--el-color-danger);overflow-wrap:anywhere}h3{margin:18px 0 10px;font-size:13px}
+.phone-combination-record{margin:12px 0;padding:10px 12px;border:1px solid var(--el-border-color-light);border-radius:4px}.phone-combination-record h3{margin:0 0 8px}.phone-combination-record p{margin:4px 0;overflow-wrap:anywhere}
 </style>

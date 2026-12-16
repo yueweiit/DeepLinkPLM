@@ -18,7 +18,7 @@ final class RolePermissionCatalog {
         module("market_watch", "型号研发", "市场机型与开发机会", List.of(), "market-watch:view", "market-watch:write", "market-watch:export"),
         module("schedule", "型号研发", "开模时间管控", MOLD, "schedule:read", "schedule:write", "schedule:remind",
             "task:processing", "task:testing", "task:ship", "task:arrival", "task:acceptance"),
-        module("partner", "合作产品", "产品目录、选品和交付", PARTNER, "partner:view", "partner:write", "partner:listing", "partner:delivery"),
+        module("partner", "合作产品", "产品目录、选品和交付", PARTNER, "partner:view", "partner:write", "partner:listing", "partner:listing:crm-push", "partner:delivery"),
         module("sample", "合作产品", "样品管理", PARTNER, "samples:write", "samples:view-all"),
         module("documents", "工程资料", "图纸与 3D 文件", DOCUMENT, "file:read", "documents:write", "documents:publish"),
         module("bom", "工程资料", "BOM 与工艺", PROJECT, "bom:view", "bom:write", "bom:publish", "process:view", "process:write"),

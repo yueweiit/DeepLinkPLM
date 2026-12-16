@@ -85,15 +85,15 @@ public class DingTalkApprovalDispatchService {
         dto.setProcessCode(source.getProcessCode());
         dto.setApprovalStatus(source.getApprovalStatus());
         dto.setParentProductId(optionalLong(source.getForm(), "parentProductId", "parent_product_id", "来源产品ID", "父产品ID"));
-        dto.setModel(requiredText(source.getForm(), "model", "modelos", "Modelos 型号", "型号"));
+        dto.setModel(requiredText(source.getForm(), "Modelos 型号", "Modelos型号", "model", "modelos", "型号"));
         dto.setNetworkType(text(source.getForm(), "networkType", "网络制式", "手机网络制式"));
         dto.setTipo(requiredText(source.getForm(), "tipo", "Tipo 类型", "产品类型", "类型"));
-        dto.setMoldMarking(text(source.getForm(), "moldMarking", "Selle en el molde 模具印字", "模具印字"));
+        dto.setMoldMarking(text(source.getForm(), "Selle en el molde 模具印字", "Selle en el molde模具印字", "模具印字", "moldMarking"));
         dto.setProductSpecificCode(text(source.getForm(), "productSpecificCode", "产品特定编码"));
         dto.setPhoneModelMemberId(optionalLong(source.getForm(), "phoneModelMemberId", "phoneModelId", "标准手机型号ID"));
         dto.setPhoneBrandName(text(source.getForm(), "phoneBrandName", "brandName", "手机品牌", "品牌"));
         dto.setPhoneModelCode(text(source.getForm(), "phoneModelCode", "手机型号编码"));
-        dto.setIsNewModel(booleanValue(source.getForm(), "isNewModel", "newModel", "是否新型号", "是否是新型号"));
+        dto.setIsNewModel(booleanValue(source.getForm(), "isNewModel", "newModel", "是否为新型号（模具印字）", "是否新型号", "是否是新型号"));
         dto.setCodeRuleVersion(optionalInteger(source.getForm(), "codeRuleVersion", "编码规则版本"));
         dto.setMoldIntent(text(source.getForm(), "moldIntent", "开模方式"));
         dto.setStructureDescription(text(source.getForm(), "structureDescription", "结构说明"));

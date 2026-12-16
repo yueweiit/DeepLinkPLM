@@ -47,6 +47,13 @@ public class CrmCatalogController {
     public ResponseVO<?> retry(@PathVariable long context, @PathVariable long jobId, HttpServletRequest request) {
         return ok(service.retry(context,jobId),request);
     }
+    public record ConfirmSkuAbsence(long skuId, boolean previousWriteEnded) {}
+
+    @PostMapping("/sku-write/confirm-absence")
+    public ResponseVO<?> confirmSkuAbsence(@PathVariable long context, @RequestBody ConfirmSkuAbsence input,
+                                           HttpServletRequest request) {
+        return ok(service.confirmSkuAbsent(context, input.skuId(), input.previousWriteEnded()), request);
+    }
     private ResponseVO<?> ok(Object data,HttpServletRequest request) {
         return ResponseVO.success(data,RequestIdUtil.getRequestId(request),OffsetDateTime.now());
     }

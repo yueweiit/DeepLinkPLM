@@ -1,4 +1,5 @@
 import type { PartnerFile, PartnerRow } from './partner'
+import type { CrmDictionary, CrmOrderMode } from '@/api/modules/crmCatalogSync'
 
 export interface CatalogListingPair { phoneModelId:number;colorId:number;colorName:string;specName:string;catalogSpecKey:string;eligible:boolean;reason?:string;inspectionId?:number;sampleId?:number }
 export interface CatalogListingOptions { catalogStyleId:number;catalogStyleCode:string;catalogStyleLabel?:string;name:string;supplierCode:string;selectionId:number;selectionRowId:string;selectionVersion:number;selectionRowVersion:number;photos:Pick<PartnerFile,'id'|'name'|'version'>[];pairs:CatalogListingPair[];externalListingConnected:boolean }
@@ -8,6 +9,36 @@ export interface ListedCatalogRow extends PartnerRow { productId?:number;listing
 export interface CrmListingCapabilities { enabled:boolean;adapterReady:boolean;authorized:boolean;canSubmit:boolean;reason:string }
 export interface CrmListingSku { specId:number;specName:string;internalSkuId:number;skuCode?:string;skuName?:string;phoneModelName?:string;phoneModelCode?:string;color?:string;colorCode?:string;supplierCode:string;eligible:boolean;reason:string }
 export type CrmListingSyncStatus = 'not_submitted'|'pending'|'processing'|'partial'|'synced'|'failed'
-export interface CrmListingSync { listingId:number;taskId?:number;status:CrmListingSyncStatus;crmProductId?:string;errorCode?:string;errorMessage?:string;skus:{internalSkuId:number;status:string;listingStatus:string;crmSkuId?:string;errorMessage?:string}[] }
-export interface CrmListingPushOptions extends CrmListingCapabilities { listingId:number;snapshotVersion:string;product:{productId:number;productCode:string;name:string;catalogStyleCode:string;introduction:string;photos:{id:number;version:string}[]};reasons:string[];skus:CrmListingSku[];sync:CrmListingSync }
-export interface CrmListingPushItem { listingId:number;snapshotVersion:string;internalSkuIds:number[] }
+export interface CrmListingSync { listingId:number;taskId?:number;status:CrmListingSyncStatus;publishing?:boolean;crmProductId?:string;errorCode?:string;errorMessage?:string;skus:{internalSkuId:number;status:string;listingStatus:string;crmSkuId?:string;errorMessage?:string}[] }
+export interface CrmListingPushOptions extends CrmListingCapabilities { listingId:number;snapshotVersion:string;product:{productId:number;productCode:string;name:string;catalogStyleCode:string;introduction:string;photos:{id:number;version:string}[]};reasons:string[];skus:CrmListingSku[];publishedSkuIds?:number[];sync:CrmListingSync }
+
+export type CrmListingSource = 'SELF_DEVELOPED' | 'EXTERNAL_PURCHASE'
+export interface CrmListingTarget {
+  crmProductId:string
+  productSeriesId:string
+  productName:string
+}
+export interface CrmListingSkuPublication {
+  basePrice?:number
+  version?:string
+  comboName?:string
+  moldStatus?:'1'|'2'
+  specValues:Record<string,string>
+}
+export interface CrmListingTargetDetails extends CrmListingTarget {
+  catalog:{ template?:CrmDictionary;codeGroups?:CrmDictionary[];source?:CrmListingSource;supplierIds?:string[];tagIds?:string[];sales?:CrmDictionary['sales'] }
+  hasVersion:boolean
+  skus:(CrmListingSkuPublication & { itemCode:string })[]
+}
+export interface CrmListingPublication {
+  target?:CrmListingTarget
+  templateId:string
+  templateRevision:number
+  source:CrmListingSource
+  hasVersion:boolean
+  supplierIds:string[]
+  tagIds:string[]
+  sales:{ mold:boolean;production:boolean;orderModes:CrmOrderMode[] }
+  skus:Record<number,CrmListingSkuPublication>
+}
+export interface CrmListingPushItem { listingId:number;snapshotVersion:string;internalSkuIds:number[];publication?:CrmListingPublication }

@@ -6,11 +6,14 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 
 @Component
@@ -30,8 +33,12 @@ public class CrmCatalogClient {
     }
 
     public boolean ready() {
-        return properties.isEnabled() && !properties.getBaseUrl().isBlank() && !properties.getApiKey().isBlank();
+        return properties.isEnabled() && configured();
     }
+
+    boolean configured() { return !properties.getBaseUrl().isBlank() && !properties.getApiKey().isBlank(); }
+
+    String target() { return properties.getBaseUrl().strip().replaceAll("/+$", ""); }
 
     JsonNode catalog() { return get(V2 + "/catalog", Map.of()); }
     JsonNode models() { return post(PRODUCT + "/model/list", Map.of()); }
@@ -39,6 +46,33 @@ public class CrmCatalogClient {
     JsonNode skuPage(String series, String phone, int page) {
         return post(PRODUCT + "/sku/list", Map.of("productSeriesId", series, "phoneModelId", phone,
                 "page", page, "pageSize", 100));
+    }
+
+    record ColorTranslations(String english, String spanish) {}
+
+    Map<String, ColorTranslations> colorTranslationsByCode() {
+        var colors = new HashMap<String, ColorTranslations>();
+        long received = 0;
+        for (int page = 1; ; page++) {
+            var result = post(PRODUCT + "/color/list", Map.of("page", page, "pageSize", 100));
+            var records = result.path("records");
+            var total = result.path("total");
+            if (!records.isArray() || !total.isIntegralNumber() || total.asLong() < 0
+                    || (records.isEmpty() && received < total.asLong())) {
+                throw new Failure("CRM 颜色清单不完整，请重试", true, false);
+            }
+            for (JsonNode row : records) {
+                String code = row.path("colorShortCode").textValue();
+                if (code == null || !code.matches("[0-9]{2}")) continue;
+                var names = new ColorTranslations(row.path("colorNameEn").asText("").strip(),
+                        row.path("colorNameEs").asText("").strip());
+                if (colors.putIfAbsent(code, names) != null) {
+                    throw new Failure("CRM 颜色清单出现重复短码 " + code + "，请重试核对", true, false);
+                }
+            }
+            received += records.size();
+            if (received >= total.asLong()) return colors;
+        }
     }
 
     JsonNode series(String id) {
@@ -55,8 +89,12 @@ public class CrmCatalogClient {
     }
 
     JsonNode result(long product) {
+        return result(Long.toString(product));
+    }
+
+    JsonNode result(String externalProductId) {
         try {
-            return get(V2 + "/result", identity(product));
+            return get(V2 + "/result", Map.of("externalSystem", SYSTEM, "externalProductId", externalProductId));
         } catch (Failure failure) {
             if (failure.missingIdentity()) return json.nullNode();
             throw failure;
@@ -67,7 +105,10 @@ public class CrmCatalogClient {
     JsonNode bindSkus(Object body) { return post(V2 + "/identity/sku-bind", body); }
     JsonNode legacySku(Object body) { return post(PRODUCT + "/sku/upsert", body); }
     JsonNode sync(Object body) { return post(V2 + "/sync", body); }
-    JsonNode retry(long product) { return post(V2 + "/retry", identity(product)); }
+    JsonNode retry(long product) { return retry(Long.toString(product)); }
+    JsonNode retry(String externalProductId) {
+        return post(V2 + "/retry", Map.of("externalSystem", SYSTEM, "externalProductId", externalProductId));
+    }
     JsonNode previewStyle(Object body) { return post(V2 + "/style/preview", body); }
     JsonNode saveStyle(Object body) { return post(V2 + "/style/upsert", body); }
     JsonNode sources(long product, String style) {
@@ -92,8 +133,8 @@ public class CrmCatalogClient {
     }
 
     private UriComponentsBuilder uri(String path) {
-        if (!ready()) throw new Failure("CRM 商品接口尚未配置", false, false);
-        return UriComponentsBuilder.fromUriString(properties.getBaseUrl().strip().replaceAll("/+$", "")).path(path);
+        if (!configured()) throw new Failure("CRM 商品接口尚未配置", false, false);
+        return UriComponentsBuilder.fromUriString(target()).path(path);
     }
 
     private JsonNode call(URI uri, Object body) {
@@ -121,7 +162,11 @@ public class CrmCatalogClient {
                 if (message.isBlank()) message = "请求未成功（HTTP " + status + "）";
                 message = message.replace(properties.getApiKey(), "[已隐藏]");
                 if (message.length() > 600) message = message.substring(0, 600);
-                throw new Failure("CRM " + message, status >= 500 || status == 429, missing);
+                int applicationCode = envelope == null ? 0 : envelope.path("code").asInt();
+                boolean rejected = status < 500 && status != 408 && applicationCode != 408
+                        && (status >= 400 || applicationCode >= 400 && applicationCode < 500);
+                throw new Failure("CRM " + message, status >= 500 || status == 429 || applicationCode == 429,
+                        missing, rejected);
             }
             if (!envelope.hasNonNull("data")) {
                 throw new Failure("CRM 回执缺少处理结果", true, false);
@@ -130,22 +175,31 @@ public class CrmCatalogClient {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new Failure("CRM 同步中断，可使用原任务重试", true, false);
+        } catch (HttpConnectTimeoutException | ConnectException unavailable) {
+            throw new Failure("CRM 连接尚未建立，可使用原任务重试", true, false, true);
         } catch (IOException network) {
             throw new Failure("CRM 暂时无法连接，可使用原任务重试", true, false);
         }
     }
 
-    static final class Failure extends RuntimeException {
+    static class Failure extends RuntimeException {
         private final boolean retryable;
         private final boolean missingIdentity;
+        private final boolean rejected;
 
         Failure(String message, boolean retryable, boolean missingIdentity) {
+            this(message, retryable, missingIdentity, false);
+        }
+
+        Failure(String message, boolean retryable, boolean missingIdentity, boolean rejected) {
             super(message);
             this.retryable = retryable;
             this.missingIdentity = missingIdentity;
+            this.rejected = rejected;
         }
 
         boolean retryable() { return retryable; }
         boolean missingIdentity() { return missingIdentity; }
+        boolean rejected() { return rejected; }
     }
 }

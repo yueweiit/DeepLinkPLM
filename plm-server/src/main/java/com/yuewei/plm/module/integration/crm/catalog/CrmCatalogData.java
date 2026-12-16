@@ -39,7 +39,7 @@ class CrmCatalogData {
     Product product(long id) {
         return jdbc.query("""
                 select p.product_id,p.product_name,p.product_code,p.product_specific_code,p.sales_status,
-                       (p.development_mode='launch_v1' and p.status='released'
+                       (p.development_mode='launch_v1' and p.status in ('released','archived')
                         and jsonb_typeof(d.data->'launched')='object'
                         and nullif(d.data->'launched'->>'releaseId','')=d.data->>'currentReleaseId'
                         and coalesce(d.data->'revision','{}'::jsonb) in ('{}'::jsonb,'null'::jsonb)) as launched
@@ -52,6 +52,16 @@ class CrmCatalogData {
     }
 
     List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility) {
+        return skus(line, projectId, phoneId, visibility, null);
+    }
+
+    Sku connectorSku(Product line, long skuId, String expectedCode) {
+        return skus(line, null, null, " and s.status='released'", skuId).stream()
+                .filter(sku -> sku.phoneId() != null && sku.itemCode().equals(expectedCode)).findFirst()
+                .orElseThrow(() -> invalid("PLM 正式普通 SKU 或成品码已变化，请核对后重放审批"));
+    }
+
+    private List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility, Long skuId) {
         String history = PhoneProductEvidence.historicalSkuSql("s");
         var args = new ArrayList<Object>();
         args.add(line.id());
@@ -65,6 +75,10 @@ class CrmCatalogData {
         if (phoneId != null) {
             selection += " and m.id=?";
             args.add(phoneId);
+        }
+        if (skuId != null) {
+            selection += " and s.product_id=?";
+            args.add(skuId);
         }
         var rows = jdbc.query("""
                 select s.product_id,s.parent_product_id,s.product_name,s.finished_product_code,s.product_code,

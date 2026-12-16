@@ -1,21 +1,131 @@
-import {flushPromises,mount,type VueWrapper} from '@vue/test-utils'
-import ElementPlus from 'element-plus'
-import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import ElementPlus, { ElInputNumber, ElSelect } from 'element-plus'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CrmListingPushDialog from '../operations/CrmListingPushDialog.vue'
-const api=vi.hoisted(()=>({crmListingPushOptions:vi.fn(),pushCrmListings:vi.fn(),retryCrmListing:vi.fn(),newRequestId:vi.fn()}))
-vi.mock('@/api/modules/partnerOperations',()=>api)
-vi.mock('@/api/modules/partner',()=>({newRequestId:api.newRequestId}))
-vi.mock('../PartnerPhoto.vue',()=>({default:{props:['id'],template:'<span class="photo" />'}}))
-let wrapper:VueWrapper
-const options=()=>({listingId:88,snapshotVersion:'a'.repeat(64),enabled:true,adapterReady:true,authorized:true,canSubmit:true,reason:'',product:{productId:71,productCode:'PP-71',name:'经营款',catalogStyleCode:'CP-1',photos:[{id:81,version:'V1'}]},reasons:[],skus:[{specId:1,internalSkuId:101,skuCode:'NBA4030112101',specName:'真实规格',eligible:true,reason:''},{specId:2,internalSkuId:0,specName:'未关联规格',eligible:false,reason:'尚未关联正式 SKU'}],sync:{listingId:88,status:'not_submitted',skus:[]}})
-const button=(text:string)=>wrapper.findAll('button').find(b=>b.text()===text)!
-async function start(readonly=false){wrapper=mount(CrmListingPushDialog,{props:{rows:[{id:88,listingId:88,name:'经营款',kind:'listing',code:'LS-88',status:'pending',version:1}],readonly},global:{plugins:[ElementPlus],stubs:{ElDialog:{props:['modelValue'],template:'<section><slot/><slot name="footer"/></section>'}}}});await flushPromises()}
-beforeEach(()=>{vi.clearAllMocks();api.crmListingPushOptions.mockResolvedValue(options());api.pushCrmListings.mockResolvedValue({taskIds:[1],status:'pending'});api.newRequestId.mockReturnValue('stable-request-123')})
-afterEach(()=>{wrapper?.unmount();document.body.innerHTML=''})
-describe('explicit formal SKU push',()=>{
- it('opens without selecting SKUs and blocks unmapped operating specs',async()=>{await start();expect(wrapper.findAll('input:checked')).toHaveLength(0);expect(wrapper.findAll('input[type=checkbox]')[1].attributes('disabled')).toBeDefined();expect(wrapper.text()).toContain('尚未关联正式 SKU');expect(button('确认推送').attributes('disabled')).toBeDefined();expect(api.pushCrmListings).not.toHaveBeenCalled()})
- it('submits only selected SKUs and never claims an actual listing',async()=>{await start();await wrapper.findAll('input[type=checkbox]')[0].setValue(true);await button('确认推送').trigger('click');await flushPromises();expect(api.pushCrmListings).toHaveBeenCalledWith('stable-request-123',[{listingId:88,snapshotVersion:'a'.repeat(64),internalSkuIds:[101]}]);expect(wrapper.emitted('saved')).toHaveLength(1);expect(wrapper.text()).not.toContain('已上架成功')})
- it('retains selection and the exact idempotency request after a timeout',async()=>{api.pushCrmListings.mockRejectedValueOnce(new Error('网络超时'));await start();await wrapper.findAll('input[type=checkbox]')[0].setValue(true);await button('确认推送').trigger('click');await flushPromises();expect(wrapper.text()).toContain('网络超时');expect(button('确认推送').attributes('disabled')).toBeUndefined();await button('确认推送').trigger('click');await flushPromises();expect(api.pushCrmListings.mock.calls[1]).toEqual(api.pushCrmListings.mock.calls[0]);expect(api.newRequestId).toHaveBeenCalledTimes(1)})
- it('shows the integration gate and cannot submit while CRM is not ready',async()=>{api.crmListingPushOptions.mockResolvedValue({...options(),canSubmit:false,reason:'等待 CRM 接收接口接入'});await start();expect(wrapper.text()).toContain('等待 CRM 接收接口接入');expect(wrapper.findAll('input[type=checkbox]').every(c=>c.attributes('disabled')!==undefined)).toBe(true);expect(button('确认推送').attributes('disabled')).toBeDefined()})
- it('keeps CRM receipt distinct from listing status',async()=>{const data=options();data.sync={listingId:88,status:'synced',skus:[{internalSkuId:101,status:'synced',listingStatus:'not_listed'}]} as typeof data.sync;api.crmListingPushOptions.mockResolvedValue(data);await start(true);expect(wrapper.text()).toContain('已同步 CRM');expect(wrapper.text()).toContain('未上架');expect(wrapper.findAll('input[type=checkbox]')).toHaveLength(0);expect(wrapper.findAll('button').some(b=>b.text()==='确认推送')).toBe(false)})
+
+const api = vi.hoisted(() => ({ crmListingPushOptions: vi.fn(), crmListingPublicationCatalog: vi.fn(),
+  crmListingPublicationTarget: vi.fn(), crmListingProductCandidates: vi.fn(), pushCrmListings: vi.fn(),
+  retryCrmListing: vi.fn(), newRequestId: vi.fn() }))
+vi.mock('@/api/modules/partnerOperations', () => api)
+vi.mock('@/api/modules/partner', () => ({ newRequestId: api.newRequestId }))
+vi.mock('../PartnerPhoto.vue', () => ({ default: { props: ['id'], template: '<span class="photo" />' } }))
+
+const template = { id: 'lace', name: '挂绳规格', kind: 'SPEC_TEMPLATE', revision: 3,
+  fields: [{ id: 'length', name: '长度', type: 'TEXT', required: true }], sales: { orderModes: ['NO_PRINT'] } }
+const options = () => ({ listingId: 88, snapshotVersion: 'a'.repeat(64), enabled: true, adapterReady: true,
+  authorized: true, canSubmit: true, reason: '', product: { productId: 71, productCode: 'PP-71', name: '经营款',
+    catalogStyleCode: 'CP-1', photos: [{ id: 81, version: 'V1' }] }, reasons: [], skus: [
+    { specId: 1, internalSkuId: 101, skuCode: 'NBA4030112101', specName: '真实规格', eligible: true, reason: '' },
+    { specId: 2, internalSkuId: 0, specName: '未关联规格', eligible: false, reason: '尚未关联正式 SKU' },
+  ], sync: { listingId: 88, status: 'not_submitted', skus: [] } })
+let wrapper: VueWrapper
+const confirm = () => wrapper.findAll('button').find(button => button.text() === '确认上架 CRM')!
+
+async function start(readonly = false) {
+  wrapper = mount(CrmListingPushDialog, { props: { rows: [{ id: 88, listingId: 88, name: '经营款', kind: 'listing',
+    code: 'LS-88', status: 'pending', version: 1 }], readonly }, global: { plugins: [ElementPlus],
+    stubs: { ElDialog: { props: ['modelValue'], template: '<section><slot/><slot name="footer"/></section>' } } } })
+  await flushPromises()
+}
+
+function select(field: string, value: string) {
+  const input = wrapper.findAllComponents(ElSelect).find(component => component.attributes('data-test') === field)!
+  input.vm.$emit('update:modelValue', value)
+  input.vm.$emit('change', value)
+}
+
+async function chooseSku() {
+  await wrapper.find('.publication-sku input[type=checkbox]').setValue(true)
+  await flushPromises()
+}
+
+async function preparePublication() {
+  select('publication-template', 'lace')
+  await chooseSku()
+  const price = wrapper.findAllComponents(ElInputNumber).find(component => component.attributes('data-test') === 'publication-price')!
+  price.vm.$emit('update:modelValue', 58.5)
+  await wrapper.find('.publication-sku input[maxlength="500"]').setValue('20 cm')
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.crmListingPushOptions.mockResolvedValue(options())
+  api.crmListingPublicationCatalog.mockResolvedValue([template])
+  api.crmListingPublicationTarget.mockResolvedValue({})
+  api.pushCrmListings.mockResolvedValue({ taskIds: [1], status: 'pending' })
+  api.newRequestId.mockReturnValue('stable-request-123')
+})
+afterEach(() => { wrapper?.unmount(); document.body.innerHTML = '' })
+
+describe('partner product publication', () => {
+  it('leaves SKUs unselected and blocks unapproved specs and missing listing data', async () => {
+    await start()
+    expect(wrapper.findAll('.publication-sku input:checked')).toHaveLength(0)
+    expect(wrapper.findAll('.publication-sku input[type=checkbox]')[1].attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('尚未关联正式 SKU')
+    await chooseSku()
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(api.pushCrmListings).not.toHaveBeenCalled()
+  })
+
+  it('publishes the selected SKU using the chosen CRM template, source, approved price and specs', async () => {
+    await start()
+    expect(wrapper.findAllComponents(ElSelect).find(component => component.attributes('data-test') === 'publication-source')?.props('modelValue'))
+      .toBe('EXTERNAL_PURCHASE')
+    await preparePublication()
+    select('publication-source', 'SELF_DEVELOPED')
+    await flushPromises()
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(api.pushCrmListings).toHaveBeenCalledWith('stable-request-123', [{ listingId: 88, snapshotVersion: 'a'.repeat(64),
+      internalSkuIds: [101], publication: expect.objectContaining({ templateId: 'lace', templateRevision: 3,
+        source: 'SELF_DEVELOPED', skus: { 101: { basePrice: 58.5, specValues: { length: '20 cm' } } } }) }])
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('已上架成功')
+  })
+
+  it('retains the selection and the same publication request after a timeout', async () => {
+    api.pushCrmListings.mockRejectedValueOnce(new Error('网络超时'))
+    await start()
+    await preparePublication()
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('网络超时')
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(api.pushCrmListings.mock.calls[1]).toEqual(api.pushCrmListings.mock.calls[0])
+    expect(api.newRequestId).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads the existing CRM source, price and template for a bound product', async () => {
+    api.crmListingPublicationTarget.mockResolvedValue({ crmProductId: 'crm-product', productSeriesId: 'series',
+      productName: 'CRM 经营款', hasVersion: false, catalog: { template, source: 'SELF_DEVELOPED', sales: { orderModes: ['NO_PRINT'] } },
+      skus: [{ itemCode: 'NBA4030112101', basePrice: 78, specValues: { length: '30 cm' } }] })
+    await start()
+    await chooseSku()
+    expect(wrapper.findComponent(ElInputNumber).props('modelValue')).toBe(78)
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(api.pushCrmListings).toHaveBeenCalledWith('stable-request-123', [expect.objectContaining({ publication: expect.objectContaining({
+      source: 'SELF_DEVELOPED', templateId: 'lace', target: { crmProductId: 'crm-product', productSeriesId: 'series', productName: 'CRM 经营款' },
+      skus: { 101: expect.objectContaining({ basePrice: undefined, specValues: { length: '30 cm' } }) },
+    }) })])
+  })
+
+  it('keeps CRM receipt distinct from listing status and respects the integration gate', async () => {
+    api.crmListingPushOptions.mockResolvedValue({ ...options(), canSubmit: false, reason: '请配置 CRM 连接' })
+    await start()
+    expect(wrapper.text()).toContain('请配置 CRM 连接')
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(api.crmListingPublicationCatalog).not.toHaveBeenCalled()
+    wrapper.unmount()
+
+    api.crmListingPushOptions.mockResolvedValue({ ...options(), sync: { listingId: 88, status: 'synced',
+      skus: [{ internalSkuId: 101, status: 'synced', listingStatus: 'not_listed' }] } })
+    await start(true)
+    expect(wrapper.text()).toContain('已同步 CRM')
+    expect(wrapper.text()).toContain('未上架')
+    expect(confirm()).toBeUndefined()
+  })
 })

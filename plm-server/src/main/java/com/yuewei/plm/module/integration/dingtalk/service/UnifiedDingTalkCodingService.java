@@ -1,5 +1,8 @@
 package com.yuewei.plm.module.integration.dingtalk.service;
 
+import com.yuewei.plm.module.moldapplication.DingTalkPhoneModelCombinationService;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,9 +40,17 @@ public class UnifiedDingTalkCodingService {
     private final MoldApplicationProperties properties;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService productCodes;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.moldapplication.DingTalkPhoneModelCombinationService phoneCombinations;
 
     public record PhoneRequest(String requestId, String modelName, String expectedCode,
-                               Boolean isNewModel, String brandName, String networkType) {}
+                               Boolean isNewModel, String brandName, String networkType,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String factoryName) {
+        public PhoneRequest(String requestId, String modelName, String expectedCode, Boolean isNewModel,
+                            String brandName, String networkType) {
+            this(requestId, modelName, expectedCode, isNewModel, brandName, networkType, null);
+        }
+    }
 
     public record MoldResolutionRequest(String requestId, String tipo, String model,
                                         String modelName, Long productLineId, Long phoneModelId,
@@ -66,13 +77,18 @@ public class UnifiedDingTalkCodingService {
         lock("dingtalk-phone-request:" + requestId);
         String model = normalizeName(request.modelName());
         if (model.isBlank()) throw invalid("手机型号不能为空");
+        String factoryName = request.factoryName() == null ? model : normalizeName(request.factoryName());
         if (StringUtils.hasText(request.networkType())) normalizeNetworkType(request.networkType());
         String expected = normalizeExpectedPhoneCode(request.expectedCode());
         String requestHash = hash(request);
         Map<String, Object> previous = phoneRequest(requestId);
         if (previous != null) {
-            Map<String, Object> previousResponse = prior(previous, requestHash);
+            String savedHash = text(previous.get("request_hash"));
+            boolean legacy = !requestHash.equals(savedHash) && matchesLegacyPhoneRequest(request, factoryName, savedHash);
+            Map<String, Object> previousResponse = prior(previous, legacy ? savedHash : requestHash);
             if ("ready".equals(text(previousResponse.get("status")))) return previousResponse;
+            if (legacy) jdbc.update("update plm_dingtalk_phone_request set request_hash=? where request_id=?",
+                requestHash, requestId);
         }
 
         List<Map<String, Object>> matches = findPhone(model, request.brandName());
@@ -88,6 +104,10 @@ public class UnifiedDingTalkCodingService {
         if (!properties.isPhoneCodeAutoIssue() || !Boolean.TRUE.equals(request.isNewModel())) {
             return rememberPhone(requestId, requestHash, Map.of("status", "missing", "phoneModelId", 0, "phoneModelCode", "",
                 "canonicalName", model, "created", false, "reason", "未找到手机型号编码，请先在 PLM 登记手机型号"));
+        }
+        if (factoryName.isBlank()) {
+            return Map.of("status", "missing", "phoneModelId", 0, "phoneModelCode", "", "canonicalName", model,
+                "created", false, "reason", "钉钉新建手机编码需填写 Modelos 型号和模具印字");
         }
         if (!StringUtils.hasText(request.brandName())) {
             return rememberPhone(requestId, requestHash, Map.of("status", "missing", "phoneModelId", 0, "phoneModelCode", "",
@@ -109,9 +129,9 @@ public class UnifiedDingTalkCodingService {
             )
             select distinct phone_code as "phoneModelCode"
               from historical_rows
-             where lower(normalized_name)=lower(regexp_replace(btrim(?),'[[:space:]]+',' ','g'))
+             where normalized_name in (?, ?)
                and phone_code~'^[0-9]{4}$'
-            """, model);
+            """, normalizeSearchName(model), normalizeSearchName(factoryName));
         Set<String> historicalCodes = historical.stream().map(row -> text(row.get("phoneModelCode")))
             .filter(value -> value.matches("[0-9]{4}")).collect(Collectors.toSet());
         if (!historicalCodes.isEmpty()) {
@@ -119,7 +139,16 @@ public class UnifiedDingTalkCodingService {
                 "phoneModelCode", "", "canonicalName", model, "created", false,
                 "reason", "历史来源已登记此名称，请先在 PLM 核对并关联原手机编码"));
         }
-        return rememberPhone(requestId, requestHash, issuePhone(request, model, expected));
+        return rememberPhone(requestId, requestHash, issuePhone(request, model, factoryName, expected));
+    }
+
+    private boolean matchesLegacyPhoneRequest(PhoneRequest request, String factoryName, String savedHash) {
+        if (request.factoryName() == null) return false;
+        // The previous generator used the mold marking as the phone name and uppercased it in /generate.
+        return List.of(request.modelName(), factoryName, factoryName.toUpperCase(Locale.ROOT)).stream()
+            .map(name -> new PhoneRequest(request.requestId(), name, request.expectedCode(), request.isNewModel(),
+                request.brandName(), request.networkType()))
+            .anyMatch(legacy -> savedHash.equals(hash(legacy)));
     }
 
     @Transactional
@@ -134,6 +163,7 @@ public class UnifiedDingTalkCodingService {
         if (legacyPrevious != null) return prior(legacyPrevious, requestHash);
 
         Map<String, Object> line = resolveProductLine(request);
+        jdbc.execute("select pg_advisory_xact_lock(610131102)");
         String specific = text(line.get("productSpecificCode")).toUpperCase(Locale.ROOT);
         if (!specific.matches("[A-Z]{2}")) throw invalid("产品线产品特定编码待补齐");
         Map<String, Object> phone = resolvePhoneForMold(request, line);
@@ -156,6 +186,7 @@ public class UnifiedDingTalkCodingService {
         response.put("relationId", response.getOrDefault("relationId", null));
         response.put("relationVersion", response.getOrDefault("relationVersion", null));
         if (Set.of("new", "reuse").contains(text(response.get("resolutionStatus")))) {
+            if ("new".equals(text(response.get("resolutionStatus")))) requireMoldCodesAvailable(requestId,response);
             saveMoldRequest(requestId, requestHash, phone, response);
             markProductCodeReferenced(response);
         }
@@ -172,7 +203,85 @@ public class UnifiedDingTalkCodingService {
         if (reservation != null) return prior(reservation, requestHash);
         Map<String,Object> previous = legacyMoldResolution(requestId);
         if (previous != null) return prior(previous, requestHash);
-        Map<String,Object> result = resolveLegacyMoldInternal(request);
+        return resolveAndRememberMold(request, requestId, requestHash, false, null);
+    }
+
+    /** An approval confirms the original reservation. It is a different operation from generating the code. */
+    @Transactional
+    public Map<String, Object> verifyApprovedMold(MoldResolutionRequest request, String brandName) {
+        if (request == null) throw invalid("审批模具核验请求不能为空");
+        String requestId = requireText(request.requestId(), "requestId");
+        var submitted = normalizeMoldCodes(request.submittedMoldCodes());
+        if (submitted.isEmpty() || submitted.stream().anyMatch(code -> !ProductBusinessCodeGenerator.isCompleteMoldCode(code))) {
+            throw invalid("审批模具核验须提供完整的模具原码");
+        }
+        lock("dingtalk-mold-request:" + requestId);
+        var candidates = jdbc.queryForList("""
+            select r.response::text as response, a.application_id is not null as linked
+              from plm_mold_code_reservation r
+              left join plm_mold_application a
+                on a.source_system='dingtalk' and a.external_instance_id=? and a.deleted_flag=0
+               and a.dingtalk_code_request_id=r.request_id and a.application_id=r.application_id
+             where r.request_id in (?,?)
+                or a.application_id is not null
+            """, requestId, requestId, requestId + ":mold");
+        var linked = candidates.stream().filter(row -> Boolean.TRUE.equals(row.get("linked"))).toList();
+        var reservations = linked.isEmpty() ? candidates : linked;
+        if (reservations.size() > 1) throw conflict("此审批有多份 PLM 模具编码预留，请先核对原申请");
+        var previous = reservations.isEmpty() ? legacyMoldResolution(requestId) : reservations.get(0);
+        if (previous != null) return verifyReservedMold(request, submitted, readJson(previous.get("response")));
+        return resolveAndRememberMold(request, requestId, hash(request), true, brandName);
+    }
+
+    private Map<String, Object> verifyReservedMold(MoldResolutionRequest request, List<String> submitted,
+                                                  Map<String, Object> reserved) {
+        if (!Set.of("new", "reuse").contains(text(reserved.get("resolutionStatus")))
+            || !new TreeSet<>(submitted).equals(moldCodes(text(reserved.get("generatedCodes"))))) {
+            throw conflict("钉钉审批模具原码与已登记的 PLM 编码预留不一致");
+        }
+        requireSubmittedMoldCodesMatch(request, reserved);
+        Long reservedLine = number(reserved.get("productLineId"));
+        if (reservedLine != null && request.productLineId() != null && !reservedLine.equals(request.productLineId())) {
+            throw conflict("钉钉审批产品线与 PLM 模具编码预留不一致");
+        }
+        var line = resolveProductLine(null, reservedLine == null ? request.productLineId() : reservedLine, submitted.get(0));
+        String specific = text(line.get("productSpecificCode"));
+        var parts = submitted.stream().map(code -> codes.parseMoldCode(code, specific, List.of("10", "20"), null)).toList();
+        var materialCodes = parts.stream().map(ProductBusinessCodeGenerator.MoldCodeParts::materialCode).collect(Collectors.toSet());
+        if (request.materialCodes() != null && !request.materialCodes().isEmpty()
+            && !materialCodes.equals(new TreeSet<>(normalizeMaterials(request.materialCodes())))) {
+            throw conflict("钉钉审批材质与 PLM 模具编码预留不一致");
+        }
+        var hole = normalizeHole(request.holeType());
+        if (StringUtils.hasText(request.holeType()) && submitted.stream()
+            .map(ProductBusinessCodeGenerator::moldHoleMarker).filter(StringUtils::hasText)
+            .anyMatch(marker -> !hole.equals(normalizeHole(marker)))) {
+            throw conflict("钉钉审批孔型与 PLM 模具编码预留不一致");
+        }
+        Map<String, Object> phone = reserved.get("businessPhone") instanceof Map<?, ?> savedPhone
+            ? json.convertValue(savedPhone, new com.fasterxml.jackson.core.type.TypeReference<>() {}) : reserved;
+        var phoneIds = phoneModelIds(phone);
+        var phoneCodes = new TreeSet<>(registeredPhoneCodes(phone));
+        if (request.phoneModelId() != null && !phoneIds.contains(request.phoneModelId())
+            || StringUtils.hasText(request.phoneModelCode()) && !phoneCodes.contains(request.phoneModelCode())
+            || request.phoneCodes() != null && !request.phoneCodes().isEmpty()
+                && !phoneCodes.equals(new TreeSet<>(normalizePhoneCodes(request.phoneCodes())))) {
+            throw conflict("钉钉审批手机型号与 PLM 模具编码预留不一致");
+        }
+        if (request.relationId() != null && !request.relationId().equals(number(reserved.get("relationId")))
+            || request.relationVersion() != null && !request.relationVersion().equals(number(reserved.get("relationVersion")))) {
+            throw conflict("钉钉审批共模关系或版本与 PLM 模具编码预留不一致");
+        }
+        var result = new LinkedHashMap<>(reserved);
+        result.put("productLineId", line.get("productLineId"));
+        result.put("productSpecificCode", specific);
+        result.putIfAbsent("requestId", request.requestId());
+        return result;
+    }
+
+    private Map<String, Object> resolveAndRememberMold(MoldResolutionRequest request, String requestId,
+                                                      String requestHash, boolean verifyOnly, String brandName) {
+        Map<String,Object> result = resolveLegacyMoldInternal(request, verifyOnly, brandName);
         requireSubmittedMoldCodesMatch(request, result);
         result.putIfAbsent("requestId", requestId);
         if (Set.of("new", "reuse").contains(text(result.get("resolutionStatus")))) {
@@ -189,10 +298,10 @@ public class UnifiedDingTalkCodingService {
         return result;
     }
 
-    private Map<String, Object> resolveLegacyMoldInternal(MoldResolutionRequest request) {
+    private Map<String, Object> resolveLegacyMoldInternal(MoldResolutionRequest request, boolean verifyOnly, String brandName) {
         if (request == null) throw invalid("模具解析请求不能为空");
         Map<String, Object> line = resolveProductLine(request);
-        Map<String, Object> phone = resolvePhoneForMold(request, line);
+        Map<String, Object> phone = resolvePhoneForMold(request, line, verifyOnly, brandName);
         List<String> submitted = normalizeMoldCodes(request.submittedMoldCodes());
         String hole = normalizeHole(request.holeType());
         List<String> requestedPhones = phoneCodes(request, phone);
@@ -532,6 +641,8 @@ public class UnifiedDingTalkCodingService {
                                               Map<String, Object> line,
                                               Map<String, Object> phone) {
         List<String> phoneCodes = phoneCodes(request, phone);
+        String combinationBase=text(phone.get("moldCodeBasePhoneModelCode"));
+        if(StringUtils.hasText(combinationBase))phoneCodes=List.of(combinationBase);
         if (phoneCodes.size() > 1) {
             return pending("多个手机型号必须有 PLM 已确认的共模关系", phone, phoneCodes);
         }
@@ -896,25 +1007,52 @@ public class UnifiedDingTalkCodingService {
     }
 
     private Map<String, Object> resolvePhoneForMold(MoldResolutionRequest request, Map<String, Object> line) {
+        return resolvePhoneForMold(request, line, false, null);
+    }
+
+    private Map<String, Object> resolvePhoneForMold(MoldResolutionRequest request, Map<String, Object> line,
+                                                   boolean verifyOnly, String brandName) {
         List<String> submittedCodes = normalizePhoneCodes(request.phoneCodes());
-        if (submittedCodes.size() > 1 || request.phoneModelId() == null) {
-            Map<String, Object> group = registeredPhoneGroup(
-                ((Number) line.get("productLineId")).longValue(),
-                StringUtils.hasText(request.modelName()) ? request.modelName() : request.model());
+        String model = StringUtils.hasText(request.modelName()) ? request.modelName() : request.model();
+        if (StringUtils.hasText(model)) {
+            Map<String, Object> direct = knownPhoneResolution(findPhone(normalizeName(model), brandName),
+                normalizeExpectedPhoneCode(request.phoneModelCode()), request.networkType());
+            boolean directAmbiguous = direct != null && "conflict".equals(direct.get("status"))
+                && Set.of("手机型号名称关联了多个 PLM 标准身份，请在 PLM 核对", "手机型号名称关联了多个四位编码，请在 PLM 核对")
+                    .contains(text(direct.get("reason")));
+            if (direct != null && "ready".equals(direct.get("status"))) {
+                if (request.phoneModelId() != null
+                    && !phoneModelIds(direct).contains(request.phoneModelId())) {
+                    throw invalid("钉钉审批手机身份与 PLM 标准型号不一致");
+                }
+                requireSubmittedPhoneCodes(submittedCodes, List.of(text(direct.get("phoneModelCode"))));
+                return direct;
+            }
+            if (direct != null && !directAmbiguous) throw invalid(text(direct.get("reason")));
+
+            Map<String, Object> group = registeredPhoneGroup(((Number) line.get("productLineId")).longValue(), model);
             if (group != null) {
+                if (directAmbiguous && !new TreeSet<>(phoneModelIds(direct)).equals(new TreeSet<>(phoneModelIds(group)))) {
+                    throw invalid(text(direct.get("reason")));
+                }
                 Object values = group.get("phoneModelCodes");
                 List<String> registeredCodes = values instanceof Collection<?> codes
                     ? normalizePhoneCodes(codes.stream().map(Objects::toString).toList()) : List.of();
-                if (!submittedCodes.isEmpty()
-                    && !new TreeSet<>(submittedCodes).equals(new TreeSet<>(registeredCodes))) {
-                    throw invalid("提交的多手机编码与 PLM 已登记的成员关系不一致");
+                if (request.phoneModelId() != null && !phoneModelIds(group).contains(request.phoneModelId())
+                    || StringUtils.hasText(request.phoneModelCode())
+                    && !registeredCodes.contains(request.phoneModelCode())) {
+                    throw invalid("钉钉审批手机型号与 PLM 已登记的组合成员关系不一致");
                 }
+                requireSubmittedPhoneCodes(submittedCodes, registeredCodes);
                 return group;
             }
-            if (submittedCodes.size() > 1) {
-                throw invalid("多手机型号未在 PLM 登记为同一组合成员关系");
+            if (direct != null) throw invalid(text(direct.get("reason")));
+            if (submittedCodes.size() > 1) throw invalid("多手机型号未在 PLM 登记为同一组合成员关系");
+            if (model.indexOf('/') >= 0 || model.indexOf('／') >= 0) {
+                throw invalid("PLM 未登记该组合型号的手机成员关系");
             }
         }
+
         if (request.phoneModelId() != null) {
             List<Map<String, Object>> rows = jdbc.queryForList("""
                 select m.id as "phoneModelId",m.model_name as "modelName",c.code_item_id as "codeItemId",
@@ -929,14 +1067,16 @@ public class UnifiedDingTalkCodingService {
                 && !request.phoneModelCode().equals(text(phone.get("phoneModelCode")))) {
                 throw invalid("手机型号编码与 PLM 主数据不一致");
             }
-            if (submittedCodes.size() == 1 && !submittedCodes.get(0).equals(text(phone.get("phoneModelCode")))) {
-                throw invalid("提交手机型号编码与 PLM 主数据不一致");
-            }
+            requireSubmittedPhoneCodes(submittedCodes, List.of(text(phone.get("phoneModelCode"))));
             return phone;
         }
-        String model = StringUtils.hasText(request.modelName()) ? request.modelName() : request.model();
-        Map<String, Object> resolved = resolvePhone(new PhoneRequest(request.requestId(), model,
-            request.phoneModelCode(), request.isNewModel(), null, request.networkType()));
+        if (!StringUtils.hasText(model)) throw invalid("审批手机型号不能为空");
+        Map<String, Object> resolved = verifyOnly
+            ? knownPhoneResolution(findPhone(normalizeName(model), brandName),
+                normalizeExpectedPhoneCode(request.phoneModelCode()), request.networkType())
+            : resolvePhone(new PhoneRequest(request.requestId(), model,
+                request.phoneModelCode(), request.isNewModel(), null, request.networkType()));
+        if (resolved == null) throw invalid("未找到审批手机型号编码，请先在 PLM 核对原型号");
         if (!"ready".equals(resolved.get("status"))) throw invalid(text(resolved.get("reason")));
         if (submittedCodes.size() == 1 && !submittedCodes.get(0).equals(text(resolved.get("phoneModelCode")))) {
             throw invalid("提交手机型号编码与 PLM 主数据不一致");
@@ -944,85 +1084,55 @@ public class UnifiedDingTalkCodingService {
         return resolved;
     }
 
+    private void requireSubmittedPhoneCodes(List<String> submittedCodes, List<String> expectedCodes) {
+        if (!submittedCodes.isEmpty() && !new TreeSet<>(submittedCodes).equals(new TreeSet<>(expectedCodes))) {
+            throw invalid("提交的手机编码与 PLM 已核实的手机身份不一致");
+        }
+    }
+
     private Map<String, Object> registeredPhoneGroup(long productLineId, String modelName) {
         if (!StringUtils.hasText(modelName)) return null;
-        String normalized = modelName.trim().toLowerCase(Locale.ROOT)
-            .replaceAll("\\s*/\\s*", "/").replaceAll("\\s+", " ");
-        List<Map<String, Object>> rows = jdbc.queryForList("""
-            select i.item_id as "itemId",member.phone_model_id as "phoneModelId",
-                   phone.model_name as "modelName",phone.status as "phoneStatus",phone.deleted_flag as "phoneDeletedFlag",
-                   phone.network_type as "networkType",brand.name as "brandName",brand.status as "brandStatus",
-                   code.code_item_id as "codeItemId",code.code_value as "phoneModelCode",
-                   member.pc_confirmed as "pcConfirmed",member.tpu_confirmed as "tpuConfirmed",
-                   member.evidence as evidence
-              from plm_collaboration_item i
-              join plm_collaboration_phone_member member on member.item_id=i.item_id
-              left join plm_phone_model_member phone on phone.id=member.phone_model_id
-              left join plm_phone_brand brand on brand.id=phone.brand_id
-              left join plm_code_item code on code.code_item_id=phone.code_item_id and code.code_type='phone_model'
-                   and code.deleted_flag=0 and code.status='enabled'
-             where i.deleted_flag=0 and i.product_line_id=?
-               and (lower(regexp_replace(regexp_replace(btrim(i.compatible_models),'[[:space:]]*/[[:space:]]*','/','g'),'[[:space:]]+',' ','g'))=?
-                 or lower(regexp_replace(regexp_replace(btrim(i.style_name),'[[:space:]]*/[[:space:]]*','/','g'),'[[:space:]]+',' ','g'))=?)
-             order by i.item_id,code.code_value,member.phone_model_id
-            """, productLineId, normalized, normalized);
-        if (rows.isEmpty()) return null;
-        List<Long> itemIds = rows.stream().map(row -> ((Number) row.get("itemId")).longValue()).distinct().toList();
-        if (itemIds.size() != 1) throw conflict("PLM 中存在多个相同名称的组合型号成员关系，请先核对款式");
-        if (rows.size() < 2) return null;
-        if (rows.stream().anyMatch(row -> !"enabled".equals(text(row.get("phoneStatus")))
-            || !(row.get("phoneDeletedFlag") instanceof Number deleted) || deleted.intValue() != 0
-            || !"enabled".equals(text(row.get("brandStatus")))
-            || !text(row.get("phoneModelCode")).matches("[0-9]{4}")
-            || !Boolean.TRUE.equals(row.get("pcConfirmed"))
-            || !Boolean.TRUE.equals(row.get("tpuConfirmed"))
-            || !StringUtils.hasText(text(row.get("evidence"))))) {
-            throw conflict("组合型号成员资料未完整确认，请先在 PLM 核对手机编码、品牌和适配依据");
-        }
-        List<Map<String, Object>> members = rows.stream().map(row -> {
-            Map<String, Object> member = new LinkedHashMap<>();
-            member.put("phoneModelId", row.get("phoneModelId"));
-            member.put("modelName", row.get("modelName"));
-            member.put("phoneModelCode", row.get("phoneModelCode"));
-            member.put("codeItemId", row.get("codeItemId"));
-            member.put("brandName", row.get("brandName"));
-            member.put("networkType", row.get("networkType"));
-            return member;
-        }).toList();
-        List<String> phoneCodes = members.stream().map(member -> text(member.get("phoneModelCode"))).toList();
-        if (phoneCodes.stream().distinct().count() != phoneCodes.size()) {
-            throw conflict("组合型号中的多个手机身份使用了相同手机编码，请先在 PLM 核对");
-        }
-        Map<String, Object> group = new LinkedHashMap<>();
-        group.put("status", "ready");
-        group.put("productLineId", productLineId);
-        group.put("itemId", itemIds.get(0));
-        group.put("modelName", normalizeName(modelName));
-        group.put("phoneModelId", 0);
-        group.put("phoneModelIds", members.stream().map(member -> member.get("phoneModelId")).toList());
-        group.put("phoneModelCode", phoneCodes.get(0));
-        group.put("phoneModelCodes", phoneCodes);
-        group.put("codeItemId", members.get(0).get("codeItemId"));
-        group.put("codeItemIds", members.stream().map(member -> member.get("codeItemId")).toList());
-        group.put("phoneModels", members);
-        group.put("members", members);
-        group.put("reason", "已按 PLM 登记的手机成员关系解析组合型号");
-        return group;
+        if(phoneCombinations==null)return null;
+        var combination=phoneCombinations.resolve(productLineId,modelName);
+        if(combination==null)return null;
+        var members=combination.members().stream().map(DingTalkPhoneModelCombinationService.Member::snapshot).toList();
+        var base=combination.moldCodeBase();var phoneCodes=combination.members().stream().map(DingTalkPhoneModelCombinationService.Member::phoneModelCode).toList();
+        var codeItems=combination.members().stream().map(DingTalkPhoneModelCombinationService.Member::codeItemId).toList();
+        var ids=combination.members().stream().map(DingTalkPhoneModelCombinationService.Member::phoneModelId).toList();
+        var group=new LinkedHashMap<String,Object>();group.put("status","ready");group.put("productLineId",productLineId);
+        group.put("combinationId",combination.combinationId());group.put("combinationVersion",combination.versionNo());
+        group.put("combinationName",combination.combinationName());group.put("modelName",combination.combinationName());
+        group.put("phoneModelId",base.phoneModelId());group.put("phoneModelCode",base.phoneModelCode());group.put("codeItemId",base.codeItemId());
+        group.put("moldCodeBasePhoneModelId",base.phoneModelId());group.put("moldCodeBasePhoneModelCode",base.phoneModelCode());
+        group.put("phoneModelIds",ids);group.put("phoneModelCodes",phoneCodes);group.put("codeItemIds",codeItems);
+        group.put("members",members);group.put("phoneModels",members);
+        group.put("registrationBasis",combination.registrationBasis());
+        group.put("reason","已按 PLM 登记的组合型号成员和编码基准解析");return group;
     }
 
     private List<String> phoneCodes(MoldResolutionRequest request, Map<String, Object> phone) {
         List<String> values = normalizePhoneCodes(request.phoneCodes());
         if (!values.isEmpty()) return values;
+        return registeredPhoneCodes(phone);
+    }
+
+    private List<String> registeredPhoneCodes(Map<String, Object> phone) {
         Object group = phone.get("phoneModelCodes");
         if (group instanceof Collection<?> items) return normalizePhoneCodes(items.stream().map(Objects::toString).toList());
         return List.of(text(phone.get("phoneModelCode")));
     }
 
-    private Map<String, Object> issuePhone(PhoneRequest request, String model, String expected) {
+    private Map<String, Object> issuePhone(PhoneRequest request, String model, String factoryName, String expected) {
         lock("dingtalk-phone-code-allocation");
         Map<String, Object> concurrentMatch = knownPhoneResolution(
             findPhone(model, request.brandName()), expected, request.networkType());
         if (concurrentMatch != null) return concurrentMatch;
+        if (!factoryName.equalsIgnoreCase(model)) {
+            var factoryMatches = findPhone(factoryName, request.brandName());
+            if (!factoryMatches.isEmpty()) return phoneResponse("conflict", factoryMatches, false,
+                "模具印字已关联 PLM 手机，请先核对完整型号和原编码");
+        }
+        if (model.length() > 256 || factoryName.length() > 128) throw invalid("完整型号最多 256 字，工厂简称最多 128 字");
         Integer current = jdbc.queryForObject("""
             select greatest(
               coalesce((select last_value from plm_mold_code_sequence where sequence_key='phone_model'),0),
@@ -1053,14 +1163,15 @@ public class UnifiedDingTalkCodingService {
         Long codeId = jdbc.queryForObject("""
             insert into plm_code_item(code_type,code_value,code_name,status,sort_order,created_by,updated_by)
             values('phone_model',?,?,'enabled',0,?,?) returning code_item_id
-            """, Long.class, code, model, actor, actor);
+            """, Long.class, code, factoryName, actor, actor);
         Long phoneId;
         try {
             phoneId = jdbc.queryForObject("""
                 insert into plm_phone_model_member(brand_id,model_name,aliases,code_item_id,status,network_type,
                   source_system,source_record_id,source_snapshot,created_by,updated_by)
-                values(?,?, '{}'::text[],?,'enabled',?,'dingtalk',?,?::jsonb,?,?) returning id
-                """, Long.class, brandId, model, codeId, normalizeNetworkType(request.networkType()), request.requestId(), jsonText(request), actor, actor);
+                values(?,?,array_remove(array[?::text],null),?,'enabled',?,'dingtalk',?,?::jsonb,?,?) returning id
+                """, Long.class, brandId, model, model.equalsIgnoreCase(factoryName) ? null : factoryName, codeId,
+                normalizeNetworkType(request.networkType()), request.requestId(), jsonText(request), actor, actor);
         } catch (DuplicateKeyException duplicate) {
             throw conflict("同品牌的手机型号已存在，请刷新 PLM 手机资料后重试");
         }
@@ -1144,9 +1255,36 @@ public class UnifiedDingTalkCodingService {
             insert into plm_mold_code_reservation(request_id,request_hash,phone_code_item_id,response,created_by)
             values(?,?,?,?::jsonb,'dingtalk-central')
             """, requestId, requestHash, ((Number) codeId).longValue(), jsonText(response));
+        String kind="reuse".equals(text(response.get("resolutionStatus")))?"reuse":"new";
+        Object values=response.get("moldCodes");
+        if(values instanceof Collection<?> molds)for(Object value:molds)if(value instanceof Map<?,?> mold&&mold.get("code")!=null)
+            jdbc.update("insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state) values(?,?,?,'active')",
+                requestId,text(mold.get("code")),kind);
+        jdbc.update("insert into plm_mold_code_reservation_event(request_id,action,actor) values(?,?,?)",
+            requestId,"reuse".equals(kind)?"reused":"reserved","dingtalk-central");
         if (applicationId != null) {
             jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=?",
                 applicationId, requestId);
+        }
+    }
+
+    private void requireMoldCodesAvailable(String requestId,Map<String,Object> response) {
+        Object values=response.get("moldCodes");if(!(values instanceof Collection<?> molds))return;
+        String instance=text(response.get("requestId"));
+        for(Object value:molds) {
+            if(!(value instanceof Map<?,?> mold)||mold.get("code")==null)continue;
+            String code=text(mold.get("code"));if(!StringUtils.hasText(code))continue;
+            boolean catalog=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product_mold_code where upper(btrim(mold_code))=? and deleted_flag=0)",Boolean.class,code));
+            boolean inventory=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_inventory where upper(btrim(inventory_code))=?)",Boolean.class,code));
+            boolean application=Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from plm_mold_application a where a.deleted_flag=0
+                  and a.external_instance_id is distinct from ?
+                  and exists(select 1 from regexp_split_to_table(coalesce(a.generated_codes,''),'[[:space:]/，,、;；]+') part where upper(btrim(part))=?))
+                """,Boolean.class,instance,code));
+            boolean reservation=Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from plm_mold_code_reservation_code where code_value=? and state in ('active','conflict'))
+                """,Boolean.class,code));
+            if(catalog||inventory||application||reservation)throw conflict("模具编码 "+code+" 已在 PLM 目录、库存、申请或有效预留中占用");
         }
     }
 

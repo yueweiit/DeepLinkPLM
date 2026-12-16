@@ -59,6 +59,8 @@ class CrmCatalogWorker {
         if (job == null) return;
         try {
             workflow.run(job);
+        } catch (CrmSkuWriteCoordinator.Busy waiting) {
+            store.waitForSkuWriter(job, waiting.getMessage());
         } catch (CrmCatalogClient.Failure failure) {
             store.fail(job,failure.getMessage(),failure.retryable());
         } catch (BusinessException needInput) {

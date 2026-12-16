@@ -63,7 +63,7 @@ export interface CrmDictionary extends CrmDictionaryOption {
   legacyPhone?: boolean
   hasVersion?: boolean
   legacyCombo?: boolean
-  sales?: { orderModes?: CrmOrderMode[] | null }
+  sales?: { orderModes?: CrmOrderMode[] | null; mold?: boolean; production?: boolean }
 }
 export interface CrmProductCandidate {
   crmProductId: string

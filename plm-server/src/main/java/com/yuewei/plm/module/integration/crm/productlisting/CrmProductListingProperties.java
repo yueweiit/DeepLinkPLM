@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 @Component
 @ConfigurationProperties(prefix="plm.integrations.crm.product-listing")
 public class CrmProductListingProperties {
-    private boolean enabled = false;
     private int maxAttempts = 5;
+    private String photoBaseUrl = "";
+    private String templateId = "";
 }

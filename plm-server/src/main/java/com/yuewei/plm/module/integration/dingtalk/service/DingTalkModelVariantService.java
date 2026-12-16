@@ -143,7 +143,7 @@ public class DingTalkModelVariantService {
             throw validation("来源产品ID与模具编码产品特定编码不一致: " + productSpecificCode);
         }
         if (!isUsableProductLine(parent) && StringUtils.hasText(productSpecificCode)) {
-            parent = findReleasedProductLineBySpecificCode(productSpecificCode);
+            parent = findUsableProductLineBySpecificCode(productSpecificCode);
         }
         if (parent == null && usesUnifiedV2(dto)) {
             if (unifiedCoding == null) throw new BusinessException(50301, "PLM 统一编码服务暂不可用");
@@ -169,7 +169,7 @@ public class DingTalkModelVariantService {
         if (unifiedCoding == null) throw new BusinessException(50301, "PLM 统一编码服务暂不可用");
         Map<String, Object> phone = unifiedCoding.resolvePhone(new UnifiedDingTalkCodingService.PhoneRequest(
             codingRequestId("phone", dto), dto.getModel(), dto.getPhoneModelCode(), dto.getIsNewModel(),
-            dto.getPhoneBrandName(), dto.getNetworkType()));
+            dto.getPhoneBrandName(), dto.getNetworkType(), Objects.toString(dto.getMoldMarking(), "")));
         if (!"ready".equals(Objects.toString(phone.get("status"), ""))) {
             throw validation(Objects.toString(phone.get("reason"), "手机型号未能通过 PLM 主数据核验"));
         }
@@ -220,14 +220,14 @@ public class DingTalkModelVariantService {
             .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    private Product findReleasedProductLineBySpecificCode(String productSpecificCode) {
+    private Product findUsableProductLineBySpecificCode(String productSpecificCode) {
         List<Product> matches = productRepository.selectList(new LambdaQueryWrapper<Product>()
             .eq(Product::getProductSpecificCode, productSpecificCode)
             .eq(Product::getProductType, "product_line")
-            .eq(Product::getStatus, "released")
+            .in(Product::getStatus, List.of("released", "archived"))
             .eq(Product::getDeletedFlag, 0));
         if (matches.size() > 1) {
-            throw validation("模具编码产品特定编码匹配到多个已发布来源产品: " + productSpecificCode);
+            throw validation("模具编码产品特定编码匹配到多个可用来源产品: " + productSpecificCode);
         }
         return first(matches);
     }

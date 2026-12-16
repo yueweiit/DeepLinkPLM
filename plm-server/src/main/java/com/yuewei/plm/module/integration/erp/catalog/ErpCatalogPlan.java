@@ -6,10 +6,10 @@ import com.yuewei.plm.module.integration.erp.catalog.ErpCatalogSources.Source;
 record ErpCatalogPlan(Action action, Source source, String group, String parent, boolean branch,
                       String unit, String specification, Group priorGroup, String priorItemName) {
     enum Action {
-        LINK_GROUP, CREATE_GROUP, UPDATE_GROUP, LINK_ITEM, CREATE_ITEM;
+        LINK_GROUP, CREATE_GROUP, UPDATE_GROUP, LINK_ITEM, CREATE_ITEM, UPDATE_ITEM;
 
         boolean item() {
-            return this == LINK_ITEM || this == CREATE_ITEM;
+            return this == LINK_ITEM || this == CREATE_ITEM || this == UPDATE_ITEM;
         }
     }
 
