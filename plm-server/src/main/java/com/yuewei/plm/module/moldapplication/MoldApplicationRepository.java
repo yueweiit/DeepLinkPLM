@@ -122,10 +122,10 @@ public class MoldApplicationRepository {
             select request_id,response::text as response
               from plm_mold_code_reservation
              where application_id=?
-               and (request_id=? or request_id=?||':mold' or response->>'requestId'=?)
+               and (request_id=? or request_id=?||':mold' or response->>'requestId'=? or request_id=?)
              order by created_at desc,request_id desc
              for update
-            """,applicationId,approvalInstanceId,approvalInstanceId,approvalInstanceId);
+            """,applicationId,approvalInstanceId,approvalInstanceId,approvalInstanceId,linkedRequestId);
         if(reservations.isEmpty())return formCodes;
         if(linkedRequestId!=null)reservations.removeIf(reservation->!linkedRequestId.equals(text(reservation.get("request_id"))));
         if(reservations.size()!=1)throw invalid("钉钉审批关联了多个或不匹配的 PLM 编码预留，已阻止覆盖");
@@ -143,51 +143,125 @@ public class MoldApplicationRepository {
         if(!"dingtalk".equals(application.get("source_system")))return;
         String generated=text(form.get("generatedCodes"));if(!hasValidCodes(generated))generated=text(application.get("generated_codes"));if(!hasValidCodes(generated))return;
         var formCodes=new TreeSet<>(codes(generated));
-        var reservations=jdbc.queryForList("""
+        String linkedRequestId=text(application.get("dingtalk_code_request_id"));
+        var direct=jdbc.queryForList("""
             select request_id,response::text as response,application_id
               from plm_mold_code_reservation r
-             where (request_id=? or response->>'requestId'=? or request_id=?||':mold')
-             order by created_at desc,request_id desc
+             where r.reservation_state='active'
+               and (r.request_id=? or r.response->>'requestId'=? or r.request_id=?||':mold')
+             order by r.created_at desc,r.request_id desc
+             for update of r
             """,approvalInstanceId,approvalInstanceId,approvalInstanceId);
-        for(var reservation:reservations){
-            JsonNode response=node(reservation.get("response"));
-            String reserved=text(response.path("generatedCodes"));
-            if(!hasValidCodes(reserved)||!formCodes.equals(new TreeSet<>(codes(reserved))))continue;
-            Object linked=reservation.get("application_id");
-            if(linked!=null&&((Number)linked).longValue()!=applicationId)continue;
-            String resolution=response.path("resolutionStatus").asText();
-            if(!validDingTalkReservation(response))continue;
-            String requestId=text(reservation.get("request_id"));
-            String linkedRequestId=text(application.get("dingtalk_code_request_id"));
-            if(linkedRequestId!=null&&!linkedRequestId.equals(requestId))continue;
-            Long productLine=response.path("productLineId").canConvertToLong()?response.path("productLineId").longValue():null;
-            Long phoneModel=response.path("phoneModelId").canConvertToLong()?response.path("phoneModelId").longValue():null;
-            String phoneCode=text(response.path("phoneModelCode"));Long phoneCodeItem=null;
-            if(phoneCode!=null){var codeItems=jdbc.queryForList("select code_item_id from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0",phoneCode);if(codeItems.size()==1)phoneCodeItem=((Number)codeItems.get(0).get("code_item_id")).longValue();}
-            boolean currentCodes=formCodes.stream().allMatch(code->code.length()==10&&Set.of('D','J','H').contains(code.charAt(5)));
-            JsonNode executionResolution=node(application.get("execution_resolution"));
-            JsonNode codeRegistration=executionResolution.path("dingtalkCodeRegistration");
-            boolean manualRegistration=codeRegistration.path("manualCodeRegistration").asBoolean(false);
-            boolean newReservation="new".equals(resolution)||(resolution.isBlank()&&!response.path("reuseExisting").asBoolean(false)&&!response.path("compatibility").isObject()&&!response.path("newSetMaster").isObject());
-            boolean automatic=newReservation&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
-            if(manualRegistration)automatic=codeRegistration.path("automaticProvisioningEnabled").asBoolean(false)&&automatic;
-            jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?)",applicationId,requestId,applicationId);
-            jdbc.update("""
-                update plm_mold_application
-                   set dingtalk_code_request_id=coalesce(dingtalk_code_request_id,?),
-                       dingtalk_auto_provision=case when ? then ? else dingtalk_auto_provision or ? end,
-                       product_line_id=coalesce(product_line_id,?),phone_model_id=coalesce(phone_model_id,?),
-                       phone_code_item_id=coalesce(phone_code_item_id,?),execution_intent=case when ? then 'new' else execution_intent end,
-                       provisioning_status=case when ? then case when ? then 'pending' else 'blocked' end
-                                               when ? and approval_granted then 'pending' else provisioning_status end,
-                       provisioning_error=case when ? then case when ? then null else ? end else provisioning_error end,
-                       version_no=version_no+1,updated_at=now()
-                 where application_id=? and (dingtalk_code_request_id is null or dingtalk_code_request_id=?)
-                """,requestId,manualRegistration,automatic,automatic,productLine,phoneModel,phoneCodeItem,automatic,
-                    manualRegistration,automatic,automatic,manualRegistration,automatic,
-                    text(codeRegistration.path("automaticProvisioningBlockedReason")),applicationId,requestId);
+        if(linkedRequestId!=null)direct.removeIf(row->!linkedRequestId.equals(text(row.get("request_id"))));
+        List<Map<String,Object>> candidates;
+        if(!direct.isEmpty()) {
+            candidates=matchingReservations(direct,applicationId,formCodes,linkedRequestId);
+        } else {
+            var fallback=unlinkedReservationsForCodes(applicationId,formCodes,linkedRequestId);
+            candidates=matchingReservations(fallback,applicationId,formCodes,linkedRequestId);
+        }
+        if(candidates.size()!=1) {
+            String reason=candidates.isEmpty()
+                ?"钉钉审批的模具编码未找到唯一有效的 PLM 预留，请人工核对"
+                :"钉钉审批的模具编码匹配到多条 PLM 预留，请人工核对";
+            jdbc.update("update plm_mold_application set last_error=? where application_id=?",reason+"："+String.join(" / ",formCodes),applicationId);
             return;
         }
+        associateDingTalkReservation(applicationId,candidates.get(0),formCodes,application);
+    }
+
+    private List<Map<String,Object>> unlinkedReservationsForCodes(long applicationId,Set<String> formCodes,
+                                                                  String linkedRequestId) {
+        if(formCodes.isEmpty())return List.of();
+        String placeholders=String.join(",",Collections.nCopies(formCodes.size(),"?"));
+        var args=new ArrayList<Object>();
+        String associationFilter;
+        if(linkedRequestId==null)associationFilter="r.application_id is null";
+        else {
+            associationFilter="(r.application_id is null or (r.application_id=? and r.request_id=?))";
+            args.add(applicationId);args.add(linkedRequestId);
+        }
+        args.addAll(formCodes);
+        return jdbc.queryForList("""
+            select r.request_id,r.response::text as response,r.application_id
+              from plm_mold_code_reservation r
+             where r.reservation_state='active'
+               and %s
+               and exists(select 1 from plm_mold_code_reservation_code c
+                            where c.request_id=r.request_id and c.state='active'
+                              and upper(btrim(c.code_value)) in (%s))
+            """.formatted(associationFilter,placeholders)+" order by r.created_at desc,r.request_id desc for update of r",
+            args.toArray());
+    }
+
+    private List<Map<String,Object>> matchingReservations(List<Map<String,Object>> rows,long applicationId,
+                                                           Set<String> formCodes,String linkedRequestId) {
+        var matches=new ArrayList<Map<String,Object>>();
+        for(var row:rows) {
+            Object linked=row.get("application_id");
+            if(linked!=null&&((Number)linked).longValue()!=applicationId)continue;
+            String requestId=text(row.get("request_id"));
+            if(linkedRequestId!=null&&!linkedRequestId.equals(requestId))continue;
+            JsonNode response=node(row.get("response"));
+            String reserved=text(response.path("generatedCodes"));
+            if(!validDingTalkReservation(response)||!hasValidCodes(reserved)
+                ||!formCodes.equals(new TreeSet<>(codes(reserved)))
+                ||!activeReservationCodeSet(requestId,formCodes))continue;
+            matches.add(row);
+        }
+        return matches;
+    }
+
+    private boolean activeReservationCodeSet(String requestId,Set<String> expectedCodes) {
+        var rows=jdbc.queryForList("""
+            select upper(btrim(code_value)) as code_value,state
+              from plm_mold_code_reservation_code where request_id=? order by code_value
+            """,requestId);
+        if(rows.size()!=expectedCodes.size())return false;
+        var actual=new TreeSet<String>();
+        for(var row:rows) {
+            if(!"active".equals(row.get("state")))return false;
+            actual.add(text(row.get("code_value")));
+        }
+        return actual.equals(expectedCodes);
+    }
+
+    private void associateDingTalkReservation(long applicationId,Map<String,Object> reservation,
+                                               Set<String> formCodes,Map<String,Object> application) {
+        JsonNode response=node(reservation.get("response"));
+        String resolution=response.path("resolutionStatus").asText();
+        String requestId=text(reservation.get("request_id"));
+        Long productLine=response.path("productLineId").canConvertToLong()?response.path("productLineId").longValue():null;
+        Long phoneModel=response.path("phoneModelId").canConvertToLong()?response.path("phoneModelId").longValue():null;
+        String phoneCode=text(response.path("phoneModelCode"));Long phoneCodeItem=null;
+        if(phoneCode!=null){var codeItems=jdbc.queryForList("select code_item_id from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0",phoneCode);if(codeItems.size()==1)phoneCodeItem=((Number)codeItems.get(0).get("code_item_id")).longValue();}
+        boolean currentCodes=formCodes.stream().allMatch(code->code.length()==10&&Set.of('D','J','H').contains(code.charAt(5)));
+        JsonNode executionResolution=node(application.get("execution_resolution"));
+        JsonNode codeRegistration=executionResolution.path("dingtalkCodeRegistration");
+        boolean manualRegistration=codeRegistration.path("manualCodeRegistration").asBoolean(false);
+        boolean newReservation="new".equals(resolution)||(resolution.isBlank()&&!response.path("reuseExisting").asBoolean(false)&&!response.path("compatibility").isObject()&&!response.path("newSetMaster").isObject());
+        boolean automatic=newReservation&&currentCodes&&productLine!=null&&phoneModel!=null&&phoneCodeItem!=null;
+        if(manualRegistration)automatic=codeRegistration.path("automaticProvisioningEnabled").asBoolean(false)&&automatic;
+        int linked=jdbc.update("update plm_mold_code_reservation set application_id=? where request_id=? and (application_id is null or application_id=?) and reservation_state='active'",applicationId,requestId,applicationId);
+        if(linked!=1) {
+            jdbc.update("update plm_mold_application set last_error=? where application_id=?",
+                "PLM 模具预留关联状态已变化，请人工核对："+String.join(" / ",formCodes),applicationId);
+            return;
+        }
+        jdbc.update("""
+            update plm_mold_application
+               set dingtalk_code_request_id=coalesce(dingtalk_code_request_id,?),
+                   dingtalk_auto_provision=case when ? then ? else dingtalk_auto_provision or ? end,
+                   product_line_id=coalesce(product_line_id,?),phone_model_id=coalesce(phone_model_id,?),
+                   phone_code_item_id=coalesce(phone_code_item_id,?),execution_intent=case when ? then 'new' else execution_intent end,
+                   provisioning_status=case when ? then case when ? then 'pending' else 'blocked' end
+                                           when ? and approval_granted then 'pending' else provisioning_status end,
+                   provisioning_error=case when ? then case when ? then null else ? end else provisioning_error end,
+                   last_error=null,version_no=version_no+1,updated_at=now()
+             where application_id=? and (dingtalk_code_request_id is null or dingtalk_code_request_id=?)
+            """,requestId,manualRegistration,automatic,automatic,productLine,phoneModel,phoneCodeItem,automatic,
+                manualRegistration,automatic,automatic,manualRegistration,automatic,
+                text(codeRegistration.path("automaticProvisioningBlockedReason")),applicationId,requestId);
     }
     private static boolean validDingTalkReservation(JsonNode response) {
         String resolution=response.path("resolutionStatus").asText();

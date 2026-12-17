@@ -34,16 +34,23 @@ export function phoneSelectionLabel(phone:CompatiblePhone) {
   const reason=unavailablePhone(phone)
   return `${phone.phoneModelCode || '编码待分配'} · ${phoneMemberName(phone)}${productionHint(phone.productionStatus)}${reason?' · '+reason:''}`
 }
+type PhoneSeriesSource=Partial<Pick<CompatiblePhone,'brandId'|'brandName'|'modelName'|'seriesId'|'seriesName'>>
+
 /** Existing data has no series table. These are display groups, never business identities. */
-export function phoneSeries(phone:Partial<Pick<CompatiblePhone,'brandId'|'brandName'|'modelName'|'seriesId'|'seriesName'>>) {
+function standardPhoneSeries(phone:PhoneSeriesSource) {
   if(phone.seriesName)return {key:`${phone.brandId}:series:${phone.seriesId ?? phone.seriesName}`,name:phone.seriesName}
   const original=(phone.modelName||'').trim()
-  if(/[／/,，、\n]/.test(original))return {key:`${phone.brandId}:combined`,name:'组合型号（原文保留）'}
   const brand=(phone.brandName||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
   const name=original.replace(new RegExp(`^${brand}\\s+`,'i'),'')
   const base=(name.match(/^([^\d]*[\p{L}]\s*\d{1,3})(?!\d)/u)?.[1] || name.match(/^(\d{1,3})(?!\d)/)?.[1])?.trim()
   return {key:`${phone.brandId}:${(base || 'other').toLowerCase()}`,name:base ? `${base} 系列` : '其他型号'}
 }
+export function phoneSeries(phone:PhoneSeriesSource) {
+  if(!phone.seriesName&&/[／/,，、\n]/.test((phone.modelName||'').trim()))return {key:`${phone.brandId}:combined`,name:'组合型号（原文保留）'}
+  return standardPhoneSeries(phone)
+}
+/** Selection groups follow ordinary series labels without inferring combinations from punctuation. */
+export function phoneSelectionSeries(phone:PhoneSeriesSource) {return standardPhoneSeries(phone)}
 export interface PhoneModelMultiSelectProps {
   modelValue:number[]
   members?:CompatiblePhone[]

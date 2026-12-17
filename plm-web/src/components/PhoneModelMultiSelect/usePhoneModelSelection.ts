@@ -3,7 +3,7 @@ import * as api from '@/api/modules/phoneReference'
 import {useUserStore} from '@/stores/user'
 import {comparePhoneCodes} from '@/utils/productionStatus'
 import type {CompatiblePhone,PhoneBrand,ReferenceQuery} from '@/types/molds'
-import {matchesPhone,phoneSeries,selectionSearchTerm,unavailablePhone,type PhoneModelMultiSelectProps} from './selection'
+import {matchesPhone,phoneSelectionSeries,selectionSearchTerm,unavailablePhone,type PhoneModelMultiSelectProps} from './selection'
 
 const PAGE_SIZE=50, BULK_PAGE_SIZE=100, MAX_BULK=10000
 const unique=(ids:number[])=>[...new Set(ids)].sort((a,b)=>a-b)
@@ -31,7 +31,7 @@ export function usePhoneModelSelection(props:PhoneModelMultiSelectProps,disabled
   const localMatches=computed(()=>[...phones.value.values()].filter(p=>allowed.value.has(p.phoneModelId)&&(!brandId.value||p.brandId===brandId.value)&&matchesPhone(p,search.value)).sort(comparePhoneCodes))
   const groups=computed(()=>{
     const values=new Map<string,{key:string;name:string;brandId:number;brandName:string;phones:CompatiblePhone[]}>()
-    for(const phone of rows.value){const series=phoneSeries(phone);if(!values.has(series.key))values.set(series.key,{...series,brandId:phone.brandId,brandName:phone.brandName,phones:[]});values.get(series.key)!.phones.push(phone)}
+    for(const phone of rows.value){const series=phoneSelectionSeries(phone);if(!values.has(series.key))values.set(series.key,{...series,brandId:phone.brandId,brandName:phone.brandName,phones:[]});values.get(series.key)!.phones.push(phone)}
     return [...values.values()]
   })
   const knownScope=computed(()=>scoped.value ? localMatches.value : fullScope.value)
@@ -90,7 +90,7 @@ export function usePhoneModelSelection(props:PhoneModelMultiSelectProps,disabled
   function clear(){if(!disabled.value&&!bulkLoading.value)draft.value=[]}
   function includeCreated(phone:CompatiblePhone){merge([phone]);if(!selectedSet.value.has(phone.phoneModelId))toggle(phone.phoneModelId)}
   function groupSelected(key:string) {
-    const values=groupScopes.value.get(key) || selectableScope.value?.filter(p=>phoneSeries(p).key===key)
+    const values=groupScopes.value.get(key) || selectableScope.value?.filter(p=>phoneSelectionSeries(p).key===key)
     return !!values?.length&&values.every(p=>selectedSet.value.has(p.phoneModelId))
   }
   async function bulkSelect(group?:{key:string;brandId:number}) {
@@ -119,7 +119,7 @@ export function usePhoneModelSelection(props:PhoneModelMultiSelectProps,disabled
         if(!group||group.brandId===brandId.value)fullScope.value=values
       }
       if(!current())return
-      values=values.filter(p=>(!group||phoneSeries(p).key===group.key)&&!unavailablePhone(p)&&(!props.brandId||p.brandId===props.brandId)&&(!scoped.value||allowed.value.has(p.phoneModelId)))
+      values=values.filter(p=>(!group||phoneSelectionSeries(p).key===group.key)&&!unavailablePhone(p)&&(!props.brandId||p.brandId===props.brandId)&&(!scoped.value||allowed.value.has(p.phoneModelId)))
       merge(values)
       if(group)groupScopes.value=new Map([...groupScopes.value,[group.key,values]])
       const ids=new Set(values.map(p=>p.phoneModelId)),remove=values.length>0&&values.every(p=>selectedSet.value.has(p.phoneModelId))

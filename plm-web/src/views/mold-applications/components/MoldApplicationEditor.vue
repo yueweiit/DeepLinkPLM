@@ -57,7 +57,6 @@ function locateField(key:string){const target=key==='tipo'&&!productLineId.value
 const submissionPolicy=computed(()=>editing.value?.submissionPolicy);
 const sharedExisting=computed(()=>engineeringPlan.value.handling==='shared_existing');
 const researchSubmission=computed(()=>submissionPolicy.value?.mode==='research'&&submissionPolicy.value.requiresCodes===false&&submissionPolicy.value.requiresTipoMapping===false);
-const requiresCodes=computed(()=>!sharedExisting.value&&submissionPolicy.value?.requiresCodes!==false);
 const requiresStandardPhone=computed(()=>!researchSubmission.value||submissionPolicy.value?.requiresStandardPhone!==false);
 const existingApplicationNotice=computed(()=>editing.value&&'existingApplicationNotice' in editing.value?editing.value.existingApplicationNotice:'');
 const sourceAttachments=ref<Record<number,AttachmentVO>>({}),sourceAttachmentErrors=ref<Record<number,string>>({});
@@ -85,12 +84,25 @@ function initialEditorPlan(row?:EditorDraft){
  const hasPersistedV2=row?.engineeringPlan?.codeRuleVersion===2
  const legacyTemplate=!researchSubmission.value&&!hasPersistedV2&&!controls.value.some(control=>control.key==='holeType')
  if(legacyTemplate){delete plan.codeRuleVersion;delete plan.identityMode}
- return researchSubmission.value?applicationScopePlan(plan):plan
+ return syncSinglePhoneCodeBase(researchSubmission.value?applicationScopePlan(plan):plan)
+}
+function syncSinglePhoneCodeBase(plan:api.EngineeringPlan,previous?:api.EngineeringPlan):api.EngineeringPlan{
+ if(plan.codeRuleVersion!==2||plan.handling!=='new')return plan
+ const phoneIds=[...new Set(plan.specifications.flatMap(row=>row.phoneModelIds))]
+ if(phoneIds.length===1)return {...plan,codePhoneModelId:phoneIds[0]}
+ const previousPhoneIds=previous?[...new Set(previous.specifications.flatMap(row=>row.phoneModelIds))]:[]
+ if(previousPhoneIds.length===1&&phoneIds.length>1)return {...plan,codePhoneModelId:undefined}
+ if(plan.codePhoneModelId&&!phoneIds.includes(plan.codePhoneModelId))return {...plan,codePhoneModelId:undefined}
+ return plan
 }
 const engineeringDirty=computed(()=>JSON.stringify(engineeringPlan.value)!==JSON.stringify(initialEditorPlan(editing.value)))
 const engineeringIssues=computed(()=>engineeringPlanIssues(engineeringPlan.value,researchSubmission.value||engineeringPlan.value.codeRuleVersion===2))
 const standardPhoneIds=ref<number[]>([]),standardPhone=ref<CompatiblePhone>()
 const modelSyncing=ref(false)
+const requiresCodes=computed(()=>{
+ const researchV2NewMold=researchSubmission.value&&engineeringPlan.value.codeRuleVersion===2&&['new','new_set'].includes(engineeringPlan.value.handling)
+ return !sharedExisting.value&&(submissionPolicy.value?.requiresCodes!==false||researchV2NewMold)
+})
 const scopePhoneIds=computed(()=>[...new Set(engineeringPlan.value.specifications.flatMap(row=>row.phoneModelIds))].sort((a,b)=>a-b))
 const researchReapplication=computed(()=>researchSubmission.value&&(newApplication.value||!!editing.value&&'historyApplications' in editing.value&&editing.value.historyApplications?.some(row=>row.phoneModelId!=null&&scopePhoneIds.value.includes(row.phoneModelId))))
 const currentPhoneCodes=computed(()=>standardPhone.value?.codeItemId?[{codeItemId:standardPhone.value.codeItemId,codeValue:standardPhone.value.phoneModelCode || '',codeName:standardPhone.value.modelName,status:standardPhone.value.codeStatus || 'enabled'}]:editing.value?.phoneCodeItemId?[{codeItemId:editing.value.phoneCodeItemId,codeValue:editing.value.originalPhoneModelCode || editing.value.phoneModelCode || '原编码待核实',codeName:editing.value.model || '历史引用',status:'enabled'}]:[])
@@ -174,7 +186,7 @@ function invalidatePhoneRestore(){++phoneRestoreEpoch;++targetsEpoch}
 function edit(row?:EditorDraft){catalogPreset.value='';invalidatePhoneRestore();editing.value=row;engineeringPlan.value=initialEditorPlan(row);draftRequestId.value=row?.draftRequestId||crypto.randomUUID();codePreview.value=undefined;codePreviewOpen.value=false;codePreviewSignature.value='';executionReason.value=row?.executionReason||'';newApplication.value=!!row?.newApplication;failedUploads.value=[];standardPhoneIds.value=[];standardPhone.value=undefined;Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,row?.form||{});if(!row?.applicationId)form.remark='';if(productFlow.value&&form.productName===undefined)form.productName=row?.sourceSnapshot?.research?.productName||null;const legacyResearch=researchSubmission.value&&engineeringPlan.value.codeRuleVersion!==2;phoneCodeItemId.value=legacyResearch?null:row?.phoneCodeItemId||null;productLineId.value=row?.productLineId||null;targetItemId.value=legacyResearch?null:row?.targetItemId||null;targetMoldSetId.value=legacyResearch?null:row?.targetMoldSetId||null;targetProjectId.value=legacyResearch?null:row?.targetProjectId||null;targets.value={projects:[],items:[]};editor.value=true}
 async function openExisting(id:number){if(busy.value||uploading.value)return;const token=user.token,row=await api.getMoldApplication(id);if(token!==user.token)return;await open(row);if(editor.value&&editing.value===row)emit('saved',row.applicationId)}
 function checkSession(auth:string,epoch?:number){if(auth!==user.token)throw new Error('登录身份已变化，请重新打开申请');if(epoch!==undefined&&epoch!==opening)throw new Error('申请详情已变化，请重新打开后操作')}
-function updateEngineeringPlan(value:api.EngineeringPlan){engineeringPlan.value=value;const holes=value.specifications.map(row=>row.holeType).filter((type):type is api.HoleType=>!!type),holeOptions=controls.value.find(control=>control.key==='holeType')?.options||[];form.holeType=[...new Set(holes)].map(type=>mappedHoleTypeValue(type,holeOptions)).join(' / ')||null}
+function updateEngineeringPlan(value:api.EngineeringPlan){const next=syncSinglePhoneCodeBase(value,engineeringPlan.value);engineeringPlan.value=next;const holes=next.specifications.map(row=>row.holeType).filter((type):type is api.HoleType=>!!type),holeOptions=controls.value.find(control=>control.key==='holeType')?.options||[];form.holeType=[...new Set(holes)].map(type=>mappedHoleTypeValue(type,holeOptions)).join(' / ')||null}
 function adoptEngineeringTarget(row:ManufacturingRelation){targetItemId.value=row.itemId;targetMoldSetId.value=row.moldSetId;targetProjectId.value=engineeringPlan.value.handling==='new_set'&&engineeringPlan.value.identityMode!=='mold_only'?row.manufacturingProductId:null}
 async function confirmReuse(){if(busy.value||adoption.value)return;if(engineeringIssues.value.length)throw new Error(engineeringIssues.value.join('；'));if(engineeringPlan.value.identityMode==='mold_only'&&!executionReason.value.trim())throw new Error('请填写采用依据');if(researchSource.value){if(engineeringPlan.value.identityMode==='mold_only')emit('reuse',researchSource.value.projectId,copyEngineeringPlan(engineeringPlan.value),executionReason.value.trim());else emit('reuse',researchSource.value.projectId,copyEngineeringPlan(engineeringPlan.value));return}if(!productLineId.value||engineeringPlan.value.identityMode!=='mold_only')throw new Error('请选择仅共模方案；原生产物料关联请从项目办理');const auth=user.token,epoch=opening,context=draftRequestId.value;busy.value=true;try{const result=await confirmMoldSharing({requestId:context,productLineId:productLineId.value,engineeringPlan:copyEngineeringPlan(engineeringPlan.value),reason:executionReason.value.trim()});checkSession(auth,epoch);if(context!==draftRequestId.value)return;adoption.value=result;workspace.changed();ElMessage.success(uiText('已确认沿用，未新增实物套；成品保持自身手机码'))}finally{busy.value=false}}
 watch([engineeringPlan,productLineId,executionReason],()=>{adoption.value=undefined;if(engineeringPlan.value.handling==='reuse')draftRequestId.value=crypto.randomUUID()},{deep:true,flush:'sync'})
@@ -287,6 +299,7 @@ defineExpose({open,openResearch,invalidate})
         <p><template v-if="!researchSubmission">{{researchSource.phoneModelName||uiText('标准手机待补充')}} · </template>{{uiText('负责人')}}: {{researchSource.ownerName||uiText('待分配')}}</p>
         <p v-if="researchSource.referencesRestricted" class="source-warning">{{uiText('部分项目附件受权限限制，请联系有权限的工程人员补充。')}}</p>
       </section>
+      <div v-if="productFlow&&productIdentityIssue" class="product-identity-warning"><el-alert :title="productIdentityIssue" type="warning" :closable="false"/><el-button v-if="canMaintainProductIdentity" link type="primary" :disabled="busy||uploading" @click="openProductIdentity">{{uiText('维护产品特定编码')}}</el-button></div>
       <p class="application-flow-name">{{options?.processName||editing?.processName}}</p>
       <div v-if="editing&&!editing.applicationId&&'existingApplications' in editing&&editing.existingApplications?.length" class="tools" :aria-label='uiText("项目原开模申请")'><span>{{ uiText("已有申请，可继续原记录：") }}</span><el-button v-for="application in editing.existingApplications" :key="application.applicationId" link type="primary" @click="attempt(()=>openExisting(application.applicationId))">{{application.approvalNo||uiText('申请 #{value0}',{value0:(application.applicationId)})}} · {{application.model||uiText('标准手机待补充')}}</el-button></div>
       <el-form label-position="top" class="application-form" :class="{'research-application-form':!!researchSource}" :disabled="busy||uploading">
@@ -315,7 +328,7 @@ defineExpose({open,openResearch,invalidate})
         <el-form-item v-if="editing?.reservedCompatibility" :label='uiText("保留历史已确认共模套")'><span>{{editing.reservedCompatibility.moldName}} · {{uiText('原刻码')}} {{editing.reservedCompatibility.engravedCode}} · {{editing.reservedCompatibility.physicalCode}}</span><small>{{editing.reservedCompatibility.parts.map(part=>part.code).join(' / ')}}</small></el-form-item>
         </div>
         </div>
-      </el-form><el-form v-if="options?.submitter" label-position="top" :disabled="busy||uploading"><el-form-item :label='uiText("实际钉钉发起人")'>{{ options.submitter.name }}{{ uiText("（当前 PLM 账号绑定身份）") }}</el-form-item><el-form-item v-if="options.submitter.departments.length" :label='uiText("钉钉发起部门")'><el-select v-model="departmentId" :aria-label='uiText("钉钉发起部门")'><el-option v-for="d in options.submitter.departments" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item></el-form><p v-if="!researchSubmission">{{uiText('模具编码：')}}{{generated}}</p>
+      </el-form><el-form v-if="options?.submitter" label-position="top" :disabled="busy||uploading"><el-form-item :label='uiText("实际钉钉发起人")'>{{ options.submitter.name }}{{ uiText("（当前 PLM 账号绑定身份）") }}</el-form-item><el-form-item v-if="options.submitter.departments.length" :label='uiText("钉钉发起部门")'><el-select v-model="departmentId" :aria-label='uiText("钉钉发起部门")'><el-option v-for="d in options.submitter.departments" :key="d.id" :value="d.id" :label="d.name"/></el-select></el-form-item></el-form><p v-if="requiresCodes&&engineeringPlan.handling!=='pending'">{{uiText('模具编码：')}}{{generated}}</p>
       <section v-for="section in fileSections" :key="section.key" :ref="(element:unknown)=>registerField(section.key,element)" class="application-file-section" :aria-label="uiText(section.label)">
        <div class="file-section-heading"><strong><span v-if="fileRequired(section.key)" class="required-marker">*</span>{{uiText(section.label)}}</strong><span>{{fileRequired(section.key)?uiText('必填'):uiText('选填')}} · {{savedFiles(section.category).length+sourceFiles(section.category).length}} {{section.category==='attachment'?uiText('份'):uiText('张')}}</span></div>
        <label v-if="engineeringPlan.handling!=='reuse'" class="application-upload">{{uiText(section.upload)}}<input :aria-label="uiText(section.upload)" type="file" :accept="section.accept" multiple :disabled="uploading||busy" @change="upload($event,section.category)"/></label>
@@ -353,7 +366,7 @@ defineExpose({open,openResearch,invalidate})
 </template>
 <style scoped>
 .application-scope{font-size:12px;border:1px solid var(--el-border-color-light);border-radius:4px;padding:10px 12px;margin:8px 0 12px}.application-scope h3{font-size:13px;margin:0 0 10px}.application-scope>small{display:block;margin-top:4px;color:var(--el-text-color-secondary);line-height:1.6}
-.research-source{padding:10px 12px;margin-bottom:12px;background:var(--el-fill-color-light);border:1px solid var(--el-border-color-lighter);border-radius:4px;font-size:12px;overflow-wrap:anywhere}.research-source p{margin:5px 0;line-height:1.6}.source-warning{color:var(--el-color-warning-dark-2)}
+.research-source{padding:10px 12px;margin-bottom:12px;background:var(--el-fill-color-light);border:1px solid var(--el-border-color-lighter);border-radius:4px;font-size:12px;overflow-wrap:anywhere}.research-source p{margin:5px 0;line-height:1.6}.source-warning{color:var(--el-color-warning-dark-2)}.product-identity-warning{margin:8px 0}.product-identity-warning .el-button{margin-top:4px}
 .application-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;margin-top:12px}
 .code-preview-conflicts,.code-preview-note{margin-top:12px}.code-preview-conflicts p{margin:4px 0}.code-preview-note{color:var(--el-text-color-secondary);line-height:1.6}
 .application-form{display:flex;flex-direction:column}.application-form .el-select,.application-form .el-date-editor{width:100%}.application-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-items:start}.application-columns--single{grid-template-columns:1fr}.application-basic-fields,.application-engineering-fields{min-width:0}.application-columns :deep(.el-form-item){margin-bottom:14px}.application-engineering-fields>.engineering-plan{margin:0 0 14px}.tools{display:flex;gap:6px;flex-wrap:wrap}.tools .el-button+.el-button{margin-left:0}small{font-size:12px;color:var(--el-text-color-secondary)}@media(max-width:800px){.application-columns{grid-template-columns:1fr}.application-engineering-fields{grid-row:1}.application-basic-fields{grid-row:2}}

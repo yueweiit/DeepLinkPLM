@@ -7,7 +7,7 @@ import { formContextKey, type InputInstance } from 'element-plus'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { useUserStore } from '@/stores/user'
 import { objectKey, selectionKey as referenceKey, type PhoneObjectOption as ReferenceOption, type PhoneObjectQuery as ReferenceBrowserQuery, type ObjectPhoneGroup as ReferencePhoneGroup, type PhoneObjectKind, type PhoneObjectProvider } from './types'
-import { phoneSeries, selectionSearchTerm } from '@/components/PhoneModelMultiSelect/selection'
+import { phoneSelectionSeries, selectionSearchTerm } from '@/components/PhoneModelMultiSelect/selection'
 
 const props = withDefaults(defineProps<{
   modelValue: ReferenceOption[]; provider: PhoneObjectProvider; kinds: PhoneObjectKind[]; multiple?: boolean; disabled?: boolean
@@ -31,8 +31,8 @@ const browsingPhones = computed(() => !!kind.value?.phoneFirst && !phoneId.value
 const phoneGroups = computed(() => {
   const values: { key: string; seriesKey: string; name: string; brandName: string; phones: ReferencePhoneGroup[] }[] = []
   for (const phone of phoneRows.value) {
-    const group = phoneSeries(phone), previous = values.at(-1)
-    // Group consecutive rows only: a combination must not pull lower codes above newer models.
+    const group = phoneSelectionSeries(phone), previous = values.at(-1)
+    // Keep the server's phone-code order by grouping only adjacent rows with the same series.
     if (previous?.seriesKey === group.key) previous.phones.push(phone)
     else values.push({ key: `${group.key}:${phone.phoneModelId}`, seriesKey: group.key, name: group.name, brandName: phone.brandName, phones: [phone] })
   }

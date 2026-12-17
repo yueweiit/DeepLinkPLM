@@ -16,6 +16,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -158,9 +159,11 @@ public class UnifiedDingTalkCodingService {
         lock("dingtalk-mold-request:" + requestId);
         String requestHash = hash(request);
         Map<String, Object> previous = moldRequest(requestId);
-        if (previous != null) return prior(previous, requestHash);
-        Map<String, Object> legacyPrevious = legacyMoldResolution(requestId);
-        if (legacyPrevious != null) return prior(legacyPrevious, requestHash);
+        if (previous != null) rejectTerminalOrSupersededRequest(previous);
+        boolean expiredReservation=previous!=null&&expiredReservation(previous);
+        if (previous != null&&!expiredReservation) return prior(previous, requestHash,request);
+        Map<String, Object> legacyPrevious = expiredReservation?null:legacyMoldResolution(requestId);
+        if (legacyPrevious != null) return prior(legacyPrevious, requestHash,request);
 
         Map<String, Object> line = resolveProductLine(request);
         lockMoldCodeAllocation();
@@ -187,7 +190,7 @@ public class UnifiedDingTalkCodingService {
         response.put("relationVersion", response.getOrDefault("relationVersion", null));
         if (Set.of("new", "reuse").contains(text(response.get("resolutionStatus")))) {
             if ("new".equals(text(response.get("resolutionStatus")))) requireMoldCodesAvailable(requestId,response);
-            saveMoldRequest(requestId, requestHash, phone, response);
+            saveMoldRequest(requestId, requestHash, request, phone, response);
             markProductCodeReferenced(response);
         }
         return response;
@@ -200,9 +203,11 @@ public class UnifiedDingTalkCodingService {
         lock("dingtalk-mold-request:" + requestId);
         String requestHash = hash(request);
         Map<String, Object> reservation = moldRequest(requestId);
-        if (reservation != null) return prior(reservation, requestHash);
-        Map<String,Object> previous = legacyMoldResolution(requestId);
-        if (previous != null) return prior(previous, requestHash);
+        if (reservation != null) rejectTerminalOrSupersededRequest(reservation);
+        boolean expiredReservation=reservation!=null&&expiredReservation(reservation);
+        if (reservation != null&&!expiredReservation) return prior(reservation, requestHash,request);
+        Map<String,Object> previous = expiredReservation?null:legacyMoldResolution(requestId);
+        if (previous != null) return prior(previous, requestHash,request);
         return resolveAndRememberMold(request, requestId, requestHash, false, null);
     }
 
@@ -297,8 +302,8 @@ public class UnifiedDingTalkCodingService {
             if ("new".equals(text(result.get("resolutionStatus")))) {
                 requireMoldCodesAvailable(requestId, result);
             }
-            saveMoldRequest(requestId, requestHash, phone, result);
-            rememberLegacyMoldResolution(requestId, requestHash, result);
+            saveMoldRequest(requestId, requestHash, request, phone, result);
+            rememberLegacyMoldResolution(requestId, requestHash, request, result);
             markProductCodeReferenced(result);
         }
         return result;
@@ -1216,20 +1221,29 @@ public class UnifiedDingTalkCodingService {
     }
 
     private Map<String, Object> moldRequest(String requestId) {
-        List<Map<String, Object>> rows = jdbc.queryForList("select request_hash,response::text as response from plm_mold_code_reservation where request_id=?", requestId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+            select request_id as request_id,request_hash,request_payload::text as request_payload,response::text as response,
+                   reservation_state as state,released_by as released_by
+              from plm_mold_code_reservation where request_id=?
+            """, requestId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
     private Map<String,Object> legacyMoldResolution(String requestId) {
         List<Map<String,Object>> rows=jdbc.queryForList(
-            "select request_hash,response::text as response from plm_dingtalk_mold_resolution where request_id=?",
+            "select request_id,request_hash,request_payload::text as request_payload,response::text as response from plm_dingtalk_mold_resolution where request_id=?",
             requestId);
         return rows.isEmpty()?null:rows.get(0);
     }
 
-    private void rememberLegacyMoldResolution(String requestId,String requestHash,Map<String,Object> response) {
-        jdbc.update("insert into plm_dingtalk_mold_resolution(request_id,request_hash,response) values(?,?,?::jsonb)",
-            requestId,requestHash,jsonText(response));
+    private void rememberLegacyMoldResolution(String requestId,String requestHash,MoldResolutionRequest request,
+                                               Map<String,Object> response) {
+        jdbc.update("""
+            insert into plm_dingtalk_mold_resolution(request_id,request_hash,request_payload,response)
+            values(?,?,?::jsonb,?::jsonb)
+            on conflict(request_id) do update set request_hash=excluded.request_hash,
+                request_payload=excluded.request_payload,response=excluded.response
+            """,requestId,requestHash,jsonText(request),jsonText(response));
     }
 
     private void markProductCodeReferenced(Map<String,Object> response) {
@@ -1252,24 +1266,38 @@ public class UnifiedDingTalkCodingService {
         return response;
     }
 
-    private void saveMoldRequest(String requestId, String requestHash, Map<String, Object> phone,
+    private void saveMoldRequest(String requestId, String requestHash,MoldResolutionRequest request,
+                                 Map<String, Object> phone,
                                  Map<String, Object> response) {
         Object codeId = phone.get("codeItemId");
         if (!(codeId instanceof Number)) throw invalid("PLM 手机型号缺少有效的手机编码记录");
         Long applicationId = linkExistingDingTalkApplication(requestId, response);
-        jdbc.update("""
-            insert into plm_mold_code_reservation(request_id,request_hash,phone_code_item_id,response,created_by)
-            values(?,?,?,?::jsonb,'dingtalk-central')
-            """, requestId, requestHash, ((Number) codeId).longValue(), jsonText(response));
+        int saved=jdbc.update("""
+            insert into plm_mold_code_reservation(request_id,request_hash,request_payload,phone_code_item_id,response,created_by)
+            values(?,?,?::jsonb,?,?::jsonb,'dingtalk-central')
+            on conflict(request_id) do update set request_hash=excluded.request_hash,
+                request_payload=excluded.request_payload,phone_code_item_id=excluded.phone_code_item_id,
+                response=excluded.response,reservation_state='active',released_at=null,released_by=null,
+                release_reason=null
+            where plm_mold_code_reservation.reservation_state in ('released','superseded')
+            """, requestId, requestHash,jsonText(request),((Number) codeId).longValue(), jsonText(response));
+        if(saved!=1)throw conflict("同一请求ID的原编码预留状态已变化，请刷新后重试");
         String kind="reuse".equals(text(response.get("resolutionStatus")))?"reuse":"new";
         Object values=response.get("moldCodes");
         if(values instanceof Collection<?> molds)for(Object value:molds)if(value instanceof Map<?,?> mold&&mold.get("code")!=null) {
-            String code=text(mold.get("code"));
-            int inserted=jdbc.update("""
-                insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state)
-                values(?,?,?,'active') on conflict do nothing
-                """, requestId,code,kind);
-            if(inserted!=1)throw conflict("模具编码 "+code+" 已被其他请求预留或重复登记，请核对原申请");
+            String code = text(mold.get("code"));
+            String conflictMessage = "模具编码 " + code + " 已被其他请求预留或重复登记，请核对原申请";
+            try {
+                int inserted = jdbc.update("""
+                    insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,state)
+                    values(?,?,?,'active') on conflict(request_id,code_value) do update
+                        set reservation_kind=excluded.reservation_kind,state='active'
+                      where plm_mold_code_reservation_code.state in ('released','superseded')
+                    """, requestId, code, kind);
+                if (inserted != 1) throw conflict(conflictMessage);
+            } catch (DuplicateKeyException duplicate) {
+                throw conflict(conflictMessage);
+            }
         }
         jdbc.update("insert into plm_mold_code_reservation_event(request_id,action,actor) values(?,?,?)",
             requestId,"reuse".equals(kind)?"reused":"reserved","dingtalk-central");
@@ -1282,21 +1310,41 @@ public class UnifiedDingTalkCodingService {
     private void requireMoldCodesAvailable(String requestId,Map<String,Object> response) {
         Object values=response.get("moldCodes");if(!(values instanceof Collection<?> molds))return;
         String instance=text(response.get("requestId"));
+        Set<String> occupiedCodes=new LinkedHashSet<>();
         for(Object value:molds) {
             if(!(value instanceof Map<?,?> mold)||mold.get("code")==null)continue;
             String code=text(mold.get("code"));if(!StringUtils.hasText(code))continue;
+            code=code.toUpperCase(Locale.ROOT);
             boolean catalog=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product_mold_code where upper(btrim(mold_code))=? and deleted_flag=0)",Boolean.class,code));
             boolean inventory=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_inventory where upper(btrim(inventory_code))=?)",Boolean.class,code));
-            boolean application=Boolean.TRUE.equals(jdbc.queryForObject("""
-                select exists(select 1 from plm_mold_application a where a.deleted_flag=0
+            List<String> applications=jdbc.queryForList("""
+                select a.generated_codes from plm_mold_application a where a.deleted_flag=0
                   and a.external_instance_id is distinct from ?
-                  and exists(select 1 from regexp_split_to_table(coalesce(a.generated_codes,''),'[[:space:]/，,、;；]+') part where upper(btrim(part))=?))
-                """,Boolean.class,instance,code));
-            boolean reservation=Boolean.TRUE.equals(jdbc.queryForObject("""
-                select exists(select 1 from plm_mold_code_reservation_code where code_value=? and state in ('active','conflict'))
-                """,Boolean.class,code));
-            if(catalog||inventory||application||reservation)throw conflict("模具编码 "+code+" 已在 PLM 目录、库存、申请或有效预留中占用");
+                  and coalesce(a.remote_status,'')<>'TERMINATED'
+                  and coalesce(a.execution_exception_json->>'state','') not in ('terminated','rejected')
+                  and lower(coalesce(a.remote_result,'')) not in ('refuse','reject','rejected')
+                  and coalesce(a.status,'') not in ('terminated','rejected','withdrawn')
+                  and exists(select 1 from regexp_split_to_table(coalesce(a.generated_codes,''),'[[:space:]/，,、;；]+') part where upper(btrim(part))=?)
+                """,String.class,instance,code);
+            List<String> reservations=jdbc.queryForList("""
+                select reservation.response->>'generatedCodes'
+                  from plm_mold_code_reservation_code code
+                  join plm_mold_code_reservation reservation on reservation.request_id=code.request_id
+                 where upper(btrim(code.code_value))=? and code.state in ('active','conflict')
+                   and reservation.reservation_state='active'
+                """,String.class,code);
+            if(catalog||inventory)occupiedCodes.add(code);
+            for(String applicationCodes:applications) {
+                occupiedCodes.add(code);
+                occupiedCodes.addAll(moldCodes(applicationCodes));
+            }
+            for(String reservationCodes:reservations) {
+                occupiedCodes.add(code);
+                Set<String> siblings=moldCodes(reservationCodes);
+                if(siblings.isEmpty())occupiedCodes.add(code);else occupiedCodes.addAll(siblings);
+            }
         }
+        if(!occupiedCodes.isEmpty())throw conflict("模具编码 "+String.join(" / ",occupiedCodes)+" 已在 PLM 目录、库存、申请或有效预留中占用");
     }
 
     /**
@@ -1372,11 +1420,131 @@ public class UnifiedDingTalkCodingService {
         return value instanceof Number number ? number.longValue() : null;
     }
 
-    private Map<String, Object> prior(Map<String, Object> row, String requestedHash) {
+    private void rejectTerminalOrSupersededRequest(Map<String,Object> row) {
+        String state=text(row.get("state"));
+        if("superseded".equals(state))
+            throw conflict("该请求ID的模具编码预留已被新方案替代，请使用新的请求ID");
+        if("released".equals(state)&&"dingtalk-sync".equals(text(row.get("released_by"))))
+            throw conflict("该钉钉审批已撤回或拒绝，不能复用原请求ID，请在新审批中重新生成编码");
+    }
+
+    private boolean expiredReservation(Map<String,Object> row) {
+        return "released".equals(text(row.get("state")));
+    }
+
+    private Map<String,Object> prior(Map<String,Object> row,String requestedHash) {
         if (!requestedHash.equals(text(row.get("request_hash")))) {
             throw conflict("同一请求ID已用于不同的编码资料");
         }
         return readJson(row.get("response"));
+    }
+
+    private Map<String,Object> prior(Map<String,Object> row,String requestedHash,MoldResolutionRequest request) {
+        Map<String,Object> previous=readJson(row.get("response"));
+        if(requestedHash.equals(text(row.get("request_hash")))
+            ||equivalentMoldRequest(row,request,previous))return previous;
+        throw conflict("同一请求ID已用于不同的编码资料");
+    }
+
+    /**
+     * Connector releases have changed some display-name fields over time. A
+     * changed JSON fingerprint is safe to replay only when resolving both
+     * requests still produces the same complete coding identity and their
+     * engineering controls agree.
+     */
+    private boolean equivalentMoldRequest(Map<String,Object> row,MoldResolutionRequest request,
+                                          Map<String,Object> previous) {
+        if(request==null||!trustedContentFingerprint(text(row.get("request_id")))
+            ||!Set.of("new","reuse").contains(text(previous.get("resolutionStatus"))))return false;
+        try {
+            MoldResolutionRequest savedRequest=null;
+            String payload=text(row.get("request_payload"));
+            if(StringUtils.hasText(payload))savedRequest=json.readValue(payload,MoldResolutionRequest.class);
+            else if(StringUtils.hasText(request.structureDescription()))return false;
+            if(savedRequest!=null&&!sameRequestControls(savedRequest,request))return false;
+            MoldResolutionRequest currentRequest=withDefaultMoldIntent(request);
+            Map<String,Object> current=resolveLegacyMoldInternal(currentRequest,true,null);
+            if(!Objects.equals(text(previous.get("resolutionStatus")),text(current.get("resolutionStatus"))))return false;
+            if(!moldCodes(text(previous.get("generatedCodes"))).equals(moldCodes(text(current.get("generatedCodes")))))return false;
+            if(!sameOptionalIdentity(previous.get("productLineId"),current.get("productLineId")))return false;
+            if(!Objects.equals(text(previous.get("productSpecificCode")),text(current.get("productSpecificCode"))))return false;
+            if(!Objects.equals(registeredPhoneCodes(asMap(previous.get("businessPhone"))),
+                               registeredPhoneCodes(asMap(current.get("businessPhone")))))return false;
+            if(!new TreeSet<>(phoneModelIds(asMap(previous.get("businessPhone"))))
+                .equals(new TreeSet<>(phoneModelIds(asMap(current.get("businessPhone"))))))return false;
+            if(!normalizedMaterials(previous).equals(normalizedMaterials(current)))return false;
+            if(!sameOptionalIdentity(previous.get("relationId"),current.get("relationId"))
+                ||!sameOptionalIdentity(previous.get("relationVersion"),current.get("relationVersion")))return false;
+            return true;
+        } catch(Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean trustedContentFingerprint(String requestId) {
+        if(requestId==null)return false;
+        return requestId.matches("dingtalk-generate:[0-9a-fA-F]{64}")
+            ||requestId.matches("[0-9a-fA-F]{32}");
+    }
+
+    private boolean sameRequestControls(MoldResolutionRequest saved,MoldResolutionRequest current) {
+        if(!Objects.equals(normalizeName(saved.structureDescription()),normalizeName(current.structureDescription())))return false;
+        String savedHole=normalizeHole(saved.holeType()),currentHole=normalizeHole(current.holeType());
+        if(!Objects.equals(savedHole,currentHole))return false;
+        String savedIntent=StringUtils.hasText(saved.intent())?normalizeIntent(saved.intent()):"new";
+        String currentIntent=StringUtils.hasText(current.intent())?normalizeIntent(current.intent()):"new";
+        if(!savedIntent.equals(currentIntent)||!Objects.equals(saved.relationId(),current.relationId())
+            ||!Objects.equals(saved.relationVersion(),current.relationVersion()))return false;
+        if(saved.codeRuleVersion()!=null&&current.codeRuleVersion()!=null
+            &&!saved.codeRuleVersion().equals(current.codeRuleVersion()))return false;
+        if(saved.productLineId()!=null&&current.productLineId()!=null
+            &&!saved.productLineId().equals(current.productLineId()))return false;
+        if(saved.phoneModelId()!=null&&current.phoneModelId()!=null
+            &&!saved.phoneModelId().equals(current.phoneModelId()))return false;
+        if(StringUtils.hasText(saved.phoneModelCode())&&StringUtils.hasText(current.phoneModelCode())
+            &&!saved.phoneModelCode().equals(current.phoneModelCode()))return false;
+        if(saved.materialCodes()!=null&&!saved.materialCodes().isEmpty()
+            &&current.materialCodes()!=null&&!current.materialCodes().isEmpty()
+            &&!new TreeSet<>(normalizeMaterials(saved.materialCodes()))
+                .equals(new TreeSet<>(normalizeMaterials(current.materialCodes()))))return false;
+        return saved.phoneCodes()==null||saved.phoneCodes().isEmpty()
+            ||current.phoneCodes()==null||current.phoneCodes().isEmpty()
+            ||new TreeSet<>(normalizePhoneCodes(saved.phoneCodes()))
+                .equals(new TreeSet<>(normalizePhoneCodes(current.phoneCodes())));
+    }
+
+    private MoldResolutionRequest withDefaultMoldIntent(MoldResolutionRequest request) {
+        if(StringUtils.hasText(request.intent()))return request;
+        return new MoldResolutionRequest(request.requestId(),request.tipo(),request.model(),request.modelName(),
+            request.productLineId(),request.phoneModelId(),request.phoneModelCode(),request.isNewModel(),
+            request.networkType(),"new",request.holeType(),request.structureDescription(),request.relationId(),
+            request.relationVersion(),request.materialCodes(),request.moldPrefixes(),request.phoneCodes(),
+            request.submittedMoldCodes(),request.codeRuleVersion());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String,Object> asMap(Object value) {
+        return value instanceof Map<?,?> map?(Map<String,Object>)map:Map.of();
+    }
+
+    private boolean sameOptionalIdentity(Object first,Object second) {
+        if(first==null||!StringUtils.hasText(text(first)))return second==null||!StringUtils.hasText(text(second));
+        if(second==null||!StringUtils.hasText(text(second)))return false;
+        return text(first).equals(text(second));
+    }
+
+    private Set<String> normalizedMaterials(Map<String,Object> response) {
+        Object values=response.get("materialCodes");
+        if(values instanceof Collection<?> materials) {
+            return new TreeSet<>(normalizeMaterials(materials.stream().map(Objects::toString).toList()));
+        }
+        Object molds=response.get("moldCodes");
+        if(molds instanceof Collection<?> rows) {
+            return rows.stream().filter(Map.class::isInstance).map(Map.class::cast)
+                .map(row->text(row.get("materialCode"))).filter(StringUtils::hasText)
+                .map(value->normalizeMaterials(List.of(value)).get(0)).collect(Collectors.toCollection(TreeSet::new));
+        }
+        return Set.of();
     }
 
     private Map<String, Object> phoneResponse(String status, List<Map<String, Object>> matches,

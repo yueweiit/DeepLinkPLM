@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import com.yuewei.plm.module.integration.dingtalk.service.UnifiedDingTalkCodingService;
 import com.yuewei.plm.module.moldapplication.MoldApplicationProperties;
@@ -20,6 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -139,14 +143,15 @@ class UnifiedDingTalkCodingServiceTest {
             .anyMatch(sql -> sql.contains("insert into plm_mold_code_reservation"))
             .anyMatch(sql -> sql.contains("insert into plm_dingtalk_mold_resolution"))
             .anyMatch(sql -> sql.contains("pg_advisory_xact_lock(610131102)"))
-            .anyMatch(sql -> sql.contains("from plm_mold_code_reservation_code where code_value=?"));
+            .anyMatch(sql -> sql.contains("from plm_mold_code_reservation_code code")
+                && sql.contains("reservation.reservation_state='active'"));
     }
 
     @Test
     void legacyConnectorRejectsAnAlreadyReservedMoldCodeBeforeSavingAnotherReservation() {
         JdbcTemplate jdbc = jdbcForMoldResolution();
-        when(jdbc.queryForObject(contains("from plm_mold_code_reservation_code where code_value=?"),
-            eq(Boolean.class), any(Object[].class))).thenReturn(true);
+        when(jdbc.queryForList(contains("from plm_mold_code_reservation_code code"),
+            eq(String.class), any(Object[].class))).thenReturn(List.of("MBA10D1360 / MBA20D1360"));
         UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
 
         var request = new UnifiedDingTalkCodingService.MoldResolutionRequest(
@@ -155,16 +160,22 @@ class UnifiedDingTalkCodingServiceTest {
             null, null, null, null, 2);
 
         assertThatThrownBy(() -> service.resolveLegacyMold(request))
-            .hasMessageContaining("MBA10D1360")
+            .hasMessageContaining("MBA10D1360 / MBA20D1360")
             .hasMessageContaining("已在 PLM 目录、库存、申请或有效预留中占用");
         assertThat(executedSql(jdbc)).noneMatch(sql -> sql.contains("insert into plm_mold_code_reservation("));
     }
 
-    @Test
-    void legacyConnectorTurnsAReservationIndexRaceIntoABusinessConflict() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void legacyConnectorTurnsAReservationWriteConflictIntoABusinessError(boolean duplicateCode) {
         JdbcTemplate jdbc = jdbcForMoldResolution();
-        when(jdbc.update(contains("insert into plm_mold_code_reservation_code"), any(Object[].class)))
-            .thenReturn(0);
+        var reservationWrite = when(jdbc.update(contains("insert into plm_mold_code_reservation_code"),
+            any(Object[].class)));
+        if (duplicateCode) {
+            reservationWrite.thenThrow(new DuplicateKeyException("ux_mold_code_reservation_active_new"));
+        } else {
+            reservationWrite.thenReturn(0);
+        }
         UnifiedDingTalkCodingService service = service(jdbc, new MoldApplicationProperties());
 
         var request = new UnifiedDingTalkCodingService.MoldResolutionRequest(
@@ -173,9 +184,11 @@ class UnifiedDingTalkCodingServiceTest {
             null, null, null, null, 2);
 
         assertThatThrownBy(() -> service.resolveLegacyMold(request))
+            .isInstanceOf(BusinessException.class)
             .hasMessageContaining("MBA10D1360")
             .hasMessageContaining("已被其他请求预留或重复登记");
-        assertThat(executedSql(jdbc)).anyMatch(sql -> sql.contains("on conflict do nothing"));
+        assertThat(executedSql(jdbc)).anyMatch(sql -> sql.contains("on conflict(request_id,code_value) do update")
+            && sql.contains("where plm_mold_code_reservation_code.state in ('released','superseded')"));
     }
 
     @Test

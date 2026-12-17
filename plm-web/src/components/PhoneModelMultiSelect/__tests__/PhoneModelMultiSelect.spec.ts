@@ -3,7 +3,7 @@ import {createPinia,setActivePinia} from 'pinia'
 import ElementPlus,{ElButton,ElCheckbox,ElPagination} from 'element-plus'
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import PhoneModelMultiSelect from '../index.vue'
-import {phoneSeries,selectionSearchTerm,matchesPhone} from '../selection'
+import {phoneSeries,phoneSelectionSeries,selectionSearchTerm,matchesPhone} from '../selection'
 import {useUserStore} from '@/stores/user'
 import type {CompatiblePhone,ReferenceQuery} from '@/types/molds'
 const api=vi.hoisted(()=>({getPhoneModels:vi.fn(),getPhoneModelOptions:vi.fn(),getPhoneSelectionBrands:vi.fn()}))
@@ -179,5 +179,5 @@ describe('selection display and shorthand',()=>{
     expect(matchesPhone({...a,modelName:'iPad Pro 12.9 (2017)'},'iPad 12.9')).toBe(true)
     expect(matchesPhone({...a,modelName:'iPhone 18 Pro',phoneModelCode:'1217'},'1217')).toBe(true)
   })
-  it('keeps combined models, hole descriptions, network versions and leading zeros intact',()=>{const original=phone(3,1,'iPhone 17 Pro / 18 Pro 4G、5G Gran agujero','0001'),snapshot=JSON.stringify(original);expect(phoneSeries(original).name).toContain('组合型号');expect(JSON.stringify(original)).toBe(snapshot)})
+  it('uses ordinary selection series for slash names without splitting their identity',()=>{const original=phone(3,1,'iPhone 17 Pro / 18 Pro 4G、5G Gran agujero','0001'),snapshot=JSON.stringify(original);expect(phoneSelectionSeries(original).name).toBe('iPhone 17 系列');expect(phoneSeries(original).name).toBe('组合型号（原文保留）');expect(JSON.stringify(original)).toBe(snapshot)})
 })

@@ -1155,6 +1155,15 @@ public class MoldApplicationService implements ApplicationRunner {
             if(MoldEngineeringPlan.present(engineeringPlan)) {if(!explicit&&!engineeringApplications((Long)row.get("productLineId"),engineeringPlan,id).isEmpty())throw new BusinessException(40901,"申请规格与已有有效申请重叠，请先核对原单");}
             else checkExistingExecution((Long)row.get("phoneModelId"),(Long)row.get("productLineId"),id,intent,explicit);
             var policy=submissionPolicy(row,schema);
+            boolean researchV2NewMold="research".equals(policy.mode())&&engineeringPlan!=null
+                &&engineeringPlan.path("codeRuleVersion").asInt()==2&&Set.of("new","new_set").contains(intent);
+            if(researchV2NewMold){
+                String reservedCodes=text(row.get("generatedCodes"));
+                if(!MoldApplicationForms.hasValidCodes(reservedCodes))throw invalid("请先预览并确认 PLM 模具编码预留");
+                codes.requireActiveReservation(id,reservedCodes);
+                var researchConfig=codes.researchConfig(((Number)row.get("productLineId")).longValue());
+                if(!codes.validateV2(id,reservedCodes,engineeringPlan,researchConfig))throw invalid("新品模具编码或工程方案已变化，请重新预览并确认");
+            }
             var form=json.convertValue(row.get("form"),new TypeReference<Map<String,Object>>(){});
             MoldEngineeringPlan.requireHoles(engineeringPlan,form);form=MoldEngineeringPlan.withScope(form,engineeringPlan);
             if(MoldEngineeringPlan.present(engineeringPlan)&&engineeringPlan.path("specifications").findValuesAsText("holeType").stream().distinct().count()>1)throw invalid("多孔型规格需先完成钉钉明细字段映射，不使用单一孔型冒充全部规格");
@@ -1165,7 +1174,8 @@ public class MoldApplicationService implements ApplicationRunner {
                 if(row.get("targetProjectId")!=null&&!Objects.equals(row.get("targetProjectId"),row.get("productLineId")))throw invalid("新品开模继续关联原新品项目，不能改为其他项目");
                 if(Set.of("new_set","reuse").contains(intent))validateSubmissionTargets(row,engineeringPlan,null);
                 if(!process.equals(props.getResearchProcessCode())&&!policy.allowedTipos().contains(text(form.get("tipo"))))throw invalid("请选择当前钉钉模板中未映射其他产品的真实Tipo，不能用其他款式代替新品");
-                // No fake code or generated-code acknowledgement is sent for a research approval.
+                // Keep PLM's reserved code on the application record. Research approvals do not
+                // receive generated-code acknowledgement fields from the model-based template.
                 form.remove("generatedCodes");form.remove("informationComplete");if(process.equals(props.getResearchProcessCode()))form.remove("tipo");
                 var source=(com.fasterxml.jackson.databind.node.ObjectNode)((JsonNode)row.get("sourceSnapshot")).deepCopy();
                 source.set("researchSubmission",json.valueToTree(Map.of("mode","research","projectId",row.get("productLineId"),"submittedAt",OffsetDateTime.now().toString())));
@@ -1299,6 +1309,7 @@ public class MoldApplicationService implements ApplicationRunner {
         var empty = json.createObjectNode();
         long result = repo.ingest(process, id, d, repo.schema(process), empty, empty, operationNames);
         media.archiveRemote(result, d);
+        codes.releaseTerminatedDingTalkReservations(result);
         autoProvision(result);
         return result;
     }

@@ -551,6 +551,79 @@ public class MoldApplicationCodes {
         }
         return rows.size();
     }
+    /** Release unbuilt DingTalk code reservations after PLM confirms rejection or withdrawal. */
+    @Transactional
+    public int releaseTerminatedDingTalkReservations(long applicationId) {
+        var applications=repo.jdbc().queryForList("""
+            select source_system,remote_status,remote_result,status,approval_granted,item_id,mold_set_id,
+                   execution_exception_json->>'state' as exception_state,
+                   execution_exception_json->>'reason' as exception_reason,generated_codes
+              from plm_mold_application where application_id=? and deleted_flag=0
+             for update
+            """,applicationId);
+        if(applications.size()!=1)return 0;
+        var application=applications.get(0);
+        if(!"dingtalk".equals(application.get("source_system"))
+            ||application.get("item_id")!=null||application.get("mold_set_id")!=null)return 0;
+        String remote=Objects.toString(application.get("remote_status"),"");
+        String remoteResult=Objects.toString(application.get("remote_result"),"");
+        String status=Objects.toString(application.get("status"),"");
+        String exception=Objects.toString(application.get("exception_state"),"");
+        boolean terminated="TERMINATED".equals(remote)||"terminated".equals(status)||"terminated".equals(exception);
+        boolean rejected="rejected".equals(status)||"rejected".equals(exception)
+            ||Set.of("refuse","reject","rejected").contains(remoteResult.toLowerCase(Locale.ROOT));
+        if(!terminated&&!rejected)return 0;
+        String generated=Objects.toString(application.get("generated_codes"),"").trim();
+        if(!hasValidCodes(generated))return 0;
+        Set<String> expected=new TreeSet<>(codes(generated));
+        var reservations=repo.jdbc().queryForList("""
+            select request_id,response::text as response
+              from plm_mold_code_reservation
+             where reservation_state='active'
+               and application_id=?
+             order by created_at,request_id for update
+            """,applicationId);
+        int released=0;
+        String reason=Objects.toString(application.get("exception_reason"),"").trim();
+        if(reason.isBlank())reason=terminated?"钉钉审批已撤回，释放未建档的模具编码预留":"钉钉审批已拒绝，释放未建档的模具编码预留";
+        for(var reservation:reservations) {
+            String requestId=Objects.toString(reservation.get("request_id"),"");
+            JsonNode response=repo.node(reservation.get("response"));
+            String reservedCodes=response.path("generatedCodes").asText("");
+            if(!hasValidCodes(reservedCodes)||!expected.equals(new TreeSet<>(codes(reservedCodes))))continue;
+            int releasedForRequest=0;
+            for(String code:expected) {
+                boolean catalog=Boolean.TRUE.equals(repo.jdbc().queryForObject(
+                    "select exists(select 1 from plm_product_mold_code where upper(btrim(mold_code))=? and deleted_flag=0)",
+                    Boolean.class,code));
+                boolean inventory=Boolean.TRUE.equals(repo.jdbc().queryForObject(
+                    "select exists(select 1 from plm_inventory where upper(btrim(inventory_code))=?)",
+                    Boolean.class,code));
+                if(catalog||inventory)continue;
+                releasedForRequest+=repo.jdbc().update("""
+                    update plm_mold_code_reservation_code set state='released'
+                     where request_id=? and upper(btrim(code_value))=? and state in ('active','conflict')
+                    """,requestId,code);
+            }
+            released+=releasedForRequest;
+            boolean stillActive=Boolean.TRUE.equals(repo.jdbc().queryForObject("""
+                select exists(select 1 from plm_mold_code_reservation_code
+                               where request_id=? and state in ('active','conflict'))
+                """,Boolean.class,requestId));
+            if(!stillActive) {
+                repo.jdbc().update("""
+                    update plm_mold_code_reservation
+                       set reservation_state='released',released_at=now(),released_by='dingtalk-sync',release_reason=?
+                     where request_id=? and reservation_state='active'
+                    """,reason,requestId);
+            }
+            if(releasedForRequest>0)repo.jdbc().update("""
+                insert into plm_mold_code_reservation_event(request_id,action,actor,reason)
+                values(?,'released','dingtalk-sync',?)
+                """,requestId,reason);
+        }
+        return released;
+    }
     /** Recheck the reserved context, without allocating any code or changing legacy fingerprints. */
     boolean validateV2(long applicationId,String generatedCodes,JsonNode plan,Map<String,Object> config) {
         if(plan==null||plan.path("codeRuleVersion").asInt()!=2)return false;
