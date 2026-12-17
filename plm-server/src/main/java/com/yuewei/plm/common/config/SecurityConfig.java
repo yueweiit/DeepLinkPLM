@@ -63,6 +63,7 @@ public class SecurityConfig {
                         "/api/v1/integrations/dingtalk/crm-skus/prepare",
                         "/api/v1/integrations/dingtalk/crm-skus/begin",
                         "/api/v1/integrations/dingtalk/crm-skus/finish",
+                        "/api/v1/integrations/dingtalk/erp-items/resolve",
                         "/api/v1/integrations/dingtalk/erp-items/reconcile",
                         "/api/v1/integrations/dingtalk/sync-records",
                         "/api/v1/integrations/dingtalk/sync-records/claim",

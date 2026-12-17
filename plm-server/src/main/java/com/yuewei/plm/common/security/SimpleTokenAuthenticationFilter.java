@@ -126,6 +126,7 @@ public class SimpleTokenAuthenticationFilter extends OncePerRequestFilter {
             || path.equals("/api/v1/integrations/dingtalk/crm-skus/prepare")
             || path.equals("/api/v1/integrations/dingtalk/crm-skus/begin")
             || path.equals("/api/v1/integrations/dingtalk/crm-skus/finish")
+            || path.equals("/api/v1/integrations/dingtalk/erp-items/resolve")
             || path.equals("/api/v1/integrations/dingtalk/erp-items/reconcile")
             || path.equals("/api/v1/integrations/dingtalk/sync-records")
             || path.equals("/api/v1/integrations/dingtalk/sync-records/claim")
