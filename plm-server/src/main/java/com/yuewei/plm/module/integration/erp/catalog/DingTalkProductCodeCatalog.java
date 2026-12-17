@@ -100,7 +100,9 @@ public class DingTalkProductCodeCatalog {
                 ? moldSource(code, coding.resolveProductLine(null, productId, null), productId)
                 : sources.findProductionItem(itemKind, code, productId).orElse(null);
         if (source == null || source.label().isBlank()) return waiting("等待 PLM 提供物料及对应手机码的工厂简称");
-        return item(source, productId);
+        var resolved = item(source, productId);
+        resolved.put("status", "ready");
+        return resolved;
     }
 
     private Map<String, Object> item(ErpCatalogSources.Source source, long productId) {

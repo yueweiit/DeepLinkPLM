@@ -216,6 +216,7 @@ class ErpCatalogPostgresTest {
         assertThat(connector.molds(approval, null, null)).singleElement().satisfies(item ->
                 assertThat(item).containsEntry("erpItemName", "基准机工厂简称").containsEntry("code", code));
         assertThat(connector.resolveErpItem(1, "mold", code))
+                .containsEntry("status", "ready")
                 .containsEntry("erpItemName", "基准机工厂简称").containsEntry("productGroupCode", "MBA10");
         assertThat(connector.resolveErpItem(1, "semi_finished", "NBA1020018501"))
                 .containsEntry("erpItemName", "SM A17 5G");
