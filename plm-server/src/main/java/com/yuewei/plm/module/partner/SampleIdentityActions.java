@@ -103,7 +103,9 @@ public class SampleIdentityActions {
   var candidate=colorTarget(basis);long targetId=number(candidate.get("identity_id"));if(targetId==0)targetId=id;
   if(targetId!=id)identities.requireVisible(targetId,false);
   if(targetId!=id)require(Boolean.TRUE.equals(input.get("confirmSameType"))&&number(input.get("targetIdentityId"))==targetId,"更正颜色后对应已有样品 "+text(candidate.get("code"))+"，请预览并明确确认归入该主码，不能自动合并");
-  var locks=new TreeSet<Long>(List.of(id,targetId));for(long lock:locks)identities.requireVisible(lock,true);var head=identities.requireVisible(id,true);store.check(head,number(input.get("version")));var batches=identities.visibleBatches(id,true);long all=store.jdbc.queryForObject("select count(*) from plm_partner_record where kind='sample' and deleted_flag=0 and sample_identity_id=?",Long.class,id);require(all==batches.size(),"还有未获授权的收样批次，不能更正整个样品的颜色");
+  var locks=new TreeSet<Long>(List.of(id,targetId));for(long lock:locks)identities.requireVisible(lock,true);var head=identities.requireVisible(id,true);store.check(head,number(input.get("version")));
+  require(!Boolean.TRUE.equals(head.get("salesManaged")),"该主码已有销售库存或在途调拨，请先核对销售关联，不能直接改色或并码");
+  var batches=identities.visibleBatches(id,true);long all=store.jdbc.queryForObject("select count(*) from plm_partner_record where kind='sample' and deleted_flag=0 and sample_identity_id=?",Long.class,id);require(all==batches.size(),"还有未获授权的收样批次，不能更正整个样品的颜色");
   if(targetId!=id)SampleIdentityKeys.compatible(map(identities.requireVisible(targetId,true).get("identityBasis")),basis);
   var change=new LinkedHashMap<String,Object>();change.put("before",Map.of("colorId",number(head.get("colorId")),"colorName",text(head.get("colorName"))));change.put("after",Map.of("colorId",color.id(),"colorName",color.name()));change.put("reason",reason);change.put("requestHash",hash);change.put("sourceIdentityId",id);change.put("targetIdentityId",targetId);change.put("inventoryChanged",false);
   String specification=String.join(" · ",List.of(text(head.get("phoneName")),color.name(),text(head.get("sampleVersion"))).stream().filter(v->!v.isEmpty()).toList());

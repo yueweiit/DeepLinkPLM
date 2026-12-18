@@ -110,7 +110,7 @@ public class SampleShipmentService {
  }
  @Transactional public Map<String,Object> action(long id,String action,Map<String,Object> input){
   boolean mx=mexico();if(mx){mexicoAccess();require(action.equals("receive"),"此账号仅能登记分配包裹的实际签收");}else domestic(true);
-  require(Set.of("dispatched","tracking","receive","loss","cancel","undo").contains(action),"寄样动作无效");var d=load(id,true);String key=eventKey(request(input)),hash=fingerprint(action,input);if(repeated(id,key,action,hash))return detail(id);store.check(d,number(input.get("version")));
+  require(Set.of("dispatched","tracking","receive","loss","cancel","undo").contains(action),"寄样动作无效");var d=load(id,true);require(!d.containsKey("crmTransferId")||action.equals("tracking"),"销售调拨由 CRM 接收部门签收");String key=eventKey(request(input)),hash=fingerprint(action,input);if(repeated(id,key,action,hash))return detail(id);store.check(d,number(input.get("version")));
   var facts=new LinkedHashMap<String,Object>();facts.put("requestHash",hash);facts.put("reason",text(input.get("reason")));facts.put("note",text(input.get("note")));
   if(!mx){store.requireFiles(id,input.get("refs"));facts.put("refs",store.canonicalFiles(id,input.get("refs")));}
   if(action.equals("cancel")){require("draft".equals(d.get("status")),"已实际发出的包裹不能作废物流事实，请核对实物签收或短少");facts.put("reason",required(input.get("reason"),"取消原因"));d.put("status","cancelled");}

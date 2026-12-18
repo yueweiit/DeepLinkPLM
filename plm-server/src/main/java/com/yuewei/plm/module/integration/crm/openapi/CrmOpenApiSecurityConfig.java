@@ -74,7 +74,8 @@ public class CrmOpenApiSecurityConfig {
                     """,properties.getServiceUserId());
                 if(users.size()!=1||Boolean.TRUE.equals(users.get(0).get("all_permissions"))||!Boolean.TRUE.equals(users.get(0).get("account_ready")))
                     throw new CrmApiException(401,"UNAUTHENTICATED","服务账号不可用或配置不符合最小权限要求");
-                if(properties.isWriteEnabled()&&properties.getScopes().contains("crm:schedule-dates:write")&&!Boolean.TRUE.equals(users.get(0).get("writer_ready")))
+                boolean scheduleRequest=r.getRequestURI().startsWith(r.getContextPath()+PREFIX+"/mold-schedules");
+                if(scheduleRequest&&properties.isWriteEnabled()&&properties.getScopes().contains("crm:schedule-dates:write")&&!Boolean.TRUE.equals(users.get(0).get("writer_ready")))
                     throw new CrmApiException(403,"FORBIDDEN","服务账号缺少日期填写职责");
                 var user=users.get(0);var actor=new CurrentUser(((Number)user.get("user_id")).longValue(),user.get("username").toString(),user.get("display_name").toString(),false);
                 CurrentUserContext.set(actor);

@@ -3,7 +3,7 @@ package com.yuewei.plm.module.partner;
 import java.util.*;
 import static com.yuewei.plm.module.partner.PartnerValues.*;
 
-/** Read projections of the original SP event ledger; no independent inventory state. */
+/** Combine local SP events with CRM custody for display. Local actions use SP positions only. */
 final class SampleIdentityQuery {
  private static final List<String> TOTALS=List.of("onhand","available","retained","damaged","borrowed","inTransit");
  private static final List<String> POSITION_TOTALS=List.of("good","retained","damaged","onhand","available");
@@ -35,7 +35,7 @@ final class SampleIdentityQuery {
   require(!input.containsKey("details")||input.get("details") instanceof Boolean,"详情开关无效");
   var filters=new LinkedHashMap<String,String>();
   for(var entry:map(input.get("filters")).entrySet()){
-   require(Set.of("domain","supplierCode","site","locationId","unlocated","keyword","receiptStatus","view").contains(entry.getKey()),"样品筛选字段无效");
+   require(Set.of("domain","supplierCode","site","locationId","unlocated","keyword","receiptStatus","view","salesDepartment").contains(entry.getKey()),"样品筛选字段无效");
    require(entry.getValue() instanceof String||entry.getValue() instanceof Number||entry.getValue() instanceof Boolean,"样品筛选值无效");filters.put(entry.getKey(),String.valueOf(entry.getValue()));
   }
   var ids=new LinkedHashSet<Long>();var keys=new LinkedHashSet<String>();
@@ -65,7 +65,7 @@ final class SampleIdentityQuery {
   String receiptStatus=text(query.getOrDefault("receiptStatus","active"));require(Set.of("active","voided","all").contains(receiptStatus),"收样登记筛选无效");
   String scopedBatch=mexico?"true":store.access.visibleSqlClause("partner","b.record_id");
   String batchScope=fullLedger?"true":scopedBatch;
-  if(!receiptStatus.equals("all")){String scope="b.kind='sample' and b.deleted_flag=0 and b.sample_identity_id=r.record_id and ("+batchScope+")";String any="exists(select 1 from plm_partner_record b where "+scope+")",active="exists(select 1 from plm_partner_record b where "+scope+" and "+SampleReceiptCorrections.activeSql("b")+")";where+=" and "+(receiptStatus.equals("active")?"(not "+any+" or "+active+")":any+" and not "+active);}
+  if(!receiptStatus.equals("all")){String scope="b.kind='sample' and b.deleted_flag=0 and b.sample_identity_id=r.record_id and ("+batchScope+")";String any="exists(select 1 from plm_partner_record b where "+scope+")",active="exists(select 1 from plm_partner_record b where "+scope+" and "+SampleReceiptCorrections.activeSql("b")+")";String sales="coalesce(r.data->>'salesManaged','false')='true'";where+=" and "+(receiptStatus.equals("active")?"(not "+any+" or "+active+" or "+sales+")":any+" and not "+active+" and not ("+sales+")");}
 
   if(!domain.isEmpty()){SampleDomains.validate(domain);where+=" and r.data->>'domain'=?";args.add(domain);}
   if(!supplier.isEmpty()){where+=" and coalesce(nullif(r.supplier_code,''),r.data->>'supplierCode')=?";args.add(supplier);}
@@ -103,12 +103,67 @@ final class SampleIdentityQuery {
   var byIdentity=new HashMap<Long,List<Map<String,Object>>>();for(var batch:batches)byIdentity.computeIfAbsent(number(batch.get("sample_identity_id")),k->new ArrayList<>()).add(batch);
   var result=new ArrayList<Map<String,Object>>();long locationId=number(query.get("locationId"));boolean unlocated="true".equals(query.get("unlocated"));String keyword=text(query.get("keyword")).toLowerCase(Locale.ROOT),groupKey=text(query.get("groupKey"));
   var corrections=new SampleReceiptCorrections(store);var referenced=details&&!mexico?corrections.referenceBlocks(batches.stream().map(b->number(b.get("id"))).toList()):Set.<Long>of();
+  String salesDepartment=text(query.get("salesDepartment"));
+  var sales=new HashMap<Long,List<Map<String,Object>>>();
+  var inbound=new HashMap<Long,Long>();
+  var loansByLot=new HashMap<Long,List<Map<String,Object>>>();
+  if(headers.values().stream().anyMatch(h->Boolean.TRUE.equals(h.get("salesManaged")))&&locationId==0&&!unlocated){
+   for(var lot:store.jdbc.queryForList("""
+       select l.identity_id,l.id as "lotId",l.site,l.bin,l.department,d.name as "departmentName",l.custodian,
+         l.available,l.damaged,l.borrowed,l.lost,l.available+l.damaged as onhand,l.details->>'orderNo' as "orderNo"
+       from plm_crm_sample_lot l join plm_crm_sample_department d on d.org=l.org and d.department=l.department
+       where l.received>0 and l.identity_id in (
+       """+ids+") order by l.id",batchArgs.toArray())){
+    if(!site.isEmpty()&&!site.equals(lot.get("site")))continue;
+    if(!salesDepartment.isEmpty()&&!lot.get("department").equals(salesDepartment))continue;
+    long identity=number(lot.remove("identity_id"));if(mexico||Boolean.TRUE.equals(headers.get(identity).get("ledgerReadOnly"))){lot.remove("orderNo");lot.remove("custodian");}
+    sales.computeIfAbsent(identity,k->new ArrayList<>()).add(lot);
+   }
+   // The unfiltered SP ledger already counts dispatches. Attribute them to a department only when filtered.
+   if(!salesDepartment.isEmpty()){
+    var transferArgs=new ArrayList<Object>(batchArgs);transferArgs.add(salesDepartment);
+    String destination="";
+    if(!site.isEmpty()){destination=" and site=?";transferArgs.add(site);}
+    for(var transfer:store.jdbc.queryForList("select identity_id,sum(remaining) as pending from plm_crm_sample_transfer where identity_id in ("+
+        ids+") and department=? and remaining>0"+destination+" group by identity_id",transferArgs.toArray()))
+     inbound.put(number(transfer.get("identity_id")),number(transfer.get("pending")));
+   }
+   if((query.containsKey("identityId")||details)&&!mexico&&!sales.isEmpty()){
+    String customerScope=store.access.hasPermission("customer:view")?store.access.visibleSqlClause("customer","c.customer_id"):"false";
+    for(var loan:store.jdbc.queryForList("""
+       select b.lot_id,b.qty,b.outstanding,b.due::text as due,b.details->>'actorName' as "actorName",
+              case when b.customer_id is null then b.details->>'person' when c.customer_id is not null and (
+       """+customerScope+"""
+              ) then b.details->>'customerName' else null end as borrower
+       from plm_crm_sample_loan b join plm_crm_sample_lot l on l.id=b.lot_id
+       left join plm_customer c on c.customer_id=b.customer_id and c.deleted_flag=0
+       where b.outstanding>0 and l.identity_id in (
+       """+ids+") order by b.due,b.id",batchArgs.toArray()))
+     loansByLot.computeIfAbsent(number(loan.remove("lot_id")),k->new ArrayList<>()).add(loan);
+   }
+  }
   for(var h:headers.values()){
    var memberBatches=byIdentity.getOrDefault(number(h.get("id")),List.of());
    if(fullLedger&&!memberBatches.isEmpty()&&memberBatches.stream().noneMatch(b->Boolean.TRUE.equals(b.get("scoped_batch"))))h.put("ledgerReadOnly",true);
    var row=project(h,memberBatches,files,directions,locations,site,mexico,locationId,unlocated);
    if(fullLedger&&!Boolean.TRUE.equals(row.get("ledgerReadOnly"))&&memberBatches.stream().anyMatch(b->!Boolean.TRUE.equals(b.get("scoped_batch"))))row.put("ledgerSharedStock",true);
    if(details&&!mexico&&!Boolean.TRUE.equals(row.get("ledgerReadOnly")))for(var batch:maps(row.get("batches"))){map(batch.get("balances")).put("positions",batch.get("positions"));corrections.enrich(batch,events.getOrDefault(number(batch.get("id")),List.of()),referenced.contains(number(batch.get("id"))));}
+   var lots=sales.getOrDefault(number(h.get("id")),List.of());
+   long pending=inbound.getOrDefault(number(h.get("id")),0L);
+   if(!salesDepartment.isEmpty()&&lots.isEmpty()&&pending==0)continue;
+   if(!lots.isEmpty()||pending>0){
+    if(Boolean.TRUE.equals(row.get("ledgerReadOnly")))for(var lot:lots){lot.remove("orderNo");lot.remove("custodian");}
+    else if(!mexico&&(query.containsKey("identityId")||details))
+     for(var lot:lots)lot.put("loans",loansByLot.getOrDefault(number(lot.get("lotId")),List.of()));
+    row.put("salesLots",lots);
+    var balances=map(row.get("balances"));row.put("localBalances",new LinkedHashMap<>(balances));
+    if(!salesDepartment.isEmpty()){
+     for(String key:TOTALS)balances.put(key,0L);
+     balances.put("inTransit",pending);
+     row.put("positions",List.of());row.put("loans",List.of());balances.put("positions",List.of());balances.put("loans",List.of());
+    }
+    for(var lot:lots)for(String key:List.of("onhand","available","damaged","borrowed"))increase(balances,key,number(lot.get(key)));
+   }
    if((mexico||!site.isEmpty()||locationId>0||unlocated)&&!hasStock(row))continue;
    if(!groupKey.isEmpty()&&!groupKey.equals(row.get("groupKey")))continue;
    if(!keyword.isEmpty()&&!search(row,keyword)&&!recordedSupplierNames.getOrDefault(number(h.get("id")),"").toLowerCase(Locale.ROOT).contains(keyword))continue;result.add(row);
@@ -126,7 +181,7 @@ final class SampleIdentityQuery {
    }
    if(locationId==0&&!unlocated){
     for(var loan:maps(balance.get("loans")))if(number(loan.get("outstanding"))>0&&(site.isEmpty()||site.equals(SampleLocations.at(loan,"location").site()))){var safe=new LinkedHashMap<String,Object>();for(String f:List.of("id","person","due","qty","outstanding","date"))if(loan.containsKey(f))safe.put(f,loan.get(f));safe.putAll(SampleLocations.at(loan,"location").view());safe.put("batchId",bid);safe.put("batchCode",batch.get("code"));loans.add(safe);increase(batchTotals,"borrowed",number(loan.get("outstanding")));}
-    for(var transit:maps(balance.get("transits")))if(number(transit.get("outstanding"))>0&&(site.isEmpty()||site.equals("MX")&&"mexico_outbound".equals(directions.get(number(transit.get("shipmentId"))))))increase(batchTotals,"inTransit",number(transit.get("outstanding")));
+    for(var transit:maps(balance.get("transits")))if(number(transit.get("outstanding"))>0&&inTransitAt(site,directions.get(number(transit.get("shipmentId")))))increase(batchTotals,"inTransit",number(transit.get("outstanding")));
    }
    boolean relevant=hasStock(Map.of("balances",batchTotals));if(relevant||site.isEmpty()&&locationId==0&&!unlocated)for(var f:files.getOrDefault(bid,List.of()))photos.putIfAbsent(number(f.get("id")),Map.of("id",f.get("id"),"name",f.get("name"),"type",f.get("type")));
    if((!fullLedger||Boolean.TRUE.equals(batch.get("scoped_batch")))&&(relevant||!mexico&&site.isEmpty()&&locationId==0&&!unlocated)){var b=restricted?new LinkedHashMap<String,Object>():decode(store.json,batch.get("data"));b.put("id",bid);b.put("code",batch.get("code"));b.put("version",batch.get("version"));if(!mexico){long received=number(batch.get("effective_received_qty"));b.put("effectiveReceivedQty",received);b.put("receiptStatus",received>0?"active":"voided");}b.put("balances",batchTotals);b.put("positions",batchPositions);localBatches.add(b);}
@@ -134,7 +189,7 @@ final class SampleIdentityQuery {
   }
   totals.put("positions",new ArrayList<>(positions.values()));totals.put("loans",loans);row.put("balances",totals);row.put("positions",totals.get("positions"));row.put("loans",loans);row.put("files",new ArrayList<>(photos.values()));
   row.put("batches",localBatches);if(!photos.isEmpty())row.put("photo",Map.of("sampleIdentityId",head.get("id"),"id",photos.keySet().iterator().next()));
-  if(mexico)row.put("site","MX");else{long received=batches.stream().mapToLong(batch->number(batch.get("effective_received_qty"))).sum();row.put("effectiveReceivedQty",received);row.put("receiptStatus",batches.isEmpty()||received>0?"active":"voided");}return row;
+  if(mexico)row.put("site","MX");else{long received=batches.stream().mapToLong(batch->number(batch.get("effective_received_qty"))).sum();row.put("effectiveReceivedQty",received);row.put("receiptStatus",batches.isEmpty()||received>0||Boolean.TRUE.equals(head.get("salesManaged"))?"active":"voided");}return row;
  }
 
  static Map<Long,Map<String,Object>> locations(PartnerStore store,boolean mexico){var result=new HashMap<Long,Map<String,Object>>();for(var loc:store.jdbc.queryForList("select record_id as id,name,site,data::text from plm_partner_record where kind='sample_location'"+(mexico?" and site='MX'":""))){var value=decode(store.json,loc.get("data"));for(String key:List.of("id","name","site"))value.put(key,loc.get(key));result.put(number(loc.get("id")),value);}return result;}
@@ -144,13 +199,25 @@ final class SampleIdentityQuery {
    var first=entry.getValue().get(0);var group=new LinkedHashMap<String,Object>();for(String key:List.of("name","catalogStyleId","catalogStyleCode","catalogStyleLabel","productId","supplierCode","supplierName","photo"))if(first.containsKey(key))group.put(key,first.get(key));
    group.put("groupKey",entry.getKey());group.put("sampleCount",entry.getValue().size());var phones=new HashSet<Long>();var colors=new HashSet<Long>();var unconfirmedColors=new HashSet<String>();var balances=zeros(TOTALS);var positions=new LinkedHashMap<String,Map<String,Object>>();
    for(var row:entry.getValue()){if(number(row.get("phoneModelId"))>0)phones.add(number(row.get("phoneModelId")));phones.addAll(phoneIds(row.get("phoneModelIds")));if(number(row.get("colorId"))>0)colors.add(number(row.get("colorId")));else if(row.get("colorName") instanceof String name&&!name.isBlank())unconfirmedColors.add(name);for(String key:TOTALS)increase(balances,key,number(map(row.get("balances")).get(key)));for(var p:maps(row.get("positions")))mergePosition(positions,p);if(!group.containsKey("photo")&&row.containsKey("photo"))group.put("photo",row.get("photo"));}
-   group.put("phoneCount",phones.size());group.put("colorCount",colors.size());group.put("unconfirmedColorCount",unconfirmedColors.size());balances.put("positions",new ArrayList<>(positions.values()));group.put("balances",balances);group.put("positions",new ArrayList<>(positions.values()));long cn=0,mx=0;for(var p:positions.values()){if("CN".equals(p.get("site")))cn=add(cn,number(p.get("onhand")));if("MX".equals(p.get("site")))mx=add(mx,number(p.get("onhand")));}if(!mexico){group.put("cnOnhand",cn);group.put("effectiveReceivedQty",entry.getValue().stream().mapToLong(row->number(row.get("effectiveReceivedQty"))).sum());group.put("receiptStatus",entry.getValue().stream().allMatch(row->"voided".equals(row.get("receiptStatus")))?"voided":"active");}group.put("mxOnhand",mx);result.add(group);
+   group.put("phoneCount",phones.size());group.put("colorCount",colors.size());group.put("unconfirmedColorCount",unconfirmedColors.size());balances.put("positions",new ArrayList<>(positions.values()));group.put("balances",balances);group.put("positions",new ArrayList<>(positions.values()));long cn=0,mx=0;
+   for(var row:entry.getValue())for(var lot:maps(row.get("salesLots"))){
+    if("CN".equals(lot.get("site")))cn=add(cn,number(lot.get("onhand")));
+    if("MX".equals(lot.get("site")))mx=add(mx,number(lot.get("onhand")));
+   }
+   for(var p:positions.values()){if("CN".equals(p.get("site")))cn=add(cn,number(p.get("onhand")));if("MX".equals(p.get("site")))mx=add(mx,number(p.get("onhand")));}if(!mexico){group.put("cnOnhand",cn);group.put("effectiveReceivedQty",entry.getValue().stream().mapToLong(row->number(row.get("effectiveReceivedQty"))).sum());group.put("receiptStatus",entry.getValue().stream().allMatch(row->"voided".equals(row.get("receiptStatus")))?"voided":"active");}group.put("mxOnhand",mx);result.add(group);
   }return result;
  }
  static String groupKey(Map<String,Object> head){String supplier=text(head.get("supplierCode"));long style=number(head.get("catalogStyleId")),product=number(head.get("productId"));return !supplier.isEmpty()&&style>0?"catalog:"+style+":"+supplier:!supplier.isEmpty()&&product>0?"product:"+product+":"+supplier:"identity:"+number(head.get("sampleIdentityId"));}
+ private static boolean inTransitAt(String site,String direction){
+  if(site.isEmpty())return true;
+  // Only sales handovers have a domestic destination. Other PLM shipments retain their original scope.
+  return ("CN".equals(site)&&"sales_handover".equals(direction))||("MX".equals(site)&&"mexico_outbound".equals(direction));
+ }
  private static boolean hasStock(Map<String,Object> row){var b=map(row.get("balances"));return number(b.get("onhand"))>0||number(b.get("borrowed"))>0||number(b.get("inTransit"))>0;}
  private static boolean unlocated(Map<String,Object> p){return number(p.get("locationId"))==0&&text(p.get("locationCode")).isEmpty();}
- private static boolean search(Map<String,Object> row,String keyword){for(String key:List.of("name","productName","sampleCode","code","specName","phoneName","colorName","supplierCode","supplierName","supplierShortName","supplierProfileShortName"))if(text(row.get(key)).toLowerCase(Locale.ROOT).contains(keyword))return true;for(var p:maps(row.get("positions")))if((text(p.get("name"))+" "+text(p.get("locationCode"))).toLowerCase(Locale.ROOT).contains(keyword))return true;return false;}
+ private static boolean search(Map<String,Object> row,String keyword){
+  for(var lot:maps(row.get("salesLots")))for(String key:List.of("departmentName","bin","custodian","orderNo"))if(text(lot.get(key)).toLowerCase(Locale.ROOT).contains(keyword))return true;
+  for(String key:List.of("name","productName","sampleCode","code","specName","phoneName","colorName","supplierCode","supplierName","supplierShortName","supplierProfileShortName"))if(text(row.get(key)).toLowerCase(Locale.ROOT).contains(keyword))return true;for(var p:maps(row.get("positions")))if((text(p.get("name"))+" "+text(p.get("locationCode"))).toLowerCase(Locale.ROOT).contains(keyword))return true;return false;}
  private static String marks(int size){return String.join(",",Collections.nCopies(size,"?"));}
  private static Map<String,Object> zeros(List<String> keys){var result=new LinkedHashMap<String,Object>();for(String key:keys)result.put(key,0L);return result;}
  private static void increase(Map<String,Object> value,String key,long amount){value.put(key,add(number(value.get(key)),amount));}

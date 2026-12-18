@@ -45,7 +45,7 @@ public class SampleIdentityRegistry {
  }
  private Map<String,Object> remember(Map<String,Object> h,String request,String eventKey,String hash){store.remember("sample_identity",request,number(h.get("id")));store.event(number(h.get("id")),"sample_identity_request",Map.of("requestHash",hash,"inventoryChanged",false),eventKey);return h;}
  private String phoneName(Map<String,Object> sample){var phones=maps(sample.get("phones"));if(phones.size()==1)return text(phones.get(0).getOrDefault("displayName",phones.get(0).get("modelName")));return text(map(map(sample.get("sourceSnapshot")).get("phone")).get("modelName"));}
- private SampleIdentityKeys.Evidence evidence(Map<String,Object> sample){
+ SampleIdentityKeys.Evidence evidence(Map<String,Object> sample){
   var canonical=new LinkedHashMap<>(sample);
   // Existing commercial specs retain their exact CP link; changing entry points never changes the type.
   if(text(sample.get("sourceType")).equals("partner")&&number(sample.get("specId"))>0){var rows=store.jdbc.queryForList("select data::text from plm_partner_spec where spec_id=? and deleted_flag=0",sample.get("specId"));if(rows.size()==1){var spec=decode(store.json,rows.get(0).get("data"));for(String field:List.of("catalogStyleId","catalogSpecKey","catalogConfigurationKey","colorId","colorName"))if(spec.containsKey(field))canonical.put(field,spec.get(field));var phones=phoneIds(spec.get("phoneModelIds"));if(phones.size()==1)canonical.put("phoneModelId",phones.get(0));if(number(canonical.get("catalogStyleId"))==0){var technical=new LinkedHashMap<String,Object>();for(String f:List.of("specification","material","configuration","phoneModelIds","supplierColors"))if(spec.containsKey(f))technical.put(f,spec.get(f));technical.put("sampleVersion",text(sample.get("sampleVersion")));canonical.put("catalogConfigurationKey",PartnerQualityRules.digest(store.json,technical));}}}
@@ -81,11 +81,16 @@ public class SampleIdentityRegistry {
    }
    if(Boolean.TRUE.equals(projected.get("ledgerSharedStock"))){
     var scoped=detail(id,false);
-    for(String field:List.of("balances","positions","loans","effectiveReceivedQty","receiptStatus"))scoped.put(field,projected.get(field));
+    for(String field:List.of("balances","positions","loans","effectiveReceivedQty","receiptStatus","salesLots","localBalances"))if(projected.containsKey(field))scoped.put(field,projected.get(field));
     return scoped;
    }
   }
-  if(SampleSiteAccess.mexico(store))return new SampleIdentityQuery(store,visible("r")).detail(id);var result=aggregate(id);new PartnerCatalogStyles(store).projectCurrent(List.of(result));return result;}
+  if(SampleSiteAccess.mexico(store))return new SampleIdentityQuery(store,visible("r")).detail(id);var result=aggregate(id);
+  if(Boolean.TRUE.equals(result.get("salesManaged"))){
+   var projected=new SampleIdentityQuery(store,visible("r")).detail(number(result.get("id")));
+   for(String key:List.of("balances","salesLots","localBalances"))if(projected.containsKey(key))result.put(key,projected.get(key));
+  }
+  new PartnerCatalogStyles(store).projectCurrent(List.of(result));return result;}
  private Map<String,Object> aggregate(long id){var locations=SampleIdentityQuery.locations(store,false);var h=requireVisible(id,false);if(number(h.get("redirectIdentityId"))>0){var target=aggregate(number(h.get("redirectIdentityId")));target.put("legacySampleCode",h.get("code"));target.put("redirectedFromIdentityId",id);return target;}var batches=visibleBatches(id,false);var totals=new LinkedHashMap<String,Object>();for(String key:List.of("onhand","available","retained","damaged","borrowed","inTransit"))totals.put(key,0L);var positions=new LinkedHashMap<String,Map<String,Object>>();var loans=new ArrayList<Map<String,Object>>();var files=new LinkedHashMap<Long,Map<String,Object>>();var visibleIds=new HashSet<Long>();
   for(var batch:batches){long bid=number(batch.get("id"));visibleIds.add(bid);var balances=map(batch.get("balances"));for(String key:totals.keySet())totals.put(key,add(number(totals.get(key)),number(balances.get(key))));for(var p:maps(balances.get("positions"))){p=SampleLocations.project(p,locations);var place=SampleLocations.position(p);var aggregate=positions.computeIfAbsent(place.key(),k->{var n=place.view();for(String f:List.of("good","retained","damaged","onhand","available"))n.put(f,0L);return n;});for(String f:List.of("good","retained","damaged","onhand","available"))aggregate.put(f,add(number(aggregate.get(f)),number(p.get(f))));}for(var loan:maps(balances.get("loans")))if(number(loan.get("outstanding"))>0){var l=new LinkedHashMap<>(loan);l.put("batchId",bid);l.put("batchCode",batch.get("code"));loans.add(l);}for(var file:maps(batch.get("files")))files.putIfAbsent(number(file.get("id")),file);}
   var active=positions.values().stream().filter(p->number(p.get("onhand"))!=0).toList();totals.put("positions",active);totals.put("loans",loans);long received=batches.stream().mapToLong(batch->number(batch.get("effectiveReceivedQty"))).sum();h.put("effectiveReceivedQty",received);h.put("receiptStatus",batches.isEmpty()||received>0?"active":"voided");h.put("balances",totals);h.put("positions",active);h.put("loans",loans);h.put("batches",batches);h.put("files",new ArrayList<>(files.values()));h.put("events",store.events(id).stream().filter(e->{var d=map(e.get("data"));return (!d.containsKey("batchId")||visibleIds.contains(number(d.get("batchId"))))&&maps(d.get("allocations")).stream().allMatch(a->visibleIds.contains(number(a.get("batchId"))));}).toList());return h;

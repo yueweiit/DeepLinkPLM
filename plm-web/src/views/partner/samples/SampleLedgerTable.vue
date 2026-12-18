@@ -43,8 +43,10 @@ const groups=computed(()=>{
 })
 function inStock(sample:SampleIdentity,site:'CN'|'MX'){
   const positions=sample.positions ?? sample.balances.positions
+  const sales=(sample.salesLots||[]).filter(lot=>lot.site===site).reduce((sum,lot)=>sum+lot.available+lot.damaged,0)
+  if(!positions?.length&&sample.salesLots?.length)return sales.toLocaleString()
   if(!positions?.length || positions.some(p=>!p.site && p.onhand>0))return sample.balances.onhand===0?'0':'—'
-  return positions.reduce((sum,p)=>sum+(p.site===site?p.onhand:0),0).toLocaleString()
+  return positions.reduce((sum,p)=>sum+(p.site===site?p.onhand:0),sales).toLocaleString()
 }
 
 </script>

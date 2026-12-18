@@ -32,6 +32,7 @@ public class PartnerStore {
   access.requireDomesticView();access.requirePermission(Set.of("sample","sample_identity","sample_shipment").contains(kind)?"samples:write":kind.equals("listing")?"partner:listing":"partner:write");
   return insert(kind,name,codePrefix);
  }
+ long createSalesIdentity(String name){return insert("sample_identity",name,prefix("sample_identity"));}
  long createSampleLocation(String name){return insert("sample_location",name,prefix("sample_location"));}
  Map<String,Object> loadSampleWarehouse(long id,boolean lock){
   if(!SampleSiteAccess.mexico(this))return load(id,"sample",lock);

@@ -1,5 +1,7 @@
 import request,{unwrapResponse,authorizedPreviewOptions} from '../request'
 import type {SampleCandidates,SampleIdentity,SamplePage,SampleResolution,SampleShipment,SampleShipmentInput,SampleLocationOption,SampleLocationInputData,SampleLocationMoveResult,SampleSupplierOption,SampleLocationReference} from '@/types/sampleManagement'
+export const sampleSalesDepartments=async()=>unwrapResponse<{id:string;name:string}[]>(await request.get('/sample-identities/sales-departments',{suppressErrorToast:true}))
+export const dispatchSalesSamples=async(data:Record<string,unknown>)=>unwrapResponse<{transfers:number[]}>(await request.post('/sample-identities/sales-transfers',data))
 export const sampleIdentities=async(params:Record<string,unknown>={})=>unwrapResponse<SamplePage<SampleIdentity>>(await request.get('/sample-identities',{params}))
 export interface SampleIdentityQueryInput {filters?:Record<string,unknown>;groupKeys?:string[];ids?:number[];details?:boolean}
 export const querySampleIdentities=async(data:SampleIdentityQueryInput)=>unwrapResponse<{content:SampleIdentity[];totalElements:number}>(await request.post('/sample-identities/query',data,{suppressErrorToast:true}))

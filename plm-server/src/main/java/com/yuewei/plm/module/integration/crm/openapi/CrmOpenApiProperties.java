@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 public class CrmOpenApiProperties {
     private boolean enabled=false;
     private boolean writeEnabled=false;
+    private boolean samplesEnabled=false;
+    private String sampleOrganization="";
     private String subjectId="crm";
     private long serviceUserId;
     private List<String> tokenDigests=List.of();
@@ -19,6 +21,6 @@ public class CrmOpenApiProperties {
     public boolean configured(){return enabled&&serviceUserId>0&&subjectId!=null&&!subjectId.isBlank()
         &&signingSecret!=null&&signingSecret.length()>=32&&tokenDigests!=null&&!tokenDigests.isEmpty()
         &&tokenDigests.stream().allMatch(s->s!=null&&s.matches("[a-fA-F0-9]{64}"))
-        &&scopes!=null&&!scopes.isEmpty()&&java.util.Set.of("crm:mold-schedule:read","crm:phone-model:read","crm:schedule-dates:write").containsAll(scopes)
+        &&scopes!=null&&!scopes.isEmpty()&&java.util.Set.of("crm:mold-schedule:read","crm:phone-model:read","crm:schedule-dates:write","crm:samples:read","crm:samples:write").containsAll(scopes)
         &&changeRetentionDays>=1&&idempotencyRetentionDays>=7;}
 }

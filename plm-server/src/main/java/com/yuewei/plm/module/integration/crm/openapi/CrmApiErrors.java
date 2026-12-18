@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE)
-@RestControllerAdvice(assignableTypes=CrmOpenApiController.class)
+@RestControllerAdvice(assignableTypes={CrmOpenApiController.class,CrmSampleController.class})
 public class CrmApiErrors {
     public static Map<String,Object> body(CrmApiException e,String requestId){return Map.of("error",Map.of("code",e.code(),"message",e.getMessage(),"fields",List.of()),"requestId",requestId);}
     @ExceptionHandler(CrmApiException.class)

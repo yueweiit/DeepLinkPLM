@@ -67,15 +67,16 @@ public final class SampleLedger {
  private static void apply(State s,long eventId,String action,Map<String,Object> d,int sign){
   if(action.equals("undo")){
    long target=number(d.get("targetEventId"));require(sign==1&&!s.undone.contains(target),"不能重复冲正");var original=s.originals.get(target);require(original!=null,"原流转不存在");
+   require(!"crm_receive".equals(original.get("action")),"销售调拨须由原调拨单核对");
    require(!"receipt_correction".equals(original.get("action")),"收样更正请通过改数量或删除登记办理");
    if(Set.of("receive","opening").contains(text(original.get("action"))))require(s.receiptQuantities.getOrDefault(target,0L)==number(map(original.get("data")).get("qty")),"收样数量已更正，请通过删除登记撤销当前有效数量");
    apply(s,target,text(original.get("action")),map(original.get("data")),-1);s.undone.add(target);return;
   }
   if(sign==1&&eventId>0)s.originals.put(eventId,Map.of("action",action,"data",new LinkedHashMap<>(d)));
   long q=number(d.get("qty"))*sign;var from=SampleLocations.at(d,"location");String condition=text(d.getOrDefault("condition","good"));
-  if(Set.of("dispatch_receive","dispatch_loss").contains(action)){
+  if(Set.of("dispatch_receive","dispatch_loss","crm_receive").contains(action)){
    var transit=s.transits.get(number(d.get("dispatchEventId")));require(transit!=null,"原寄样在途记录不存在");transit.put("outstanding",number(transit.get("outstanding"))-q);
-   if(action.equals("dispatch_receive")){long good=number(d.get("goodQty"))*sign,damaged=number(d.get("damagedQty"))*sign;var target=s.pos(from);target[0]+=good;target[2]+=damaged;transit.put("receivedGood",number(transit.get("receivedGood"))+good);transit.put("receivedDamaged",number(transit.get("receivedDamaged"))+damaged);}
+   if(!action.equals("dispatch_loss")){long good=number(d.get("goodQty"))*sign,damaged=number(d.get("damagedQty"))*sign;if(action.equals("dispatch_receive")){var target=s.pos(from);target[0]+=good;target[2]+=damaged;}transit.put("receivedGood",number(transit.get("receivedGood"))+good);transit.put("receivedDamaged",number(transit.get("receivedDamaged"))+damaged);}
    else transit.put("confirmedLoss",number(transit.get("confirmedLoss"))+q);return;
   }
   long[] p=s.pos(from);

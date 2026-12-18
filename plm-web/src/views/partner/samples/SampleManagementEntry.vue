@@ -8,6 +8,8 @@ import {useUserStore} from '@/stores/user'
 import {sampleIdentities,sampleIdentity,sampleIdentityOptions,querySampleIdentities} from '@/api/modules/sampleManagement'
 import type {SampleIdentity,SampleLabel,SamplePage,SampleSupplierOption,SampleLocationSite,SampleLocationOption} from '@/types/sampleManagement'
 import PartnerWorkspace from '../PartnerWorkspace.vue'
+import SampleSalesTransfer from './SampleSalesTransfer.vue'
+import * as sampleApi from '@/api/modules/sampleManagement'
 import SampleLedgerTable from './SampleLedgerTable.vue'
 import PartnerFiles from '../PartnerFiles.vue'
 import CatalogCurrentInfo from '../catalog/CatalogCurrentInfo.vue'
@@ -35,7 +37,13 @@ const receiptAction=ref<'correct_receipt'|'void_receipt'>(),receiptRows=ref<Samp
 const filtersOpen=ref(true)
 const ledgerTable=ref<InstanceType<typeof SampleLedgerTable>>()
 const pageSizes=[50,200,1000,2000],pageSize=ref(50),customSizeOpen=ref(false),sizeDraft=ref('50'),sizeError=ref(false)
-const filterCount=computed(()=>Number(Boolean(supplierCode.value))+Number(Boolean(site.value&&!localOnly.value))+Number(Boolean(locationId.value))+Number(unlocated.value)+Number(!localOnly.value&&receiptStatus.value!=='active'))
+const salesDepartment=ref(''),salesDepartments=ref<{id:string;name:string}[]>([]),salesSelection=ref<SampleIdentity[]>([])
+watch([()=>user.token,()=>user.profile?.userId,localOnly],async([token,,mx],_,cleanup)=>{
+ let live=true;cleanup(()=>{live=false});salesDepartments.value=[];salesDepartment.value=''
+ if(!token||mx)return
+ try{const rows=await sampleApi.sampleSalesDepartments();if(live&&Array.isArray(rows))salesDepartments.value=rows}catch{/* Local ledgers remain usable offline. */}
+},{immediate:true})
+const filterCount=computed(()=>Number(Boolean(salesDepartment.value))+Number(Boolean(supplierCode.value))+Number(Boolean(site.value&&!localOnly.value))+Number(Boolean(locationId.value))+Number(unlocated.value)+Number(!localOnly.value&&receiptStatus.value!=='active'))
 function correctReceipt(action:'correct_receipt'|'void_receipt',rows:SampleIdentity[]){if(!canWrite.value)return;receiptRows.value=rows;receiptAction.value=action}
 async function receiptSaved(ids:number[]){receiptAction.value=undefined;for(const id of ids)selected.value.delete(id);await load();if(detail.value)await loadDetail();ElMessage.success(uiText('收样登记已更新，原始记录和附件保留'))}
 function correctCustodian(){if(!canWrite.value||!selected.value.size)return;custodianCorrectionOpen.value=true}
@@ -71,8 +79,8 @@ const exporting=ref(false),exportError=ref(''),detailExportId=ref<number>(),expo
 let epoch=0,detailEpoch=0,exportEpoch=0,disposed=false
 const canWrite=computed(()=>!localOnly.value&&user.hasPermission('samples:write'))
 const actionsDisabled=computed(()=>!selected.value.size||selecting.value||loading.value)
-const writesDisabled=computed(()=>actionsDisabled.value||[...selected.value.values()].some(row=>row.ledgerReadOnly||row.receiptStatus==='voided'))
-const detailWritable=computed(()=>detail.value&&!detail.value.ledgerReadOnly&&detail.value.receiptStatus!=='voided')
+const writesDisabled=computed(()=>actionsDisabled.value||[...selected.value.values()].some(row=>row.ledgerReadOnly||row.receiptStatus==='voided'||!!row.salesLots?.length&&!row.batches?.length))
+const detailWritable=computed(()=>detail.value&&!detail.value.ledgerReadOnly&&detail.value.receiptStatus!=='voided'&&(!detail.value.salesLots?.length||!!detail.value.batches?.length))
 const canCorrectColor=computed(()=>canWrite.value&&(user.permissions.includes('*')||user.profile?.canMaintainEngineeringData===true))
 const scopes=[{key:'partner',label:'合作产品'},{key:'research',label:'新品研发'},{key:'model',label:'型号研发'}] as const
 const receiptLabel=computed(()=>domain.value==='model'?'登记型号收样':domain.value==='research'?'登记研发收样':'其他来源收样')
@@ -80,7 +88,7 @@ const correctionColor=(data:Record<string,unknown>|undefined,key:string)=>String
 const quantity=(value:number|undefined)=>value==null?'—':new Intl.NumberFormat('zh-CN').format(value)
 const positions=(row:SampleIdentity)=>(row.positions||row.balances.positions||[]).filter(p=>p.onhand>0&&(!localOnly.value||p.site!=='CN'))
 
-function filters(){return {view:"ledger",domain:domain.value||undefined,keyword:appliedKeyword.value||undefined,supplierCode:supplierCode.value||undefined,site:localOnly.value?'MX':site.value||undefined,locationId:locationId.value,unlocated:unlocated.value||undefined,receiptStatus:receiptStatus.value}}
+function filters(){return {view:"ledger",salesDepartment:salesDepartment.value||undefined,domain:domain.value||undefined,keyword:appliedKeyword.value||undefined,supplierCode:supplierCode.value||undefined,site:localOnly.value?'MX':site.value||undefined,locationId:locationId.value,unlocated:unlocated.value||undefined,receiptStatus:receiptStatus.value}}
 async function load(){
  const ticket=++epoch
  if(legacy.value||mode.value!=='identities'||!user.token){loading.value=false;return}
@@ -199,7 +207,7 @@ watch([()=>route.path,()=>route.query.domain,()=>route.query.supplierCode],()=>{
  site.value=localOnly.value?'MX':'';locationId.value=undefined;unlocated.value=false;receiptStatus.value='active'
 },{flush:'sync'})
 watch(mode,value=>{if(value==='identities')filtersOpen.value=true})
-watch([()=>route.path,domain,legacy,mode,localOnly,appliedKeyword,supplierCode,site,locationId,unlocated,receiptStatus,()=>user.token,()=>user.profile?.userId],()=>{
+watch([()=>route.path,domain,legacy,mode,localOnly,appliedKeyword,supplierCode,salesDepartment,site,locationId,unlocated,receiptStatus,()=>user.token,()=>user.profile?.userId],()=>{
  clearSelection();data.value=undefined;page.value=1;void load()
 },{immediate:true})
 watch([()=>route.path,()=>route.query.identityId,legacy,()=>user.token,()=>user.profile?.userId],()=>{
@@ -249,6 +257,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
       <label class="filter-field"><span>{{uiText('供应商')}}</span><el-select v-model="supplierCode" clearable filterable :loading="loadingSuppliers" :placeholder="uiText('全部供应商')" :aria-label="uiText('供应商筛选')" :filter-method="filterSuppliers" @visible-change="supplierDropdown">
         <el-option v-for="s in filteredSuppliers" :key="s.supplierCode" :value="s.supplierCode" :label="s.supplierProfileShortName||s.supplierName||s.supplierCode" :title="s.supplierName"/>
       </el-select></label>
+      <label v-if="salesDepartments.length" class="filter-field"><span>{{uiText('销售部门')}}</span><el-select v-model="salesDepartment" clearable filterable><el-option v-for="d in salesDepartments" :key="d.id" :value="d.id" :label="d.name"/></el-select></label>
       <label v-if="!localOnly" class="filter-field"><span>{{uiText('站点')}}</span><el-select v-model="site" clearable :placeholder="uiText('全部站点')" :aria-label="uiText('站点筛选')">
         <el-option v-for="s in sampleLocationSites" :key="s.value" :value="s.value" :label="uiText(s.label)"/>
       </el-select></label>
@@ -260,7 +269,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
         <el-option :label="uiText('有效登记')" value="active"/><el-option :label="uiText('已删除登记')" value="voided"/><el-option :label="uiText('全部登记')" value="all"/>
       </el-select></label>
       <el-checkbox v-model="unlocated">{{uiText('未设库位')}}</el-checkbox>
-      <el-button size="small" @click="supplierCode='';site=localOnly?'MX':'';locationId=undefined;unlocated=false;receiptStatus='active'">{{uiText('重置')}}</el-button>
+      <el-button size="small" @click="supplierCode='';salesDepartment='';site=localOnly?'MX':'';locationId=undefined;unlocated=false;receiptStatus='active'">{{uiText('重置')}}</el-button>
       <el-button size="small" @click="load">{{uiText('刷新')}}</el-button>
       <el-alert v-if="optionsError||locationOptions.error.value" :title="optionsError||locationOptions.error.value" type="error" :closable="false"><el-button link @click="retryOptions">{{uiText('重试')}}</el-button></el-alert>
     </div>
@@ -272,6 +281,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
       </div>
       <div v-if="canWrite" class="action-group">
         <el-button :disabled="writesDisabled" size="small" @click="correctCustodian">{{uiText('批量更正保管人')}}</el-button>
+        <el-button v-if="salesDepartments.length" :disabled="writesDisabled" size="small" @click="salesSelection=[...selected.values()]">{{uiText('调拨给销售部门')}}</el-button>
         <el-button :disabled="writesDisabled" size="small" @click="sendSelected">{{uiText('发往墨西哥')}}</el-button>
         <el-button :disabled="writesDisabled" size="small" @click="beginBulk('loan')">{{uiText('借出')}}</el-button>
         <el-button :disabled="writesDisabled" size="small" @click="beginBulk('return')">{{uiText('归还')}}</el-button>
@@ -304,20 +314,26 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
       <span v-if="sizeError" class="size-error" role="alert">{{uiText('请输入 1 至 2000 的整数')}}</span>
     </footer>
   </section>
+  <SampleSalesTransfer v-if="salesSelection.length" :samples="salesSelection" :departments="salesDepartments" @close="salesSelection=[]" @saved="salesSelection=[];bulkSaved()"/>
   <el-drawer :model-value="!!route.query.identityId" :title="uiText('样品详情')" size="min(480px,100vw)" @close="closeDetail">
     <div v-loading="detailLoading" class="identity-detail">
       <el-alert v-if="detailError" :title="detailError" type="error" :closable="false"><el-button link @click="loadDetail">{{uiText('重试')}}</el-button></el-alert>
       <template v-if="detail">
         <h2>{{detail.productName||detail.name}}</h2><span class="detail-code">{{detail.sampleCode}}</span>
         <dl><dt>{{uiText('适用型号')}}</dt><dd>{{detail.phoneName||detail.specName||'—'}}</dd><dt>{{uiText('颜色')}}</dt><dd>{{[detail.colorName,detail.sampleVersion].filter(Boolean).join(' · ')||'—'}}</dd><dt>{{uiText('供应商')}}</dt><dd :title="detail.supplierName">{{detail.supplierProfileShortName||detail.supplierName||detail.supplierCode||uiText('待核对')}}</dd></dl>
-        <h3>{{uiText('库存与位置')}}</h3>
+        <template v-if="detail.salesLots?.length">
+          <h3>{{uiText('销售部门库存')}}</h3>
+          <article v-for="lot in detail.salesLots" :key="lot.lotId" class="batch-row"><span>{{lot.departmentName}} · {{lot.site}} · {{lot.bin}}<small>{{lot.custodian}} {{lot.orderNo}}</small><small>{{uiText('可用 ')}}{{lot.available}} · {{uiText('借出 ')}}{{lot.borrowed}} · {{uiText('损坏')}} {{lot.damaged}} · {{uiText('损失')}} {{lot.lost}}</small><small v-for="(loan,i) in lot.loans" :key="i">{{loan.borrower||'—'}} · {{loan.outstanding}} · {{uiText('预计归还')}} {{loan.due}} · {{loan.actorName}}</small></span></article>
+        </template>
+        <h3>{{uiText(detail.salesLots?.length?'本地库存与位置':'库存与位置')}}</h3>
+        <el-button v-if="canWrite&&detailWritable&&salesDepartments.length" :disabled="!(detail.localBalances||detail.balances).available" size="small" @click="salesSelection=[detail]">{{uiText('调拨给销售部门')}}</el-button>
         <table class="positions"><thead><tr><th>{{uiText('站点')}}</th><th>{{uiText('库位')}}</th><th>{{uiText('在库')}}</th></tr></thead>
           <tbody><tr v-for="p in positions(detail)" :key="samplePositionKey(p)"><td>{{p.site==='CN'?uiText('中国'):p.site==='MX'?uiText('墨西哥'):'—'}}</td><td>{{sampleLocationLabel(p)}}</td><td>{{quantity(p.onhand)}}</td></tr></tbody>
         </table>
-        <p v-if="!positions(detail).length">{{uiText('当前没有在库实物。')}}</p>
-        <div class="identity-summary"><span>{{uiText('可用 ')}}{{detail.balances.available}}</span><span>{{uiText('借出 ')}}{{detail.balances.borrowed}}</span><span>{{uiText('在途 ')}}{{quantity(detail.balances.inTransit)}}</span></div>
+        <p v-if="!positions(detail).length">{{uiText(detail.salesLots?.length?'本地暂无可办理的库存':'当前没有在库实物。')}}</p>
+        <div class="identity-summary"><span>{{uiText('可用 ')}}{{(detail.localBalances||detail.balances).available}}</span><span>{{uiText('借出 ')}}{{(detail.localBalances||detail.balances).borrowed}}</span><span>{{uiText('在途 ')}}{{quantity(detail.balances.inTransit)}}</span></div>
         <div class="detail-actions">
-          <el-button v-if="access.canWrite&&detailWritable" type="primary" size="small" :disabled="!detail.balances.onhand" @click="setLocations([detail])">{{uiText('设置位置')}}</el-button>
+          <el-button v-if="access.canWrite&&detailWritable" type="primary" size="small" :disabled="!(detail.localBalances||detail.balances).onhand" @click="setLocations([detail])">{{uiText('设置位置')}}</el-button>
           <div class="commands">
             <button @click="print([detail])">{{uiText('打印／补打二维码标签')}}</button>
             <button :disabled="exporting" @click="exportLabels(detail)">{{uiText('导出标签')}}</button>
