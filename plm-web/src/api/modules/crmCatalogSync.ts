@@ -45,7 +45,7 @@ export interface CrmSyncOptions extends CrmSyncStatus {
   skus: { sku: CrmSyncSku; molds: CrmSyncMold[]; linkedMoldSetIds: number[]; inContext: boolean }[]
   mappings: CrmSyncMapping[]
 }
-export interface CrmDictionaryOption { id: string; name: string; active?: boolean }
+export interface CrmDictionaryOption { id: string; name: string; code?: string; active?: boolean }
 export type CrmOrderMode = 'NO_PRINT' | 'PC_PRINT' | 'PC_PRINT_X2' | 'TWO_IN_ONE' | 'THREE_IN_ONE'
 export interface CrmSpecField {
   id: string
@@ -60,6 +60,12 @@ export interface CrmDictionary extends CrmDictionaryOption {
   revision?: number
   fields?: CrmSpecField[]
   options?: CrmDictionaryOption[]
+  masterSource?: string
+  codingMode?: string
+  codingRuleId?: string
+  codeBindings?: Record<string, string>
+  parts?: { id: string; source: string; codeGroupId?: string; fieldId?: string; literal?: string }[]
+  separator?: string
   legacyPhone?: boolean
   hasVersion?: boolean
   legacyCombo?: boolean

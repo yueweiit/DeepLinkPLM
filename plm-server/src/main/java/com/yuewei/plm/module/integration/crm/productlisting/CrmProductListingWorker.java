@@ -85,16 +85,18 @@ public class CrmProductListingWorker {
                 if(!renew(id,token))return;
                 try {
                     var receipt=client.upsertSku(delivery,crmId,sku);
-                    skuResult(id,token,skuId,"synced",externalId(receipt.crmSkuId()),receipt.listed(),"","");
+                    skuResult(id,token,skuId,number(sku.get("specId")),"synced",externalId(receipt.crmSkuId()),receipt.itemCode(),receipt.listed(),"","");
                 } catch(RuntimeException e) {
                     boolean transientFailure=!(e instanceof CrmProductListingClient.DeliveryException d)||d.retryable();retry|=transientFailure;
-                    skuResult(id,token,skuId,"failed",null,false,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED",deliveryMessage(e));
+                    String errorCode=e instanceof ReceiptWritebackException?"LOCAL_RECEIPT_CONFLICT":transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED";
+                    skuResult(id,token,skuId,number(sku.get("specId")),"failed",null,"",false,errorCode,deliveryMessage(e));
                 }
             }
             finish(id,token,retry);
         } catch(RuntimeException e) {
             boolean transientFailure=!(e instanceof CrmProductListingClient.DeliveryException d)||d.retryable();
-            fail(id,token,transientFailure,transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED",deliveryMessage(e));
+            String errorCode=e instanceof ReceiptWritebackException?"LOCAL_RECEIPT_CONFLICT":transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED";
+            fail(id,token,transientFailure,errorCode,deliveryMessage(e));
         }
     }
 
@@ -159,7 +161,7 @@ public class CrmProductListingWorker {
                 long skuId = number(sku.get("internalSkuId"));
                 var remote = receipt.skus().get(skuId);
                 if(remote==null) continue;
-                skuResult(id,token,skuId,"synced",externalId(remote.crmSkuId()),listed,"","");
+                skuResult(id,token,skuId,number(sku.get("specId")),"synced",externalId(remote.crmSkuId()),remote.itemCode(),listed,"","");
                 publishedSkus.put(Long.toString(skuId),Map.of("phoneModelId",number(sku.get("phoneModelId")),
                         "modelName",text(sku.get("phoneModelName")),"phoneModelCode",text(sku.get("phoneModelCode")),
                         "color",text(sku.get("color"))));
@@ -184,8 +186,34 @@ public class CrmProductListingWorker {
     private static String deliveryMessage(RuntimeException failure) {
         return failure instanceof CrmProductListingClient.DeliveryException ? failure.getMessage() : "CRM 未确认接收，请核对或重试";
     }
-    private void skuResult(long id,String token,long sku,String status,String remote,boolean listed,String code,String message) {
+    private void skuResult(long id,String token,long sku,long specId,String status,String remote,String itemCode,boolean listed,String code,String message) {
+        tx.executeWithoutResult(transaction -> saveSkuResult(id,token,sku,specId,status,remote,itemCode,listed,code,message));
+    }
+    private void saveSkuResult(long id,String token,long sku,long specId,String status,String remote,String itemCode,boolean listed,String code,String message) {
         jdbc.update("update plm_crm_listing_sku set status=?,crm_sku_id=coalesce(?,crm_sku_id),listing_status=case when ? then 'listed' else listing_status end,error_code=?,error_message=?,updated_at=now() where task_id=? and internal_sku_id=? and exists(select 1 from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')",status,remote,listed,code,message,id,sku,id,token);
+        if("synced".equals(status)&&itemCode!=null&&!itemCode.isBlank()) {
+            boolean occupied=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where code=? and spec_id<>? and deleted_flag=0)",Boolean.class,itemCode,specId));
+            if(occupied)throw new ReceiptWritebackException("CRM 返回货号已被其他合作规格占用："+itemCode);
+            int saved=jdbc.update("""
+                    update plm_partner_spec set code=?,data=jsonb_set(coalesce(data,'{}'::jsonb),'{code}',to_jsonb(?::text),true)
+                    where spec_id=? and deleted_flag=0 and data->>'internalSkuId'=?
+                      and record_id=(select product_id from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')
+                    """,itemCode,itemCode,specId,Long.toString(sku),id,token);
+            if(saved!=1)throw new ReceiptWritebackException("CRM 货号已确认，但 PLM 合作规格关联已变化，请核对规格记录");
+            int projected=jdbc.update("""
+                    update plm_partner_record product
+                    set data=jsonb_set(product.data,'{specs}',(
+                        select jsonb_agg(case when value->>'id'=? then jsonb_set(value,'{code}',to_jsonb(?::text),true) else value end order by ordinal)
+                        from jsonb_array_elements(coalesce(product.data->'specs','[]'::jsonb)) with ordinality as rows(value,ordinal)
+                    ),true)
+                    where product.record_id=(select product_id from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')
+                      and exists(select 1 from jsonb_array_elements(coalesce(product.data->'specs','[]'::jsonb)) spec where spec->>'id'=?)
+                    """,Long.toString(specId),itemCode,id,token,Long.toString(specId));
+            if(projected!=1)throw new ReceiptWritebackException("CRM 货号已确认，但合作商品规格清单已变化，请核对");
+        }
+    }
+    private static final class ReceiptWritebackException extends CrmProductListingClient.DeliveryException {
+        private ReceiptWritebackException(String message){super(false,message);}
     }
     private void sourceChanged(long id,String token) {
         fail(id,token,false,"SOURCE_CHANGED","资料或质检依据已变化，请重新确认");

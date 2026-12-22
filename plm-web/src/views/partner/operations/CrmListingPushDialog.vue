@@ -73,7 +73,7 @@ async function retry(option:CrmListingPushOptions){
     <CrmListingPublicationForm v-if="!readonly && formReady && canConfigure(option)"
       :option="option" :dictionaries="dictionaries" :linked="targets[option.listingId]" :saving="saving"
       @change="publications[option.listingId]=$event" />
-    <div v-if="readonly" class="crm-sync-rows"><div v-for="sku in option.sync.skus" :key="sku.internalSkuId" class="crm-sync-row"><span>{{option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.skuCode||sku.internalSkuId}}</span><span>{{sku.status==='synced'?'已同步 CRM':sku.status==='failed'?'推送失败':'等待推送'}}</span><span>{{listingLabels[sku.listingStatus]||'未上架'}}</span><small v-if="sku.errorMessage" class="crm-error">{{sku.errorMessage}}</small></div></div>
+    <div v-if="readonly" class="crm-sync-rows"><div v-for="sku in option.sync.skus" :key="sku.internalSkuId" class="crm-sync-row"><span>{{option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.skuCode||sku.internalSkuId}}<small v-if="sku.status==='synced'&&option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode&&!option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode?.startsWith('PS-')">CRM 货号 {{option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode}}</small></span><span>{{sku.status==='synced'?'已同步 CRM':sku.status==='failed'?'推送失败':'等待推送'}}</span><span>{{listingLabels[sku.listingStatus]||'未上架'}}</span><small v-if="sku.errorMessage" class="crm-error">{{sku.errorMessage}}</small></div></div>
     <el-button v-if="readonly&&['failed','partial'].includes(option.sync.status)" :icon="Refresh" :disabled="!option.canSubmit||saving" @click="retry(option)">重试失败项</el-button>
    </section>
   </div>

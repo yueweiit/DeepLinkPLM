@@ -25,6 +25,19 @@ public class PartnerCrmListingSnapshotFactory {
         var product=store.load(number(listing.get("productId")),"product",lock);
         var basis=map(listing.get("basis"));
         var reasons=new ArrayList<String>();
+        String supplierCode=text(listing.get("supplierCode"));
+        var suppliers=jdbc.queryForList("select supplier_name,short_code,status,deleted_flag,needs_review from plm_supplier_profile where supplier_code=?"+(lock?" for share":""),supplierCode);
+        var supplier=suppliers.size()==1?suppliers.get(0):Map.<String,Object>of();
+        String supplierName=text(supplier.get("supplier_name"));
+        String supplierShortCode=text(supplier.get("short_code")).strip().toUpperCase(Locale.ROOT);
+        if(suppliers.size()!=1||number(supplier.get("deleted_flag"))!=0||!"active".equals(text(supplier.get("status")))||Boolean.TRUE.equals(supplier.get("needs_review"))) reasons.add("供应商资料未启用或待核对");
+        if(!supplierShortCode.matches("[A-Z0-9_-]{1,32}")) reasons.add("请在供应商档案维护有效的供应商简码");
+        else if(number(jdbc.queryForObject("select count(*) from plm_supplier_profile where upper(trim(short_code))=? and deleted_flag=0",Integer.class,supplierShortCode))!=1) reasons.add("供应商简码为空或重复，请先核对供应商档案");
+        long catalogStyleId=number(listing.get("catalogStyleId"));
+        var styleRows=jdbc.queryForList("select supplier_code,supplier_style_number from plm_partner_catalog_style where style_id=?"+(lock?" for share":""),catalogStyleId);
+        var style=styleRows.size()==1?styleRows.get(0):Map.<String,Object>of();
+        int supplierStyleNumber=styleRows.size()==1&&text(style.get("supplier_code")).equals(supplierCode)?(int)number(style.get("supplier_style_number")):0;
+        if(supplierStyleNumber<1||supplierStyleNumber>999) reasons.add("合作款式缺少有效的供应商内三位顺序号");
         if(!Set.of("not_connected","listed").contains(text(listing.get("status")))) reasons.add("本记录不在待上架范围");
         if("inactive".equals(text(product.get("status")))) reasons.add("经营档案已停用");
         if(!CrmListingDigest.of(json,basis).equals(text(listing.get("basisHash")))) reasons.add("上架依据摘要不一致，请重新确认");
@@ -45,7 +58,10 @@ public class PartnerCrmListingSnapshotFactory {
             var spec=maps(product.get("specs")).stream().filter(s->number(s.get("id"))==specId).findFirst().orElse(Map.of());
             var option=new LinkedHashMap<String,Object>();
             option.put("specId",specId); option.put("specName",text(spec.getOrDefault("name",link.get("specName"))));
-            option.put("supplierCode",text(listing.get("supplierCode")));
+            option.put("supplierCode",supplierCode);option.put("supplierName",supplierName);
+            option.put("supplierShortCode",supplierShortCode);
+            option.put("supplierStyleNumber",supplierStyleNumber>0?String.format(Locale.ROOT,"%03d",supplierStyleNumber):"");
+            option.put("crmItemCode",text(spec.get("code")));
             option.put("evidence",link);
             long skuId=number(spec.get("internalSkuId")); option.put("internalSkuId",skuId);
             String reason="";
@@ -77,7 +93,11 @@ public class PartnerCrmListingSnapshotFactory {
         for(var candidate:candidates)if(number(candidate.get("internalSkuId"))>0&&candidates.stream().filter(s->number(s.get("internalSkuId"))==number(candidate.get("internalSkuId"))).count()>1){candidate.put("eligible",false);candidate.put("reason","同一正式 SKU 被多个经营规格关联，请先核实");}
         var data=new LinkedHashMap<String,Object>();
         data.put("listingId",listingId);data.put("listingVersion",listing.get("version"));data.put("productVersion",product.get("version"));
-        data.put("product",Map.of("productId",product.get("id"),"productCode",text(product.get("code")),"name",text(basis.get("name")),"catalogStyleCode",text(listing.get("catalogStyleCode")),"introduction",text(basis.get("introduction")),"photos",photos));
+        var productSummary=new LinkedHashMap<String,Object>();productSummary.put("productId",product.get("id"));productSummary.put("productCode",text(product.get("code")));
+        productSummary.put("name",text(basis.get("name")));productSummary.put("catalogStyleCode",text(listing.get("catalogStyleCode")));
+        productSummary.put("supplierCode",supplierCode);productSummary.put("supplierName",supplierName);productSummary.put("supplierShortCode",supplierShortCode);
+        productSummary.put("supplierStyleNumber",supplierStyleNumber>0?String.format(Locale.ROOT,"%03d",supplierStyleNumber):"");
+        productSummary.put("introduction",text(basis.get("introduction")));productSummary.put("photos",photos);data.put("product",productSummary);
         data.put("skus",candidates);data.put("reasons",reasons);data.put("snapshotVersion",CrmListingDigest.of(json,data));
         data.put("publishedSkuIds",phoneIds(new ArrayList<>(map(listing.get("publishedSkus")).keySet())));
         return data;

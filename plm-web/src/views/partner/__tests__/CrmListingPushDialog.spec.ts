@@ -10,12 +10,27 @@ vi.mock('@/api/modules/partnerOperations', () => api)
 vi.mock('@/api/modules/partner', () => ({ newRequestId: api.newRequestId }))
 vi.mock('../PartnerPhoto.vue', () => ({ default: { props: ['id'], template: '<span class="photo" />' } }))
 
-const template = { id: 'lace', name: '挂绳规格', kind: 'SPEC_TEMPLATE', revision: 3,
-  fields: [{ id: 'length', name: '长度', type: 'TEXT', required: true }], sales: { orderModes: ['NO_PRINT'] } }
+const template = { id: 'lace', name: '合作产品规格', kind: 'SPEC_TEMPLATE', revision: 3, codingMode: 'AUTO', codingRuleId: 'partner-rule',
+  codeBindings: { p1: 'supplier', p2: 'style', p3: 'phone', p4: 'color' }, fields: [
+    { id: 'supplier', codeGroupId: 'supplier-group', required: true },
+    { id: 'style', codeGroupId: 'style-group', required: true },
+    { id: 'phone', codeGroupId: 'phone-group', required: true },
+    { id: 'color', codeGroupId: 'color-group', required: true },
+  ], sales: { orderModes: ['NO_PRINT'] } }
+const catalog = [template, { kind: 'CODE_RULE', id: 'partner-rule', separator: '', parts: [
+  { id: 'p1', source: 'CODE_GROUP', codeGroupId: 'supplier-group' },
+  { id: 'p2', source: 'CODE_GROUP', codeGroupId: 'style-group' },
+  { id: 'p3', source: 'CODE_GROUP', codeGroupId: 'phone-group' },
+  { id: 'p4', source: 'CODE_GROUP', codeGroupId: 'color-group' },
+] }, { kind: 'CODE_GROUP', id: 'supplier-group' }, { kind: 'CODE_GROUP', id: 'style-group' },
+{ kind: 'CODE_GROUP', id: 'phone-group', masterSource: 'PHONE_MODEL' },
+{ kind: 'CODE_GROUP', id: 'color-group', masterSource: 'COLOR_ENCODING' }]
 const options = () => ({ listingId: 88, snapshotVersion: 'a'.repeat(64), enabled: true, adapterReady: true,
   authorized: true, canSubmit: true, reason: '', product: { productId: 71, productCode: 'PP-71', name: '经营款',
     catalogStyleCode: 'CP-1', photos: [{ id: 81, version: 'V1' }] }, reasons: [], skus: [
-    { specId: 1, internalSkuId: 101, skuCode: 'NBA4030112101', specName: '真实规格', eligible: true, reason: '' },
+    { specId: 1, internalSkuId: 101, skuCode: 'NBA4030112101', specName: '真实规格', eligible: true, reason: '',
+      supplierShortCode: 'XD', supplierName: '熊大', supplierStyleNumber: '001', phoneModelCode: '1218',
+      phoneModelName: 'iPhone 18 Pro Max', colorCode: '01', color: '黑色' },
     { specId: 2, internalSkuId: 0, specName: '未关联规格', eligible: false, reason: '尚未关联正式 SKU' },
   ], sync: { listingId: 88, status: 'not_submitted', skus: [] } })
 let wrapper: VueWrapper
@@ -44,13 +59,12 @@ async function preparePublication() {
   await chooseSku()
   const price = wrapper.findAllComponents(ElInputNumber).find(component => component.attributes('data-test') === 'publication-price')!
   price.vm.$emit('update:modelValue', 58.5)
-  await wrapper.find('.publication-sku input[maxlength="500"]').setValue('20 cm')
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   api.crmListingPushOptions.mockResolvedValue(options())
-  api.crmListingPublicationCatalog.mockResolvedValue([template])
+  api.crmListingPublicationCatalog.mockResolvedValue(catalog)
   api.crmListingPublicationTarget.mockResolvedValue({})
   api.pushCrmListings.mockResolvedValue({ taskIds: [1], status: 'pending' })
   api.newRequestId.mockReturnValue('stable-request-123')
@@ -68,7 +82,7 @@ describe('partner product publication', () => {
     expect(api.pushCrmListings).not.toHaveBeenCalled()
   })
 
-  it('publishes the selected SKU using the chosen CRM template, source, approved price and specs', async () => {
+  it('publishes the selected SKU with CRM partner code group values', async () => {
     await start()
     expect(wrapper.findAllComponents(ElSelect).find(component => component.attributes('data-test') === 'publication-source')?.props('modelValue'))
       .toBe('EXTERNAL_PURCHASE')
@@ -79,7 +93,10 @@ describe('partner product publication', () => {
     await flushPromises()
     expect(api.pushCrmListings).toHaveBeenCalledWith('stable-request-123', [{ listingId: 88, snapshotVersion: 'a'.repeat(64),
       internalSkuIds: [101], publication: expect.objectContaining({ templateId: 'lace', templateRevision: 3,
-        source: 'SELF_DEVELOPED', skus: { 101: { basePrice: 58.5, specValues: { length: '20 cm' } } } }) }])
+        source: 'SELF_DEVELOPED', skus: { 101: { basePrice: 58.5, specValues: {}, codeGroupValues: {
+          'supplier-group': { code: 'XD', name: '熊大' }, 'style-group': { code: '001', name: '经营款' },
+          'phone-group': { code: '1218', name: 'iPhone 18 Pro Max' }, 'color-group': { code: '01', name: '黑色' },
+        } } } }) }])
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('已上架成功')
   })
@@ -109,8 +126,18 @@ describe('partner product publication', () => {
     await flushPromises()
     expect(api.pushCrmListings).toHaveBeenCalledWith('stable-request-123', [expect.objectContaining({ publication: expect.objectContaining({
       source: 'SELF_DEVELOPED', templateId: 'lace', target: { crmProductId: 'crm-product', productSeriesId: 'series', productName: 'CRM 经营款' },
-      skus: { 101: expect.objectContaining({ basePrice: undefined, specValues: { length: '30 cm' } }) },
+      skus: { 101: expect.objectContaining({ basePrice: undefined, specValues: {}, codeGroupValues: expect.any(Object) }) },
     }) })])
+  })
+
+  it('blocks publication when the selected CRM template lacks the four partner code groups', async () => {
+    api.crmListingPublicationCatalog.mockResolvedValue([{ ...template, codingRuleId: 'missing-rule' }])
+    await start()
+    select('publication-template', 'lace')
+    await chooseSku()
+    expect(wrapper.text()).toContain('四段自动编码规则')
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(api.pushCrmListings).not.toHaveBeenCalled()
   })
 
   it('keeps CRM receipt distinct from listing status and respects the integration gate', async () => {

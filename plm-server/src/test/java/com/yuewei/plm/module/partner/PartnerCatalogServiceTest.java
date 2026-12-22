@@ -189,7 +189,7 @@ class PartnerCatalogServiceTest {
                 create temp table plm_partner_selection_row(record_id bigint,row_id uuid,row_version bigint,sort_order bigint,data jsonb,confirmed boolean default false);
                 create temp table plm_partner_quote_line(record_id bigint,line_id uuid,row_version bigint,sort_order bigint,data jsonb);
                 create temp table plm_partner_event(record_id bigint,action text,data jsonb);
-                create temp table plm_partner_catalog_style(style_id bigint,code text,supplier_code text);
+                create temp table plm_partner_catalog_style(style_id bigint,code text,supplier_code text,supplier_style_number integer);
                 create temp table plm_partner_catalog_style_source(source_kind text,record_id bigint,row_id uuid,style_id bigint,fields jsonb);
                 insert into plm_supplier_profile values
                     (1,'EMPTY','A Empty','EM','active',0),(2,'QUOTE','B Quote','BQ','draft',0),
@@ -244,7 +244,7 @@ class PartnerCatalogServiceTest {
         }
 
         @Test void identityLookupIsBatchedAndKeepsInputAndMissingSourceSemantics(){
-            jdbc.update("insert into plm_partner_catalog_style values(1,'CP-000001','QUOTE')");
+            jdbc.update("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(1,'CP-000001','QUOTE')");
             for(int count:List.of(0,1,50)){
                 var input=new ArrayList<Map<String,Object>>();
                 for(int i=0;i<count;i++){
@@ -269,7 +269,7 @@ class PartnerCatalogServiceTest {
 
         @Test void batchedIdentityKeepsSourceKindRecordAndCanonicalUuidSeparate(){
             String id=UUID.randomUUID().toString();
-            jdbc.execute("insert into plm_partner_catalog_style values(1,'CP-000001','QUOTE'),(2,'CP-000002','QUOTE'),(3,'CP-000003','QUOTE')");
+            jdbc.execute("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(1,'CP-000001','QUOTE'),(2,'CP-000002','QUOTE'),(3,'CP-000003','QUOTE')");
             jdbc.update("insert into plm_partner_catalog_style_source values('quote',10,?::uuid,1,'{}'),('selection',10,?::uuid,2,'{}'),('quote',20,?::uuid,3,'{}')",id,id,id);
             var input=List.of(values("sourceKind","quote","recordId",10L,"rowId",id.toUpperCase(Locale.ROOT)),values("sourceKind","selection","recordId",10L,"rowId",id),values("sourceKind","quote","recordId",20L,"rowId",id));
             var reads=spy(jdbc);var styles=new PartnerCatalogStyles(new PartnerStore(reads,store.json,scopedAccess,mock(OperationLogService.class)));
@@ -347,7 +347,7 @@ class PartnerCatalogServiceTest {
                 alter table plm_partner_catalog_style_source add column source_version bigint,add column source_row_version bigint,add column created_by text;
                 create temp table plm_partner_create_request(actor_id bigint,kind text,request_id text,object_id bigint);
                 insert into plm_partner_record(record_id,kind,code,name,version,supplier_code,data) values(100,'selection','SL-100','真实选品工作清单',1,'SELECTION','{"purpose":"my_selection","supplierCode":"SELECTION"}');
-                insert into plm_partner_catalog_style values(23,'CP-000023','SELECTION');
+                insert into plm_partner_catalog_style(style_id,code,supplier_code) values(23,'CP-000023','SELECTION');
                 """);
             for(String table:List.of("plm_partner_record","plm_partner_selection_row","plm_partner_quote_line","plm_partner_event","plm_partner_catalog_style","plm_partner_catalog_style_source","plm_partner_revision","plm_partner_selection_row_revision","plm_partner_quote_line_revision","plm_attachment","plm_partner_file","plm_partner_file_job_row","plm_partner_file_job","plm_partner_create_request"))assertEquals(true,jdbc.queryForObject("select relnamespace=pg_my_temp_schema() from pg_class where oid=to_regclass(?)",Boolean.class,table),table);
             String sourceRow=jdbc.queryForObject("select row_id::text from plm_partner_selection_row where record_id=20 limit 1",String.class);
@@ -455,7 +455,7 @@ class PartnerCatalogServiceTest {
         @Test void sameCpConfigurationPhotoAndPriceSupplementsCountOnceUsingTheEarliestVisibleSource(){
             renameFixture();when(scopedAccess.visibleSqlClause("file","a.attachment_id")).thenReturn("true");
             jdbc.update("update plm_partner_record set supplier_code='SELECTION',data='{}' where record_id=90");
-            jdbc.execute("insert into plm_partner_catalog_style values(9,'CP-000009','SELECTION'),(10,'CP-000010','SELECTION');insert into plm_attachment values(89,0,'追加产品图.png','V1','image/png',200);insert into plm_partner_file(record_id,attachment_id) values(90,89)");
+            jdbc.execute("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(9,'CP-000009','SELECTION'),(10,'CP-000010','SELECTION');insert into plm_attachment values(89,0,'追加产品图.png','V1','image/png',200);insert into plm_partner_file(record_id,attachment_id) values(90,89)");
             String original=jdbc.queryForObject("select row_id::text from plm_partner_selection_row where record_id=20",String.class);
             var first=values("supplierCode","SELECTION","name","凡盾大孔手机壳","color","黑色","material","TPU+PC+肤感油","supplierItemCode","","phoneModelIds",List.of(12L),"modelText","iPhone18 Pro Max","unitPrice","3.80","currency","","moq","100","sampleQty",2,"refs",List.of(Map.of("id",88L)),"styleKey",original,"configKey","default");
             jdbc.update("update plm_partner_selection_row set data=?::jsonb where row_id=?::uuid",encode(store.json,first),original);jdbc.update("insert into plm_partner_catalog_style_source(source_kind,record_id,row_id,style_id,fields) values('selection',20,?::uuid,9,'{}')",original);
@@ -470,7 +470,7 @@ class PartnerCatalogServiceTest {
         }
 
         @Test void sharedCpKeepsTheExplicitHotColourAndBracketConfigurationsAsSeparateDirectoryEntries(){
-            renameFixture();jdbc.update("update plm_partner_record set supplier_code='SELECTION',data='{}' where record_id=90");jdbc.execute("insert into plm_partner_catalog_style values(39,'CP-000039','SELECTION'),(40,'CP-000040','SELECTION')");
+            renameFixture();jdbc.update("update plm_partner_record set supplier_code='SELECTION',data='{}' where record_id=90");jdbc.execute("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(39,'CP-000039','SELECTION'),(40,'CP-000040','SELECTION')");
             String original=jdbc.queryForObject("select row_id::text from plm_partner_selection_row where record_id=20",String.class);var dark=values("supplierCode","SELECTION","name","超凡神翼三代","color","黑色","material","TPU+亚克力+铝合金支架+N52磁铁","phoneModelIds",List.of(12L),"styleKey",original,"configKey","default");jdbc.update("update plm_partner_selection_row set data=?::jsonb where row_id=?::uuid",encode(store.json,dark),original);jdbc.update("insert into plm_partner_catalog_style_source(source_kind,record_id,row_id,style_id,fields) values('selection',20,?::uuid,39,'{}')",original);
             var colours=new LinkedHashMap<>(dark);colours.remove("styleKey");colours.put("color","樱花粉、牛油绿");configurationCarrier("quote",90,39L,colours);
             var base=values("name","天彩","color","黑色","material","TPU+PC+滴油镜头框+N52磁铁","phoneModelIds",List.of(12L));configurationCarrier("selection",20,40L,base);
@@ -523,7 +523,7 @@ class PartnerCatalogServiceTest {
             jdbc.update("update plm_partner_selection_row set data=data||'{\"name\":\"凡影大孔手机壳\",\"catalogCurrent\":{\"name\":\"凡影精孔手机壳\"}}'::jsonb,updated_at='2026-01-01' where record_id=20");
             jdbc.update("insert into plm_partner_record(record_id,kind,code,name,version,supplier_code,data) values(21,'selection','SL-21','Frozen',1,'SELECTION','{\"purpose\":\"my_selection\"}')");
             String frozen=selection(21,"SELECTION",false);jdbc.update("update plm_partner_selection_row set data=data||'{\"name\":\"凡影大孔手机壳\",\"confirmationSnapshot\":{\"name\":\"凡影大孔手机壳\"}}'::jsonb where record_id=21");
-            jdbc.update("insert into plm_partner_catalog_style values(13,'CP-000013','SELECTION')");
+            jdbc.update("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(13,'CP-000013','SELECTION')");
             jdbc.update("insert into plm_partner_catalog_style_source values('selection',20,?::uuid,13,'{}','2026-01-01'),('selection',21,?::uuid,13,'{}','2026-10-01')",original,frozen);
             var before=jdbc.queryForList("select record_id,row_id,data::text from plm_partner_selection_row order by record_id,row_id");
             var result=catalog.styleIdentities(Map.of("supplierCode","SELECTION","keyword","精孔"));
@@ -537,7 +537,7 @@ class PartnerCatalogServiceTest {
             String first=jdbc.queryForObject("select row_id::text from plm_partner_selection_row where record_id=20",String.class),latest=selection(20,"SELECTION",false);
             jdbc.update("update plm_partner_record set data='{\"catalogSource\":true}' where record_id=20");
             jdbc.update("update plm_partner_selection_row set data=data||jsonb_build_object('name',case when row_id=?::uuid then '旧款名' else '当前款名' end),updated_at=case when row_id=?::uuid then '2026-01-01'::timestamptz else '2026-02-01'::timestamptz end where record_id=20",first,first);
-            jdbc.update("insert into plm_partner_catalog_style values(13,'CP-000013','SELECTION'),(14,'CP-000014','SELECTION')");
+            jdbc.update("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(13,'CP-000013','SELECTION'),(14,'CP-000014','SELECTION')");
             jdbc.update("insert into plm_partner_catalog_style_source values('selection',20,?::uuid,13,'{}','2026-10-01'),('selection',20,?::uuid,13,'{}','2026-01-01')",first,latest);
             String hidden=jdbc.queryForObject("select row_id::text from plm_partner_selection_row where record_id=50",String.class);jdbc.update("update plm_partner_selection_row set data=data||'{\"name\":\"隐藏款名\"}'::jsonb,updated_at='2026-12-01' where record_id=50");
             jdbc.update("insert into plm_partner_catalog_style_source values('selection',50,?::uuid,13,'{}','2026-12-01')",hidden);
@@ -584,7 +584,7 @@ class PartnerCatalogServiceTest {
             var saved=decode(store.json,jdbc.queryForObject("select data::text from plm_partner_selection_row where record_id=20",String.class));
             var catalogCurrent=PartnerCatalogStyles.currentData(saved);assertEquals("0.00",catalogCurrent.get("unitPrice"));assertEquals("MXN",catalogCurrent.get("currency"));assertEquals("explicit",catalogCurrent.get("currencySource"));assertEquals(2L,catalogCurrent.get("sampleQty"));assertEquals(Map.of("row",frozen),saved.get("confirmationSnapshot"));assertEquals(true,saved.get("confirmed"));assertEquals("3.80",saved.get("unitPrice"));assertEquals("CNY",saved.get("currency"));assertEquals("TPU",saved.get("material"));
             var displayed=maps(catalog.styles(Map.of("supplierCode","SELECTION")).get("content")).get(0);assertEquals("凡盾大孔手机壳",displayed.get("name"));assertEquals("0.00",displayed.get("unitPrice"));assertEquals("MXN",displayed.get("currency"));assertEquals(2L,displayed.get("sampleQty"));assertEquals("PC",catalog.detail("selection",20,rid,"SELECTION").get("material"));
-            jdbc.update("insert into plm_partner_catalog_style values(23,'CP-000023','SELECTION')");jdbc.update("insert into plm_partner_catalog_style_source values('selection',20,?::uuid,23,'{}')",rid);
+            jdbc.update("insert into plm_partner_catalog_style(style_id,code,supplier_code) values(23,'CP-000023','SELECTION')");jdbc.update("insert into plm_partner_catalog_style_source values('selection',20,?::uuid,23,'{}')",rid);
             var sample=new LinkedHashMap<String,Object>(Map.of("catalogStyleId",23L,"sampleCode","SY-UNCHANGED","name","原名称","colorName","实收黑色"));new PartnerCatalogStyles(store).projectCurrent(List.of(sample));assertEquals("凡盾大孔手机壳",sample.get("name"));assertEquals("实收黑色",sample.get("colorName"));assertEquals("0.00",map(sample.get("currentCatalog")).get("unitPrice"));
             when(scopedAccess.canMaintainEngineeringData()).thenReturn(false);when(scopedAccess.hasPermission("finance:read")).thenReturn(false);new PartnerCatalogStyles(store).projectCurrent(List.of(sample));assertFalse(map(sample.get("currentCatalog")).containsKey("unitPrice"));when(scopedAccess.canMaintainEngineeringData()).thenReturn(true);
             var current=new PartnerSelectionRows(store).find(100,draft,false);assertEquals("凡盾大孔手机壳",current.get("name"));assertEquals("PC",current.get("material"));assertEquals("蓝色",current.get("color"));assertEquals("0.00",current.get("unitPrice"));assertEquals(2L,current.get("rowVersion"));assertEquals(signature(store.json,linked.get("catalogSourceSnapshot")),signature(store.json,current.get("catalogSourceSnapshot")));

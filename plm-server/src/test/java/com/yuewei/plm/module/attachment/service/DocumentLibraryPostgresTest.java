@@ -66,7 +66,7 @@ class DocumentLibraryPostgresTest {
             create table plm_partner_event(record_id bigint,action text,data jsonb);
             create table plm_partner_selection_row(row_id uuid,record_id bigint,row_version bigint,sort_order bigint,data jsonb,confirmed boolean);
             create table plm_partner_quote_line(line_id uuid,record_id bigint,row_version bigint,sort_order bigint,data jsonb);
-            create table plm_partner_catalog_style(style_id bigint,code text,supplier_code text);
+            create table plm_partner_catalog_style(style_id bigint,code text,supplier_code text,supplier_style_number integer);
             create table plm_partner_catalog_style_source(source_kind text,record_id bigint,row_id uuid,style_id bigint);
             create table plm_supplier_profile(supplier_id bigserial,supplier_code text,supplier_name text,data jsonb,deleted_flag int default 0);
             create table plm_partner_file_job(job_id uuid,record_id bigint,kind text,status text);
@@ -106,7 +106,7 @@ class DocumentLibraryPostgresTest {
               ('10000000-0000-0000-0000-000000000003',12,1,1,'{"name":"另一个款式"}');
             insert into plm_partner_selection_row values
               ('20000000-0000-0000-0000-000000000001',11,1,1,'{"name":"防水袋","supplierCode":"SUP-XX","modelSheetRefs":[{"id":102}]}',false);
-            insert into plm_partner_catalog_style values (201,'CP-000201','SUP-XX');
+            insert into plm_partner_catalog_style(style_id,code,supplier_code) values (201,'CP-000201','SUP-XX');
             insert into plm_partner_catalog_style_source values
               ('quote',10,'10000000-0000-0000-0000-000000000001',201),
               ('selection',11,'20000000-0000-0000-0000-000000000001',201);

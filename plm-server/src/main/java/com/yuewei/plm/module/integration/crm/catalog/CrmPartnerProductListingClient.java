@@ -11,6 +11,7 @@ import com.yuewei.plm.module.integration.crm.productlisting.CrmListingPublicatio
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -92,11 +93,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
                 if (!"ACTIVE".equals(prior.path("desiredStatus").asText())) {
                     throw new DeliveryException(false, "CRM 商品已经调整启用状态，请重新核对上架资料");
                 }
-                var receipt = publicationReceipt(prior, externalId, previouslyAcceptedProductId, skus);
+                var receipt = publicationReceipt(prior, externalId, previouslyAcceptedProductId, skus, publication);
                 if (receipt.skus().values().stream().allMatch(SkuReceipt::listed)) return receipt;
                 var selectedSkuIds = receipt.skus().values().stream().map(SkuReceipt::crmSkuId).collect(Collectors.toSet());
                 requireSafePublicationScope(target(externalId, prior, null), selectedSkuIds, true);
-                return publicationReceipt(crm.retry(externalId), externalId, previouslyAcceptedProductId, skus);
+                return publicationReceipt(crm.retry(externalId), externalId, previouslyAcceptedProductId, skus, publication);
             }
 
             var target = target(externalId, prior, publication.target());
@@ -111,11 +112,12 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             var existingSkuIds = new HashSet<String>();
             var selectedCodes = new HashSet<String>();
             for (var sku : skus) {
-                String code = text(sku.get("skuCode"));
-                if (!selectedCodes.add(code.toUpperCase(Locale.ROOT))) {
-                    throw new DeliveryException(false, "本次选择有重复的正式 SKU 编码，请核对");
-                }
                 var input = publication.skus().get(number(sku.get("internalSkuId")));
+                String partnerCode = expectedPartnerCode(input);
+                String code = partnerCode.isBlank() ? text(sku.get("skuCode")) : partnerCode;
+                if (!selectedCodes.add(code.toUpperCase(Locale.ROOT))) {
+                    throw new DeliveryException(false, "本次选择生成了重复货号 " + code + "，请核对合作款式、手机型号和颜色");
+                }
                 var row = publicationSku(sku, input, template, phonesByCode, publication.sales().mold());
                 var saved = existingSku(prior, target, row, template, mappings);
                 if (!row.has("basePrice") && (saved == null || !saved.path("basePrice").isNumber()
@@ -124,7 +126,8 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
                 }
                 if (saved != null) {
                     existingSkuIds.add(saved.path("id").asText());
-                    row.remove(List.of("itemCode", "productName", "phoneModelId", "phoneBrandId", "colorCode", "colorNameZh"));
+                    if (row.path("codeGroupValues").isMissingNode()) row.remove("itemCode");
+                    row.remove(List.of("productName", "phoneModelId", "phoneBrandId", "colorCode", "colorNameZh"));
                 } else if (!combo && row.path("colorCode").asText().matches("[0-9]{2}")) {
                     if (namedColors == null) namedColors = crm.colorTranslationsByCode();
                     addColorTranslations(row, row.path("colorCode").asText(), namedColors);
@@ -142,7 +145,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             }
             if (!mappings.isEmpty()) crm.bindSkus(Map.of("externalSystem", CrmCatalogClient.SYSTEM,
                     "externalProductId", externalId, "mappings", mappings));
-            return publicationReceipt(crm.sync(command), externalId, target == null ? "" : target.productId(), skus);
+            return publicationReceipt(crm.sync(command), externalId, target == null ? "" : target.productId(), skus, publication);
         } catch (CrmCatalogClient.Failure failure) {
             throw transportFailure(failure, "CRM 拒绝上架，请核对所选模板、SKU 规格、售价或商品关联");
         }
@@ -226,6 +229,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
 
     private ObjectNode publicationCommand(Delivery delivery, Map<String,Object> product, CrmListingPublication input,
                                           Target target, JsonNode template) {
+        validatePartnerCodeTemplate(template, input);
         if (input.sales().orderModes().stream().anyMatch(mode -> !CrmCatalogWorkflow.orderModeAvailable(mode, input.hasVersion()))) {
             throw new DeliveryException(false, "请核对所选下单方式与打印／版本设置");
         }
@@ -249,6 +253,73 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         return request;
     }
 
+    private void validatePartnerCodeTemplate(JsonNode template, CrmListingPublication publication) {
+        String error = "CRM 合作产品模板需按供应商简码、款式顺序号、手机型号、颜色配置四段自动编码规则和规格字段";
+        if (template.path("legacyPhone").asBoolean() || !"AUTO".equals(template.path("codingMode").asText())) {
+            throw new DeliveryException(false, error);
+        }
+        String ruleId = template.path("codingRuleId").asText("");
+        if (ruleId.isBlank()) throw new DeliveryException(false, error);
+        var definitions = crm.catalog();
+        var rules = new ArrayList<JsonNode>();
+        for (var definition : definitions) {
+            if ("CODE_RULE".equals(definition.path("kind").asText()) && ruleId.equals(definition.path("id").asText())) {
+                rules.add(definition);
+            }
+        }
+        if (rules.size() != 1) throw new DeliveryException(false, error);
+        var rule = rules.get(0);
+        var parts = rule.path("parts");
+        if (!rule.path("separator").asText("").isBlank() || !parts.isArray() || parts.size() != 4) {
+            throw new DeliveryException(false, error);
+        }
+        List<String> expectedSources = List.of("", "", "PHONE_MODEL", "COLOR_ENCODING");
+        var groupIds = new LinkedHashSet<String>();
+        for (int index = 0; index < parts.size(); index++) {
+            var part = parts.get(index);
+            String partId = part.path("id").asText("");
+            String groupId = part.path("codeGroupId").asText("");
+            if (!"CODE_GROUP".equals(part.path("source").asText()) || partId.isBlank() || groupId.isBlank()
+                    || !groupIds.add(groupId)) throw new DeliveryException(false, error);
+            String fieldId = template.path("codeBindings").path(partId).asText("");
+            boolean bound = false;
+            for (var field : template.path("fields")) {
+                if (fieldId.equals(field.path("id").asText()) && groupId.equals(field.path("codeGroupId").asText())) {
+                    bound = true;
+                    break;
+                }
+            }
+            if (!bound) throw new DeliveryException(false, error);
+            var groups = new ArrayList<JsonNode>();
+            for (var definition : definitions) {
+                if ("CODE_GROUP".equals(definition.path("kind").asText())
+                        && groupId.equals(definition.path("id").asText())) groups.add(definition);
+            }
+            if (groups.size() != 1 || !expectedSources.get(index).equals(groups.get(0).path("masterSource").asText(""))) {
+                throw new DeliveryException(false, error);
+            }
+        }
+        if (publication.skus() == null || publication.skus().isEmpty()) throw new DeliveryException(false, error);
+        for (var sku : publication.skus().values()) {
+            var values = sku.codeGroupValues();
+            if (values == null || values.size() != groupIds.size() || !values.keySet().equals(groupIds)
+                    || values.values().stream().anyMatch(value -> value.code().isBlank() || value.name().isBlank())
+                    || !validPartnerCode(values, parts)) {
+                throw new DeliveryException(false, error);
+            }
+        }
+    }
+
+    private static boolean validPartnerCode(Map<String,CrmListingPublication.CodeGroupValue> values, JsonNode parts) {
+        String[] patterns = {"[A-Z0-9_-]{1,32}", "[0-9]{3}", "[0-9]{4}", "[0-9]{2}"};
+        for (int index = 0; index < parts.size(); index++) {
+            String groupId = parts.get(index).path("codeGroupId").asText();
+            var value = values.get(groupId);
+            if (value == null || !value.code().strip().toUpperCase(Locale.ROOT).matches(patterns[index])) return false;
+        }
+        return true;
+    }
+
     private static final Set<String> PHONE_FIELDS = Set.of("brandName", "modelName", "phoneModelId", "phoneBrandId",
             "colorCode", "colorShortCode", "colorNameZh", "colorNameEn", "colorNameEs", "comboName", "version", "moldStatus");
 
@@ -258,7 +329,9 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         if (input == null) throw new DeliveryException(false, "请确认 SKU " + itemCode + " 的上架规格");
         if (moldRequired && input.moldStatus() == null) throw new DeliveryException(false, "请为 SKU " + itemCode + " 填写开模状态");
         var row = json.createObjectNode().put("externalSkuId", "partner-" + number(sku.get("internalSkuId")))
-                .put("itemCode", itemCode).put("status", "ACTIVE").put("productName", text(sku.get("skuName")));
+                .put("status", "ACTIVE").put("productName", text(sku.get("skuName")));
+        boolean generatedPartnerCode=input.codeGroupValues()!=null&&!input.codeGroupValues().isEmpty();
+        row.put("itemCode",generatedPartnerCode?"":itemCode);
         if (input.basePrice() != null) row.put("basePrice", input.basePrice());
         if (input.moldStatus() != null) row.put("moldStatus", input.moldStatus());
         if (!text(input.version()).isEmpty()) row.put("version", text(input.version()));
@@ -279,6 +352,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
                         && row.path(key).asText().isBlank()) throw missingSpec(itemCode, field);
                 continue;
             }
+            if(input.codeGroupValues()!=null&&input.codeGroupValues().containsKey(field.path("codeGroupId").asText()))continue;
             allowed.add(key);
             String value = text(input.specValues().get(key));
             if (field.path("required").asBoolean() && value.isEmpty()) throw missingSpec(itemCode, field);
@@ -286,6 +360,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         }
         if (!allowed.containsAll(input.specValues().keySet())) {
             throw new DeliveryException(false, "SKU " + itemCode + " 的规格字段与所选模板不一致");
+        }
+        if(generatedPartnerCode) {
+            var codeGroups=row.putObject("codeGroupValues");
+            input.codeGroupValues().forEach((groupId,value)->codeGroups.putObject(groupId)
+                    .put("code",value.code()).put("name",value.name()));
         }
         return row;
     }
@@ -297,12 +376,14 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
     private JsonNode existingSku(JsonNode prior, Target target, ObjectNode row, JsonNode template,
                                  List<Map<String,String>> mappings) {
         if (target == null) return null;
-        String code = row.path("itemCode").asText();
+        String suppliedCode = row.path("itemCode").asText();
+        String code = suppliedCode.isBlank() ? expectedPartnerCode(row.path("codeGroupValues")) : suppliedCode;
         String external = row.path("externalSkuId").asText();
-        var bound = skuReceipt(prior, external, code);
+        boolean generatedPartnerCode = row.path("codeGroupValues").isObject()&&!row.path("codeGroupValues").isEmpty();
+        var bound = skuReceipt(prior, external, code, generatedPartnerCode);
         var sameCode = bound == null ? CrmOrdinarySkuIdentity.sameCode(target.skus(), code)
                 : target.skus().stream().filter(sku -> bound.crmSkuId().equals(sku.path("id").asText())
-                && code.equalsIgnoreCase(sku.path("itemCode").asText().strip())).toList();
+                && (generatedPartnerCode || code.equalsIgnoreCase(sku.path("itemCode").asText().strip()))).toList();
         if (bound != null && sameCode.isEmpty()) throw new DeliveryException(false, "CRM 已绑定 SKU 不再属于该商品，请核对");
         if (sameCode.isEmpty()) return null;
         if (sameCode.size() != 1) throw new DeliveryException(false, "CRM 同码 SKU 有多条记录，请人工核对 " + code);
@@ -317,9 +398,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         } else if (bound == null) {
             var actual = readObject(match.path("specValues"));
             var expected = row.path("specValues");
+            var generatedGroups = row.path("codeGroupValues");
             sameIdentity = true;
             for (var field : template.path("fields")) {
                 String key = field.path("id").asText();
+                if (generatedGroups.has(field.path("codeGroupId").asText())) continue;
                 if (!expected.path(key).asText("").strip().equals(actual.path(key).asText("").strip())) sameIdentity = false;
             }
         } else sameIdentity = true;
@@ -333,16 +416,35 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
     }
 
     private PublicationReceipt publicationReceipt(JsonNode receipt, String externalId, String expected,
-                                                   List<Map<String,Object>> selected) {
+                                                   List<Map<String,Object>> selected, CrmListingPublication publication) {
         String productId = productId(receipt, externalId, expected);
         var acknowledgements = new LinkedHashMap<Long,SkuReceipt>();
         for (var sku : selected) {
             long id = number(sku.get("internalSkuId"));
-            var accepted = skuReceipt(receipt, "partner-" + id, text(sku.get("skuCode")));
+            var input=publication==null?null:publication.skus().get(id);
+            String expectedCode=expectedPartnerCode(input);
+            if(expectedCode.isBlank())expectedCode=text(sku.get("skuCode"));
+            var accepted = skuReceipt(receipt, "partner-" + id, expectedCode);
             if (accepted == null) throw new DeliveryException(true, "CRM 暂未返回全部 SKU 的上架回执");
             acknowledgements.put(id, accepted);
         }
         return new PublicationReceipt(productId, acknowledgements);
+    }
+
+    private static String expectedPartnerCode(CrmListingPublication.Sku input) {
+        if(input==null||input.codeGroupValues()==null||input.codeGroupValues().isEmpty())return "";
+        return input.codeGroupValues().values().stream().map(CrmListingPublication.CodeGroupValue::code)
+                .map(value->value.strip().toUpperCase(Locale.ROOT)).collect(Collectors.joining());
+    }
+
+    private static String expectedPartnerCode(JsonNode values) {
+        if(values==null||!values.isObject())return "";
+        var codes=new ArrayList<String>();
+        values.fields().forEachRemaining(entry->{
+            String code=entry.getValue().path("code").asText("").strip().toUpperCase(Locale.ROOT);
+            if(!code.isBlank())codes.add(code);
+        });
+        return String.join("",codes);
     }
 
     private JsonNode readObject(JsonNode value) {
@@ -477,6 +579,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
     }
 
     private static SkuReceipt skuReceipt(JsonNode receipt, String externalSkuId, String itemCode) {
+        return skuReceipt(receipt, externalSkuId, itemCode, false);
+    }
+
+    private static SkuReceipt skuReceipt(JsonNode receipt, String externalSkuId, String itemCode,
+                                         boolean allowCodeChange) {
         if (receipt.isNull()) return null;
         var rows = receipt.path("skus");
         if (!rows.isArray()) throw new DeliveryException(true, "CRM SKU 清单待核对");
@@ -488,13 +595,14 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         var match = matches.get(0);
         String skuId = match.path("skuId").asText();
         String acceptedCode = match.path("itemCode").asText().strip().toUpperCase(Locale.ROOT);
-        if (matches.size() != 1 || !itemCode.toUpperCase(Locale.ROOT).equals(acceptedCode)
+        if (matches.size() != 1 || !allowCodeChange&&acceptedCode.isBlank()
+                || !allowCodeChange&&!itemCode.isBlank()&&!itemCode.toUpperCase(Locale.ROOT).equals(acceptedCode)
                 || skuId.isBlank() || skuId.length() > 255) {
-            throw new DeliveryException(false, "CRM 已有关联 SKU 的编码与 PLM 不一致，请核对");
+            throw new DeliveryException(false, itemCode.isBlank()?"CRM 未返回最终 SKU 货号，请核对": "CRM 已有关联 SKU 的编码与 PLM 不一致，请核对");
         }
         boolean listed = "PUBLISHED".equals(receipt.path("publication").asText())
                 && "ACTIVE".equals(match.path("status").asText()) && "SYNCED".equals(match.path("syncStatus").asText());
-        return new SkuReceipt(skuId, listed);
+        return new SkuReceipt(skuId, listed, acceptedCode);
     }
 
     private ObjectNode command(String externalProductId) {

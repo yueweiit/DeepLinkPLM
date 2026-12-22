@@ -36,7 +36,21 @@ const tagGroups = computed(() => props.dictionaries.filter(row => row.kind === '
 const template = computed(() => mode.value === 'create' ? templates.value.find(row => row.id === templateId.value) : target.value?.catalog.template)
 const phoneFields = new Set(['brandName', 'modelName', 'phoneModelId', 'phoneBrandId', 'colorCode', 'colorShortCode',
   'colorNameZh', 'colorNameEn', 'colorNameEs', 'comboName', 'version', 'moldStatus'])
-const extraFields = computed(() => (template.value?.fields ?? []).filter(field => !template.value?.legacyPhone || !phoneFields.has(field.id)))
+const partnerCodeParts = computed(() => {
+  const chosen = template.value
+  if (!chosen || chosen.legacyPhone || chosen.codingMode !== 'AUTO' || !chosen.codingRuleId) return []
+  const rule = props.dictionaries.find(row => row.kind === 'CODE_RULE' && row.id === chosen.codingRuleId)
+  const parts = rule?.parts ?? []
+  if (rule?.separator || parts.length !== 4 || parts.some(part => part.source !== 'CODE_GROUP' || !part.codeGroupId)) return []
+  const groups = target.value?.catalog.codeGroups ?? props.dictionaries.filter(row => row.kind === 'CODE_GROUP')
+  const sources = parts.map(part => groups.find(group => group.id === part.codeGroupId)?.masterSource ?? '')
+  if (sources[0] || sources[1] || sources[2] !== 'PHONE_MODEL' || sources[3] !== 'COLOR_ENCODING') return []
+  const fields = parts.map(part => chosen.codeBindings?.[part.id])
+  if (parts.some((part, index) => !fields[index] || !chosen.fields?.some(field => field.id === fields[index] && field.codeGroupId === part.codeGroupId))) return []
+  return parts.map((part, index) => ({ groupId: part.codeGroupId!, fieldId: fields[index]!, index }))
+})
+const extraFields = computed(() => (template.value?.fields ?? []).filter(field =>
+  (!template.value?.legacyPhone || !phoneFields.has(field.id)) && !partnerCodeParts.value.some(part => part.fieldId === field.id)))
 const alreadyListed = computed(() => new Set(props.option.publishedSkuIds ?? []))
 const allowedSkus = computed(() => new Set(props.option.skus.filter(sku => sku.eligible && !alreadyListed.value.has(sku.internalSkuId)
   && (!template.value?.legacyPhone || !!sku.phoneModelCode)).map(sku => sku.internalSkuId)))
@@ -56,8 +70,8 @@ function fieldOptions(field: CrmSpecField) {
 }
 
 function savedSku(sku: CrmListingSku) {
-  const code = sku.skuCode?.trim().toUpperCase()
-  const matches = (target.value?.skus ?? []).filter(row => row.itemCode.trim().toUpperCase() === code)
+  const codes = new Set([sku.skuCode, sku.crmItemCode].map(value => value?.trim().toUpperCase()).filter(Boolean))
+  const matches = (target.value?.skus ?? []).filter(row => codes.has(row.itemCode.trim().toUpperCase()))
   return matches.length === 1 ? matches[0] : undefined
 }
 
@@ -76,6 +90,24 @@ function resetSkuInputs() {
 function setSpec(id: number, field: string, value: string | number | null | undefined) {
   if (value == null || value === '') delete drafts.value[id].specValues[field]
   else drafts.value[id].specValues[field] = String(value)
+}
+
+function partnerCodeValues(sku: CrmListingSku) {
+  if (!partnerCodeParts.value.length) return undefined
+  const parts = [
+    { code: sku.supplierShortCode, name: sku.supplierName },
+    { code: sku.supplierStyleNumber, name: props.option.product.name },
+    { code: sku.phoneModelCode, name: sku.phoneModelName || sku.phoneModelCode },
+    { code: sku.colorCode, name: sku.color || sku.colorCode },
+  ]
+  if (parts.some(part => !part.code?.trim() || !part.name?.trim())) return undefined
+  return Object.fromEntries(partnerCodeParts.value.map((part, index) => [part.groupId,
+    { code: parts[index].code!.trim(), name: parts[index].name!.trim() }])) as Record<string, { code: string; name: string }>
+}
+
+function partnerCodePreview(sku: CrmListingSku) {
+  const values = partnerCodeValues(sku)
+  return values ? Object.values(values).map(value => value.code.toUpperCase()).join('') : ''
 }
 
 function setTemplate() {
@@ -155,6 +187,7 @@ watch(selected, ids => {
 
 const publication = computed<CrmListingPublication | null>(() => {
   const chosenTemplate = template.value
+  if (partnerCodeParts.value.length !== 4) return null
   if (!chosenTemplate?.revision || restrictedTemplate.value || resolving.value || !selected.value.length || !orderModes.value.length) return null
   if (mode.value === 'bind' && !target.value) return null
   const skus: Record<number, CrmListingSkuPublication> = {}
@@ -164,14 +197,17 @@ const publication = computed<CrmListingPublication | null>(() => {
       || mold.value && !sku.moldStatus || chosenTemplate.legacyCombo && !sku.comboName?.trim()
       || chosenTemplate.legacyPhone && chosenTemplate.fields?.some(field => field.id === 'version' && field.required) && !sku.version?.trim()) return null
     const specValues: Record<string, string> = {}
+    const sourceSku = props.option.skus.find(option => option.internalSkuId === id)
+    const codeGroupValues = sourceSku ? partnerCodeValues(sourceSku) : undefined
+    if (partnerCodeParts.value.length && !codeGroupValues) return null
     for (const field of extraFields.value) {
       const value = sku.specValues[field.id]?.trim()
       if (!value && field.required) return null
       if (value) specValues[field.id] = value
     }
-    const original = props.option.skus.find(option => option.internalSkuId === id)
+    const original = sourceSku
     const savedPrice = original ? savedSku(original)?.basePrice : undefined
-    skus[id] = { ...sku, basePrice: sku.basePrice === savedPrice ? undefined : sku.basePrice, specValues }
+    skus[id] = { ...sku, basePrice: sku.basePrice === savedPrice ? undefined : sku.basePrice, specValues, codeGroupValues }
   }
   const bound = target.value
   return { target: bound ? { crmProductId: bound.crmProductId, productSeriesId: bound.productSeriesId,
@@ -207,6 +243,9 @@ watch(publication, value => emit('change', value), { immediate: true })
         </el-select>
         <span v-else>{{ template?.name || '等待选择商品或在 CRM 设置规格模板' }}</span>
       </el-form-item>
+      <el-alert v-if="template && partnerCodeParts.length !== 4"
+        title="合作产品需要 CRM 配好供应商简码、款式顺序号、手机型号、颜色四段自动编码规则和对应规格模板。请先完善 CRM 配置后再上架。"
+        type="warning" :closable="false" />
       <el-form-item label="商品来源" required>
         <el-select v-model="source" data-test="publication-source"><el-option label="贸易款" value="EXTERNAL_PURCHASE" /><el-option label="自研款" value="SELF_DEVELOPED" /></el-select>
       </el-form-item>
@@ -246,6 +285,9 @@ watch(publication, value => emit('change', value), { immediate: true })
         <small v-else-if="!sku.eligible" class="publication-error">{{ sku.reason }}</small>
         <small v-else-if="template?.legacyPhone && !sku.phoneModelCode" class="publication-error">所选模板需要已关联的手机型号</small>
         <div v-if="selected.includes(sku.internalSkuId) && drafts[sku.internalSkuId]" class="publication-settings">
+          <el-form-item v-if="partnerCodeParts.length" label="合作产品货号">
+            <el-input :model-value="partnerCodePreview(sku)" readonly />
+          </el-form-item>
           <el-form-item label="销售价" required>
             <el-input-number v-model="drafts[sku.internalSkuId].basePrice" :min="0" :precision="4" :controls="false" placeholder="本次销售价" data-test="publication-price" />
           </el-form-item>

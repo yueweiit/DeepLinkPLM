@@ -49,7 +49,7 @@ class PartnerSelectionLocalIntegrationTest {
    create table plm_supplier_profile(supplier_id bigserial,supplier_code varchar(64) primary key,supplier_name text,supplier_type text default 'company',status text default 'active',needs_review boolean default false,version bigint default 0,data jsonb default '{}',deleted_flag int default 0,updated_at timestamp default now(),updated_by text);
    insert into plm_supplier_profile(supplier_code,supplier_name) values('XD-SUP','熊大');
    """);
-  try(var c=ds.getConnection()){ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1200__partner_selection_rows.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1210__supplier_ranges.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1220__partner_file_jobs.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261022_1700__partner_catalog_style_identity.sql"));}
+  try(var c=ds.getConnection()){ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1200__partner_selection_rows.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1210__supplier_ranges.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261021_1220__partner_file_jobs.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261022_1700__partner_catalog_style_identity.sql"));ScriptUtils.executeSqlScript(c,new ClassPathResource("db/migration/V20261222_1200__partner_supplier_style_numbers.sql"));}
   jdbc.update("update plm_supplier_profile set short_code='XD' where supplier_code='XD-SUP'");
   var access=mock(PilotAccessService.class);when(access.actor()).thenReturn(new CurrentUser(1L,"qa-engineer","国内工程QA",false));when(access.actorId()).thenReturn(1L);when(access.visibleSqlClause(anyString(),anyString())).thenReturn("true");when(access.hasPermission(anyString())).thenReturn(true);
   permissions=mock(PartnerOperationsAccess.class);when(permissions.engineering()).thenReturn(true);when(permissions.costs()).thenReturn(true);audit=mock(OperationLogService.class);
@@ -99,6 +99,21 @@ class PartnerSelectionLocalIntegrationTest {
   var source=tx.execute(s->catalog.createSource(values("name","真实供方候选资料","supplierCode","XD-SUP","requestId",UUID.randomUUID().toString())));long id=number(source.get("id"));String line=UUID.randomUUID().toString();
   var quotes=new PartnerQuoteLines(store,permissions,selections);tx.execute(s->quotes.patch(id,values("version",source.get("version"),"requestId",UUID.randomUUID().toString(),"operations",List.of(values("rowId",line,"rowVersion",0,"changes",values("name","同款支架","modelText","Phone12 / Phone13","phoneModelIds",List.of(12L,13L),"material","TPU","notes","供方原文保留"))))));
   return values("sourceKind","quote","recordId",id,"rowId",line,"rowVersion",1L,"recordVersion",store.load(id,"supplier_quote",false).get("version"));
+ }
+ @Test void supplierStyleSequenceIsThreeDigitStableAndScopedToSupplier(){
+  var styles=new PartnerCatalogStyles(store);var source=quoteSource();var record=number(source.get("recordId"));var rowId=text(source.get("rowId"));
+  var persisted=jdbc.queryForMap("select row_version,data::text as fields from plm_partner_quote_line where record_id=? and line_id=?::uuid",record,rowId);
+  var row=decode(store.json,persisted.get("fields"));row.put("rowId",rowId);row.put("rowVersion",number(persisted.get("row_version")));row.put("supplierCode","XD-SUP");
+  var allocated=tx.execute(t->styles.ensure("quote",record,row,0,"QA合作款式序号","QA-style-sequence-one"));
+  assertEquals(1,number(allocated.get("supplierStyleNumber")));
+  var repeated=tx.execute(t->styles.ensure("quote",record,row,number(allocated.get("catalogStyleId")),"QA合作款式序号复用","QA-style-sequence-repeat"));
+  assertEquals(allocated.get("catalogStyleId"),repeated.get("catalogStyleId"));assertEquals(1,number(repeated.get("supplierStyleNumber")));
+
+  var nextSource=quoteSource();var nextRecord=number(nextSource.get("recordId"));var nextRowId=text(nextSource.get("rowId"));
+  var nextPersisted=jdbc.queryForMap("select row_version,data::text as fields from plm_partner_quote_line where record_id=? and line_id=?::uuid",nextRecord,nextRowId);
+  var nextRow=decode(store.json,nextPersisted.get("fields"));nextRow.put("rowId",nextRowId);nextRow.put("rowVersion",number(nextPersisted.get("row_version")));nextRow.put("supplierCode","XD-SUP");
+  var next=tx.execute(t->styles.ensure("quote",nextRecord,nextRow,0,"QA合作款式序号递增","QA-style-sequence-two"));
+  assertEquals(2,number(next.get("supplierStyleNumber")));
  }
  private Map<String,Object> addCatalog(Map<String,Object> identity,List<Long> phones,long target,String request){
   var item=new LinkedHashMap<>(identity);item.put("phoneModelIds",phones);var command=values("supplierCode","XD-SUP","items",List.of(item),"selectionName","工程主动选中","requestId",request);

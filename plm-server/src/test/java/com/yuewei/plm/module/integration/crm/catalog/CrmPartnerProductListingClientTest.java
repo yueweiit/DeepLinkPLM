@@ -76,8 +76,8 @@ class CrmPartnerProductListingClientTest {
             assertThat(adapter.ready()).isTrue();
             assertThat(adapter.upsertProduct(delivery, Map.of("name", "合作商品", "introduction", "经确认的介绍", "photos", refs)))
                     .isEqualTo("crm-product");
-            assertThat(adapter.upsertSku(delivery, "crm-product", sku)).isEqualTo(new CrmProductListingClient.SkuReceipt("crm-sku", false));
-            assertThat(adapter.upsertSku(delivery, "crm-product", sku)).isEqualTo(new CrmProductListingClient.SkuReceipt("crm-sku", false));
+            assertThat(adapter.upsertSku(delivery, "crm-product", sku)).isEqualTo(new CrmProductListingClient.SkuReceipt("crm-sku", false,"NBA4030018502"));
+            assertThat(adapter.upsertSku(delivery, "crm-product", sku)).isEqualTo(new CrmProductListingClient.SkuReceipt("crm-sku", false,"NBA4030018502"));
 
             assertThat(resultQueries).hasSize(3).allSatisfy(query -> assertThat(query).contains("externalSystem=PLM", "externalProductId=partner-71"));
             assertThat(writes).hasSize(2).allSatisfy(body -> assertThat(body.path("action").asText()).isEqualTo("UPDATE"));
@@ -116,7 +116,7 @@ class CrmPartnerProductListingClientTest {
         verify(crm,never()).sync(any());
     }
 
-    @Test void publishesUsingTheChosenGenericTemplateSourceSpecificationsAndSalePrice() throws Exception {
+    @Test void rejectsPartnerPublicationWhenTheChosenTemplateDoesNotUseTheFourCodeGroups() throws Exception {
         var crm=mock(CrmCatalogClient.class);
         var photos=mock(CrmProductListingPhotos.class);
         var adapter=new CrmPartnerProductListingClient(crm,photos,new CrmProductListingProperties(),json);
@@ -129,23 +129,120 @@ class CrmPartnerProductListingClientTest {
                 [{"kind":"SPEC_TEMPLATE","id":"lace-template","revision":3,"fields":[{"id":"length","name":"长度","required":true}]}]
                 """));
         when(photos.urls(eq(90L),anyList())).thenReturn(List.of("https://plm.example/photo"));
-        var published=receipt(true,"PUBLISHED");
-        ((ObjectNode)published.at("/skus/0")).put("status","ACTIVE");
-        when(crm.sync(any())).thenReturn(published);
+        assertThatThrownBy(() -> adapter.publish(delivery,Map.of("name","合作商品","introduction","已确认介绍"),List.of(generic),input,""))
+                .isInstanceOf(CrmProductListingClient.DeliveryException.class).hasMessageContaining("四段自动编码规则");
+        verify(crm,never()).sync(any());
+        verify(crm,never()).models();
+    }
 
-        var outcome=adapter.publish(delivery,Map.of("name","合作商品","introduction","已确认介绍"),List.of(generic),input,"");
+    @Test void publishesPartnerSkuUsingTemplateCodeGroupsAndStoresTheGeneratedReceiptCode() throws Exception {
+        var crm=mock(CrmCatalogClient.class);
+        var photos=mock(CrmProductListingPhotos.class);
+        when(photos.urls(eq(90L),anyList())).thenReturn(List.of("https://plm.example/photo"));
+        when(crm.colorTranslationsByCode()).thenReturn(Map.of("01",new CrmCatalogClient.ColorTranslations("Black","Negro")));
+        var adapter=new CrmPartnerProductListingClient(crm,photos,new CrmProductListingProperties(),json);
+        var supplier=new CrmListingPublication.CodeGroupValue("XD","熊大");
+        var style=new CrmListingPublication.CodeGroupValue("001","保护壳");
+        var phone=new CrmListingPublication.CodeGroupValue("1218","型号 1218");
+        var color=new CrmListingPublication.CodeGroupValue("01","黑色");
+        var groups=new java.util.LinkedHashMap<String,CrmListingPublication.CodeGroupValue>();
+        groups.put("supplier-group",supplier); groups.put("style-group",style);
+        groups.put("phone-group",phone); groups.put("color-group",color);
+        var input=new CrmListingPublication(null,"partner-template",4,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
+                new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),Map.of(101L,
+                    new CrmListingPublication.Sku(new BigDecimal("42"),null,null,null,Map.of(),groups)));
+        var partnerSku=Map.<String,Object>of("internalSkuId",101,"skuCode","NBA4030018502","skuName","合作 SKU",
+                "phoneModelCode","1218","colorCode","01","color","黑色");
+        var definitions=json.readTree("""
+                [
+                  {"kind":"SPEC_TEMPLATE","id":"partner-template","revision":4,"active":true,"codingMode":"AUTO","codingRuleId":"partner-rule",
+                   "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},
+                   "fields":[{"id":"supplier","codeGroupId":"supplier-group","required":true},
+                             {"id":"style","codeGroupId":"style-group","required":true},
+                             {"id":"phone","codeGroupId":"phone-group","required":true},
+                             {"id":"color","codeGroupId":"color-group","required":true}]},
+                  {"kind":"CODE_RULE","id":"partner-rule","separator":"","parts":[
+                    {"id":"p1","source":"CODE_GROUP","codeGroupId":"supplier-group"},
+                    {"id":"p2","source":"CODE_GROUP","codeGroupId":"style-group"},
+                    {"id":"p3","source":"CODE_GROUP","codeGroupId":"phone-group"},
+                    {"id":"p4","source":"CODE_GROUP","codeGroupId":"color-group"}]},
+                  {"kind":"CODE_GROUP","id":"supplier-group"},
+                  {"kind":"CODE_GROUP","id":"style-group"},
+                  {"kind":"CODE_GROUP","id":"phone-group","masterSource":"PHONE_MODEL"},
+                  {"kind":"CODE_GROUP","id":"color-group","masterSource":"COLOR_ENCODING"}
+                ]
+                """);
+        when(crm.result("partner-71")).thenReturn(json.nullNode());
+        when(crm.catalog()).thenReturn(definitions);
+        var accepted=(ObjectNode)receipt(true,"PUBLISHED");
+        ((ObjectNode)accepted.at("/skus/0")).put("itemCode","XD001121801").put("status","ACTIVE");
+        when(crm.sync(any())).thenReturn(accepted);
 
-        assertThat(outcome.skus().get(101L).listed()).isTrue();
+        var outcome=adapter.publish(delivery,Map.of("name","合作商品","photos",List.of(Map.of("id",81))),List.of(partnerSku),input,"");
+
+        assertThat(outcome.skus().get(101L).itemCode()).isEqualTo("XD001121801");
         var sent=ArgumentCaptor.forClass(ObjectNode.class);
         verify(crm).sync(sent.capture());
-        assertThat(sent.getValue().path("action").asText()).isEqualTo("PUBLISH");
-        assertThat(sent.getValue().at("/catalog/templateId").asText()).isEqualTo("lace-template");
-        assertThat(sent.getValue().at("/catalog/source").asText()).isEqualTo("SELF_DEVELOPED");
-        assertThat(sent.getValue().at("/catalog/supplierIds/0").asText()).isEqualTo("supplier-1");
-        assertThat(sent.getValue().at("/catalog/sales/production").asBoolean()).isTrue();
-        assertThat(sent.getValue().at("/skus/0/specValues/length").asText()).isEqualTo("30");
-        assertThat(sent.getValue().at("/skus/0/basePrice").decimalValue()).isEqualByComparingTo("55.25");
-        verify(crm,never()).models();
+        var sentSku=sent.getValue().at("/skus/0");
+        assertThat(sentSku.path("itemCode").asText()).isEmpty();
+        assertThat(sentSku.at("/codeGroupValues/supplier-group/code").asText()).isEqualTo("XD");
+        assertThat(sentSku.at("/codeGroupValues/style-group/code").asText()).isEqualTo("001");
+        assertThat(sentSku.at("/codeGroupValues/phone-group/code").asText()).isEqualTo("1218");
+        assertThat(sentSku.at("/codeGroupValues/color-group/code").asText()).isEqualTo("01");
+    }
+
+    @Test void reusesAnExistingGeneratedPartnerSkuAfterARepeatedSubmission() throws Exception {
+        var crm=mock(CrmCatalogClient.class);
+        var photos=mock(CrmProductListingPhotos.class);
+        when(photos.urls(eq(90L),anyList())).thenReturn(List.of("https://plm.example/photo"));
+        var adapter=new CrmPartnerProductListingClient(crm,photos,new CrmProductListingProperties(),json);
+        var selected=new CrmListingPublication.Target("crm-product","crm-series","已有关联合作商品");
+        var groups=new java.util.LinkedHashMap<String,CrmListingPublication.CodeGroupValue>();
+        groups.put("supplier-group",new CrmListingPublication.CodeGroupValue("XD","熊大"));
+        groups.put("style-group",new CrmListingPublication.CodeGroupValue("001","保护壳"));
+        groups.put("phone-group",new CrmListingPublication.CodeGroupValue("1218","型号 1218"));
+        groups.put("color-group",new CrmListingPublication.CodeGroupValue("01","黑色"));
+        var input=new CrmListingPublication(selected,"partner-template",4,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
+                new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),Map.of(101L,
+                    new CrmListingPublication.Sku(null,null,null,null,Map.of(),groups)));
+        var partnerSku=Map.<String,Object>of("internalSkuId",101,"skuCode","NBA4030018502","skuName","合作 SKU",
+                "phoneModelCode","1218","colorCode","01","color","黑色");
+        when(crm.result("partner-71")).thenReturn(json.nullNode());
+        when(crm.candidates("已有关联合作商品",1)).thenReturn(json.readTree("""
+                {"total":1,"records":[{"crmProductId":"crm-product","productSeriesId":"crm-series","bindingStatus":"UNBOUND"}]}
+                """));
+        when(crm.series("crm-series")).thenReturn(json.readTree("""
+                {"id":"crm-series","organizationId":"org","seriesNameZh":"已有关联合作商品","status":"ACTIVE","syncStatus":"SYNCED",
+                 "catalogConfig":{"template":{"id":"partner-template","revision":4,"codingMode":"AUTO","codingRuleId":"partner-rule",
+                   "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},"fields":[
+                   {"id":"supplier","codeGroupId":"supplier-group"},{"id":"style","codeGroupId":"style-group"},
+                   {"id":"phone","codeGroupId":"phone-group"},{"id":"color","codeGroupId":"color-group"}]}}}
+                """));
+        when(crm.skuPage("crm-series","",1)).thenReturn(json.readTree("""
+                {"total":1,"records":[{"id":"crm-sku","itemCode":"XD001121801","productSeriesId":"crm-series","organizationId":"org",
+                  "status":"ACTIVE","syncStatus":"SYNCED","basePrice":42,"specValues":{"supplier":"supplier-xd","style":"style-001","phone":"phone-1218","color":"color-01"}}]}
+                """));
+        when(crm.catalog()).thenReturn(json.readTree("""
+                [{"kind":"CODE_RULE","id":"partner-rule","separator":"","parts":[
+                  {"id":"p1","source":"CODE_GROUP","codeGroupId":"supplier-group"},
+                  {"id":"p2","source":"CODE_GROUP","codeGroupId":"style-group"},
+                  {"id":"p3","source":"CODE_GROUP","codeGroupId":"phone-group"},
+                  {"id":"p4","source":"CODE_GROUP","codeGroupId":"color-group"}]},
+                 {"kind":"CODE_GROUP","id":"supplier-group"},{"kind":"CODE_GROUP","id":"style-group"},
+                 {"kind":"CODE_GROUP","id":"phone-group","masterSource":"PHONE_MODEL"},
+                 {"kind":"CODE_GROUP","id":"color-group","masterSource":"COLOR_ENCODING"}]
+                """));
+        when(crm.bindProduct(any())).thenReturn(json.readTree("""
+                {"crmProductId":"crm-product","productSeriesId":"crm-series"}
+                """));
+        var accepted=(ObjectNode)receipt(true,"PUBLISHED");
+        ((ObjectNode)accepted.at("/skus/0")).put("itemCode","XD001121801").put("status","ACTIVE");
+        when(crm.sync(any())).thenReturn(accepted);
+
+        assertThat(adapter.publish(delivery,Map.of(),List.of(partnerSku),input,"").skus().get(101L).itemCode())
+                .isEqualTo("XD001121801");
+        verify(crm).bindSkus(Map.of("externalSystem","PLM","externalProductId","partner-71",
+                "mappings",List.of(Map.of("externalSkuId","partner-101","crmSkuId","crm-sku"))));
     }
 
     @Test void retriesOnlyTheShopAfterCrmAlreadyAcceptedThePublication() throws Exception {
@@ -181,28 +278,46 @@ class CrmPartnerProductListingClientTest {
         var adapter=new CrmPartnerProductListingClient(crm,mock(CrmProductListingPhotos.class),new CrmProductListingProperties(),json);
         var selected=new CrmListingPublication.Target("crm-product","crm-series","CRM 已有款");
         var actual=Map.<String,Object>of("internalSkuId",101,"skuCode","NBA4030018502","skuName","已核对商品");
+        var groups=new java.util.LinkedHashMap<String,CrmListingPublication.CodeGroupValue>();
+        groups.put("supplier-group",new CrmListingPublication.CodeGroupValue("XD","熊大"));
+        groups.put("style-group",new CrmListingPublication.CodeGroupValue("001","保护壳"));
+        groups.put("phone-group",new CrmListingPublication.CodeGroupValue("1218","型号 1218"));
+        groups.put("color-group",new CrmListingPublication.CodeGroupValue("01","黑色"));
         var input=new CrmListingPublication(selected,"lace-template",3,"SELF_DEVELOPED",false,List.of(),List.of(),
                 new CrmListingPublication.Sales(false,true,List.of("NO_PRINT")),Map.of(101L,
-                    new CrmListingPublication.Sku(null,null,null,null,Map.of("length","30"))));
+                    new CrmListingPublication.Sku(null,null,null,null,Map.of(),groups)));
         when(crm.result("partner-71")).thenReturn(json.nullNode());
         when(crm.candidates("CRM 已有款",1)).thenReturn(json.readTree("""
                 {"total":1,"records":[{"crmProductId":"crm-product","productSeriesId":"crm-series","bindingStatus":"UNBOUND"}]}
                 """));
         when(crm.series("crm-series")).thenReturn(json.readTree("""
                 {"id":"crm-series","organizationId":"org","seriesNameZh":"CRM 已有款","status":"ACTIVE","syncStatus":"SYNCED","mainImage":"existing",
-                 "catalogConfig":{"source":"SELF_DEVELOPED","template":{"id":"lace-template","revision":3,"fields":[{"id":"length","required":true}]}}}
+                 "catalogConfig":{"source":"SELF_DEVELOPED","template":{"id":"lace-template","revision":3,"codingMode":"AUTO","codingRuleId":"partner-rule",
+                    "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},"fields":[
+                      {"id":"supplier","codeGroupId":"supplier-group"},{"id":"style","codeGroupId":"style-group"},
+                      {"id":"phone","codeGroupId":"phone-group"},{"id":"color","codeGroupId":"color-group"}]}}}
                 """));
         var skuPage = (ObjectNode) json.readTree("""
-                {"total":2,"records":[{"id":"crm-sku","itemCode":"NBA4030018502","productSeriesId":"crm-series",
-                  "organizationId":"org","basePrice":78,"specValues":{"length":"30"}},
+                {"total":2,"records":[{"id":"crm-sku","itemCode":"XD001121801","productSeriesId":"crm-series",
+                  "organizationId":"org","basePrice":78,"specValues":{"supplier":"supplier-xd","style":"style-001","phone":"phone-1218","color":"color-01"}},
                   {"id":"other","itemCode":"OTHER-CODE","status":"ACTIVE","syncStatus":"PENDING"}]}
                 """);
         when(crm.skuPage("crm-series","",1)).thenReturn(skuPage);
+        when(crm.catalog()).thenReturn(json.readTree("""
+                [{"kind":"CODE_RULE","id":"partner-rule","separator":"","parts":[
+                  {"id":"p1","source":"CODE_GROUP","codeGroupId":"supplier-group"},
+                  {"id":"p2","source":"CODE_GROUP","codeGroupId":"style-group"},
+                  {"id":"p3","source":"CODE_GROUP","codeGroupId":"phone-group"},
+                  {"id":"p4","source":"CODE_GROUP","codeGroupId":"color-group"}]},
+                 {"kind":"CODE_GROUP","id":"supplier-group"},{"kind":"CODE_GROUP","id":"style-group"},
+                 {"kind":"CODE_GROUP","id":"phone-group","masterSource":"PHONE_MODEL"},
+                 {"kind":"CODE_GROUP","id":"color-group","masterSource":"COLOR_ENCODING"}]
+                """));
         when(crm.bindProduct(any())).thenReturn(json.readTree("""
                 {"crmProductId":"crm-product","productSeriesId":"crm-series"}
                 """));
         var published=receipt(true,"PUBLISHED");
-        ((ObjectNode)published.at("/skus/0")).put("status","ACTIVE");
+        ((ObjectNode)published.at("/skus/0")).put("itemCode","XD001121801").put("status","ACTIVE");
         when(crm.sync(any())).thenReturn(published);
 
         assertThatThrownBy(() -> adapter.publish(delivery,Map.of(),List.of(actual),input,""))
@@ -222,62 +337,23 @@ class CrmPartnerProductListingClientTest {
                 && command.at("/catalog/source").asText().equals("SELF_DEVELOPED")));
     }
 
-    @Test void preservesExistingPhoneSkuNamesAndReadsTranslationsOnlyForNewSkus() throws Exception {
+    @Test void rejectsLegacyPhoneTemplateForPartnerPublication() throws Exception {
         var crm = mock(CrmCatalogClient.class);
-        var adapter = new CrmPartnerProductListingClient(crm, mock(CrmProductListingPhotos.class),
-                new CrmProductListingProperties(), json);
-        var prior = (ObjectNode) receipt(true, "PUBLISHED");
-        ((ObjectNode) prior.at("/skus/0")).put("status", "ACTIVE");
-        when(crm.result("partner-71")).thenReturn(prior);
-        when(crm.series("crm-series")).thenReturn(json.readTree("""
-                {"id":"crm-series","organizationId":"org","status":"ACTIVE","syncStatus":"SYNCED","mainImage":"existing",
-                 "catalogConfig":{"template":{"id":"standard","revision":2,"legacyPhone":true}}}
+        var photos = mock(CrmProductListingPhotos.class);
+        var adapter = new CrmPartnerProductListingClient(crm, photos,new CrmProductListingProperties(), json);
+        when(crm.result("partner-71")).thenReturn(json.nullNode());
+        when(crm.catalog()).thenReturn(json.readTree("""
+                [{"kind":"SPEC_TEMPLATE","id":"standard","revision":2,"active":true,"codingMode":"AUTO","legacyPhone":true}]
                 """));
-        when(crm.models()).thenReturn(json.readTree("""
-                [{"id":"phone-0185","phoneBrandId":"brand-1","modelCode":"0185","status":"ACTIVE"}]
-                """));
-        when(crm.skuPage("crm-series", "", 1)).thenReturn(json.readTree("""
-                {"total":1,"records":[{"id":"crm-sku","itemCode":"NBA4030018502","productSeriesId":"crm-series",
-                 "organizationId":"org","phoneModelId":"phone-0185","colorShortCode":"02","status":"ACTIVE",
-                 "syncStatus":"SYNCED","basePrice":78,"productName":"CRM original","colorNameEn":"CRM original black"}]}
-                """));
-        var keep = new CrmListingPublication.Sku(null, null, null, null, Map.of());
-        var sales = new CrmListingPublication.Sales(false, false, List.of("NO_PRINT"));
-        var existingOnly = new CrmListingPublication(null, "standard", 2, "EXTERNAL_PURCHASE", false,
-                List.of(), List.of(), sales, Map.of(101L, keep));
-        when(crm.sync(any())).thenReturn(prior);
+        var input = new CrmListingPublication(null, "standard", 2, "EXTERNAL_PURCHASE", false,
+                List.of(), List.of(),new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),
+                Map.of(101L,new CrmListingPublication.Sku(BigDecimal.TEN,null,null,null,Map.of())));
 
-        assertThat(adapter.publish(delivery, Map.of(), List.of(sku), existingOnly, "").skus().get(101L).listed()).isTrue();
-        verify(crm, never()).colorTranslationsByCode();
-
-        var added = Map.<String, Object>of("internalSkuId", 102, "skuCode", "NBA4030018501",
-                "skuName", "合作红色", "phoneModelCode", "0185", "colorCode", "01", "color", "红色");
-        var mixed = new CrmListingPublication(null, "standard", 2, "EXTERNAL_PURCHASE", false, List.of(), List.of(), sales,
-                Map.of(101L, keep, 102L, new CrmListingPublication.Sku(BigDecimal.TEN, null, null, null, Map.of())));
-        var published = prior.deepCopy();
-        ((com.fasterxml.jackson.databind.node.ArrayNode) published.path("skus")).addObject().put("externalSkuId", "partner-102")
-                .put("skuId", "crm-sku-2").put("itemCode", "NBA4030018501").put("status", "ACTIVE").put("syncStatus", "SYNCED");
-        when(crm.colorTranslationsByCode()).thenReturn(Map.of("01", new CrmCatalogClient.ColorTranslations("Red", "Rojo")));
-        when(crm.sync(any())).thenReturn(published);
-
-        assertThat(adapter.publish(delivery, Map.of(), List.of(sku, added), mixed, "").skus().get(102L).listed()).isTrue();
-        var sent = ArgumentCaptor.forClass(ObjectNode.class);
-        verify(crm, times(2)).sync(sent.capture());
-        for (var command : sent.getAllValues()) {
-            var reused = command.at("/skus/0");
-            assertThat(reused.path("externalSkuId").asText()).isEqualTo("partner-101");
-            assertThat(reused.has("itemCode") || reused.has("productName") || reused.has("colorNameZh")
-                    || reused.has("colorNameEn") || reused.has("colorNameEs") || reused.has("phoneModelId")).isFalse();
-        }
-        var created = sent.getValue().at("/skus/1");
-        assertThat(created.path("itemCode").asText()).isEqualTo("NBA4030018501");
-        assertThat(created.path("phoneModelId").asText()).isEqualTo("phone-0185");
-        assertThat(created.path("colorNameZh").asText()).isEqualTo("红色");
-        assertThat(created.path("colorNameEn").asText()).isEqualTo("Red");
-        assertThat(created.path("colorNameEs").asText()).isEqualTo("Rojo");
-        verify(crm).colorTranslationsByCode();
+        assertThatThrownBy(() -> adapter.publish(delivery,Map.of("name","合作商品"),List.of(sku),input,""))
+                .isInstanceOf(CrmProductListingClient.DeliveryException.class).hasMessageContaining("四段自动编码规则");
+        verify(crm,never()).sync(any());
+        verify(photos,never()).urls(anyLong(),anyList());
     }
-
     private JsonNode receipt(boolean withSku, String publication) {
         var body = json.createObjectNode().put("externalSystem", "PLM").put("externalProductId", "partner-71")
                 .put("productId", "crm-product").put("productSeriesId", "crm-series").put("acceptance", "ACCEPTED")

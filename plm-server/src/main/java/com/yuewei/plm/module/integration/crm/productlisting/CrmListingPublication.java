@@ -34,5 +34,14 @@ public record CrmListingPublication(
     public record Sku(@DecimalMin("0") @Digits(integer = 12, fraction = 4) BigDecimal basePrice,
                       @Size(max = 50) String version, @Size(max = 128) String comboName,
                       @Pattern(regexp = "1|2") String moldStatus,
-                      @NotNull @Size(max = 100) Map<@NotBlank @Size(max = 128) String, @NotNull @Size(max = 500) String> specValues) {}
+                      @NotNull @Size(max = 100) Map<@NotBlank @Size(max = 128) String, @NotNull @Size(max = 500) String> specValues,
+                      @Size(max = 100) Map<@NotBlank @Size(max = 128) String, @NotNull @Valid CodeGroupValue> codeGroupValues) {
+        public Sku(BigDecimal basePrice, String version, String comboName, String moldStatus,
+                   Map<String,String> specValues) {
+            this(basePrice, version, comboName, moldStatus, specValues, Map.of());
+        }
+    }
+
+    public record CodeGroupValue(@NotBlank @Size(max = 128) String code,
+                                 @NotBlank @Size(max = 255) String name) {}
 }

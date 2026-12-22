@@ -150,10 +150,35 @@ public class PartnerOperationsService {
   }
   if(action.equals("reference")){
    require(text(d.get("sourceKind")).equals("sample")&&text(d.get("status")).equals("signed")&&text(map(d.get("resultSnapshot")).get("result")).equals("pass"),"仅本次检验通过且工厂已签的样品可指定对照用途");var p=source(number(d.get("parentId")));require(text(p.get("kind")).equals("sample"),"对照样品引用原台账");
-   String location=required(input.get("location"),"实际存放位置");require(maps(SampleLedger.replay(store.events(number(p.get("id")))).view().get("positions")).stream().anyMatch(pos->location.equals(pos.get("name"))&&number(pos.get("onhand"))>0),"请引用原样品台账有实物的当前位置；移动去向先在原记录办理，不另建对照库存");
-   var reference=Map.<String,Object>of("sampleId",p.get("id"),"location",location,"custodian",required(input.get("custodian"),"实际保管人"),"reason",required(input.get("reason"),"对照用途／范围说明"),"date",date(input.get("date")));d.put("referenceSample",reference);return reference;
+   var positions=maps(SampleLedger.replay(store.events(number(p.get("id")))).view().get("positions")).stream()
+           .filter(pos->number(pos.get("onhand"))>0).toList();
+   String requestedLocation=text(input.get("location"));
+   var matches=requestedLocation.isEmpty()
+           ?positions.size()==1?positions:List.<Map<String,Object>>of()
+           :positions.stream().filter(pos->requestedLocation.equals(text(pos.get("name")))
+                   ||requestedLocation.equals(referenceLocation(pos))).toList();
+   require(matches.size()==1,"请引用原样品台账有实物的当前位置；移动去向先在原记录办理，不另建对照库存");
+   var position=matches.get(0);String location=referenceLocation(position);
+   String custodian=sampleCustodian(p,position);
+   require(!custodian.isEmpty(),"原样品台账未记录该位置的实际保管人，请先核对原样品记录");
+   var reference=new LinkedHashMap<String,Object>();reference.put("sampleId",p.get("id"));reference.put("location",location);
+   reference.put("site",text(position.get("site")));reference.put("locationId",number(position.get("locationId")));
+   reference.put("locationCode",text(position.get("locationCode")));reference.put("custodian",required(custodian,"实际保管人"));
+   reference.put("reason",required(input.get("reason"),"对照用途／范围说明"));reference.put("date",date(input.get("date")));
+   d.put("referenceSample",reference);return reference;
   }
   throw invalid("检验动作无效");
+ }
+ private String sampleCustodian(Map<String,Object> sample,Map<String,Object> position){
+  var matching=maps(sample.get("custody")).stream().filter(row->number(row.get("qty"))>0&&SampleLocations.matches(position,row))
+          .map(row->text(row.get("custodian"))).filter(value->!value.isEmpty()).distinct().toList();
+  if(matching.size()==1)return matching.get(0);
+  return matching.isEmpty()?text(sample.get("custodian")):"";
+ }
+ private static String referenceLocation(Map<String,Object> position){
+  String site=text(position.get("site")),name=text(position.get("name"));
+  if(!name.isEmpty())return site.isEmpty()?name:site+" · "+name;
+  return site.isEmpty()?"库位未登记":site+" · 库位未登记";
  }
  private long otherReleased(long parent,long exclude,long spec,long replacing){
   var rows=store.jdbc.queryForList("select record_id,data::text from plm_partner_record where parent_record_id=? and kind='inspection' and record_id<>? and status in ('pending_signature','signed') and deleted_flag=0",parent,exclude);long total=0;var events=store.events(parent);

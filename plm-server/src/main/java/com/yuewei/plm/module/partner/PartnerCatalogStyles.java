@@ -68,7 +68,7 @@ public class PartnerCatalogStyles {
  private Map<SourceKey,Map<String,Object>> identities(Collection<SourceKey> keys){
   if(keys.isEmpty())return Map.of();
   var requested=keys.stream().distinct().map(k->Map.of("source_kind",k.kind(),"record_id",k.record(),"row_id",k.row())).toList();
-  var found=store.jdbc.queryForList("select s.style_id as \"catalogStyleId\",s.code as \"catalogStyleCode\",s.supplier_code as \"supplierCode\",coalesce(p.short_code,'') as \"supplierShortCode\",x.fields::text,x.source_kind,x.record_id,x.row_id as source_row_id from jsonb_to_recordset(?::jsonb) requested(source_kind text,record_id bigint,row_id uuid) join plm_partner_catalog_style_source x on x.source_kind=requested.source_kind and x.record_id=requested.record_id and x.row_id=requested.row_id join plm_partner_catalog_style s on s.style_id=x.style_id join plm_supplier_profile p on p.supplier_code=s.supplier_code",encode(store.json,requested));
+  var found=store.jdbc.queryForList("select s.style_id as \"catalogStyleId\",s.code as \"catalogStyleCode\",s.supplier_code as \"supplierCode\",s.supplier_style_number as \"supplierStyleNumber\",coalesce(p.short_code,'') as \"supplierShortCode\",x.fields::text,x.source_kind,x.record_id,x.row_id as source_row_id from jsonb_to_recordset(?::jsonb) requested(source_kind text,record_id bigint,row_id uuid) join plm_partner_catalog_style_source x on x.source_kind=requested.source_kind and x.record_id=requested.record_id and x.row_id=requested.row_id join plm_partner_catalog_style s on s.style_id=x.style_id join plm_supplier_profile p on p.supplier_code=s.supplier_code",encode(store.json,requested));
   var result=new HashMap<SourceKey,Map<String,Object>>();for(var row:found){var value=new LinkedHashMap<>(row);var key=new SourceKey(text(value.remove("source_kind")),number(value.remove("record_id")),UUID.fromString(text(value.remove("source_row_id"))));value.putAll(decode(store.json,value.remove("fields")));String code=text(value.get("catalogStyleCode")),shortCode=text(value.remove("supplierShortCode"));value.put("catalogStyleLabel",shortCode.isEmpty()?code:shortCode+"-"+code);result.put(key,value);}return result;
  }
  public Map<String,Object> ensure(String kind,long record,Map<String,Object> row,long existingStyle,String reason,String request){
@@ -78,7 +78,10 @@ public class PartnerCatalogStyles {
   var current=identity(kind,record,text(row.get("rowId")));if(!current.isEmpty()){require(existingStyle==0||number(current.get("catalogStyleId"))==existingStyle,"已有来源款式身份不能改绑");require(supplier.equals(text(current.get("supplierCode"))),"来源款式供应商不一致");return current;}
   long style=existingStyle;
   if(style>0){var actual=store.jdbc.queryForList("select s.supplier_code from plm_partner_catalog_style s where s.style_id=? and exists(select 1 from plm_partner_catalog_style_source x join plm_partner_record r on r.record_id=x.record_id where x.style_id=s.style_id and r.deleted_flag=0 and ("+store.access.visibleSqlClause("partner","r.record_id")+"))",style);require(actual.size()==1&&supplier.equals(text(actual.get(0).get("supplier_code"))),"目录款式不存在、无权访问或属于其他供应商");}
-  else style=store.jdbc.queryForObject("insert into plm_partner_catalog_style(supplier_code,created_by) values(?,?) returning style_id",Long.class,supplier,store.access.actor().username());
+  else {
+   int supplierStyleNumber=nextSupplierStyleNumber(supplier);
+   style=store.jdbc.queryForObject("insert into plm_partner_catalog_style(supplier_code,supplier_style_number,created_by) values(?,?,?) returning style_id",Long.class,supplier,supplierStyleNumber,store.access.actor().username());
+  }
   var fields=PartnerCatalogFields.normalize(row,Map.of(),true);
   String table=kind.equals("quote")?"plm_partner_quote_line":"plm_partner_selection_row",column=kind.equals("quote")?"line_id":"row_id";
   var head=store.load(record,kind.equals("quote")?"supplier_quote":"selection",false);long rowVersion=store.jdbc.queryForObject("select row_version from "+table+" where record_id=? and "+column+"=?::uuid",Long.class,record,row.get("rowId"));
@@ -86,6 +89,13 @@ public class PartnerCatalogStyles {
   String eventKey="cp-"+UUID.nameUUIDFromBytes((request+":"+key).getBytes(StandardCharsets.UTF_8));
   store.event(record,"catalog_style_identity",Map.of("sourceKind",kind,"sourceRowId",row.get("rowId"),"catalogStyleId",style,"newStyle",existingStyle==0,"reason",required(reason,"款式关联原因")),eventKey);
   return identity(kind,record,text(row.get("rowId")));
+ }
+ private int nextSupplierStyleNumber(String supplier){
+  store.jdbc.update("insert into plm_supplier_style_sequence(supplier_code,next_number) values(?,1) on conflict(supplier_code) do nothing",supplier);
+  int next=store.jdbc.queryForObject("select next_number from plm_supplier_style_sequence where supplier_code=? for update",Integer.class,supplier);
+  require(next<=999,"该供应商已达到 999 个合作款式，不能再新增款式");
+  store.jdbc.update("update plm_supplier_style_sequence set next_number=?,updated_at=now() where supplier_code=?",next+1,supplier);
+  return next;
  }
  public Map<String,Object> enrich(String kind,long record,Map<String,Object> source){
   return withIdentity(source,identity(kind,record,text(source.get("rowId"))));
@@ -101,7 +111,7 @@ public class PartnerCatalogStyles {
  }
  private Map<String,Object> withIdentity(Map<String,Object> source,Map<String,Object> id){
   var result=PartnerCatalogFields.project(source);
-  if(!id.isEmpty()){for(String key:List.of("catalogStyleId","catalogStyleCode","catalogStyleLabel"))result.put(key,id.get(key));
+  if(!id.isEmpty()){for(String key:List.of("catalogStyleId","catalogStyleCode","catalogStyleLabel","supplierStyleNumber","supplierShortCode"))result.put(key,id.get(key));
    // Historical normalization lives on the identity link; source JSON/row version remains intact.
    for(String key:PartnerCatalogFields.FIELDS)if(!key.equals("currencySource")&&!source.containsKey(key))if(id.containsKey(key))result.put(key,id.get(key));
    if(text(source.get("currency")).isEmpty()&&id.containsKey("currency")){result.put("currency",id.get("currency"));result.put("currencySource",id.get("currencySource"));}

@@ -6,7 +6,9 @@ import java.util.Map;
 
 public interface CrmProductListingClient {
     record Delivery(long taskId, long productId) {}
-    record SkuReceipt(String crmSkuId, boolean listed) {}
+    record SkuReceipt(String crmSkuId, boolean listed, String itemCode) {
+        public SkuReceipt(String crmSkuId, boolean listed) { this(crmSkuId, listed, ""); }
+    }
     record PublicationReceipt(String crmProductId, Map<Long, SkuReceipt> skus) {}
 
     boolean ready();
