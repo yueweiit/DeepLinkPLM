@@ -12,10 +12,14 @@ import com.yuewei.plm.module.bom.service.BomInheritanceService;
 import com.yuewei.plm.module.bom.service.ProductionConfirmationService;
 import com.yuewei.plm.module.code.repository.CodeItemRepository;
 import com.yuewei.plm.module.code.service.CodeItemService;
+import com.yuewei.plm.module.manufacturing.ManufacturingIdentityService;
+import com.yuewei.plm.module.moldsharing.MoldShareMappingService;
+import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.operationlog.repository.OperationLogRepository;
 import com.yuewei.plm.module.operationlog.service.impl.OperationLogServiceImpl;
 import com.yuewei.plm.module.process.repository.ProcessRepository;
 import com.yuewei.plm.module.process.service.ProcessRouteInheritanceService;
+import com.yuewei.plm.module.product.identity.ProductSpecificCodeRegistryService;
 import com.yuewei.plm.module.product.service.ResearchProductCodingService;
 import com.yuewei.plm.module.project.variant.repository.ProductVariantColorRepository;
 import com.yuewei.plm.module.workflow.service.WorkflowTemplateService;
@@ -26,6 +30,7 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -72,6 +77,7 @@ class ResearchAutomaticCodingLocalIntegrationTest {
         var conversion = new MoldApplicationConversion(fixture.repo,fixture.service,fixture.codes,products,
             new ProductCodeGenerator(fixture.jdbc),mock(WorkflowTemplateService.class),fixture.access,fixture.tx);
         ReflectionTestUtils.setField(conversion,"productCoding",productCoding);
+        ReflectionTestUtils.setField(conversion,"businessCodes",new ProductBusinessCodeGenerator());
         collaboration=new com.yuewei.plm.module.collaboration.CollaborationService(fixture.jdbc,fixture.json,new com.yuewei.plm.module.collaboration.CollaborationRepository(fixture.jdbc,fixture.json),fixture.tx,logs,fixture.access,fixture.codes.references());
         ReflectionTestUtils.setField(conversion,"collaboration",collaboration);
         fixture.service.setConversion(conversion);
@@ -137,7 +143,7 @@ class ResearchAutomaticCodingLocalIntegrationTest {
         var task=source.putArray("tasks").addObject().put("userid",approver).put("task_status","COMPLETED").put("task_result","AGREE");
         if(taskId!=null)task.put("taskid",taskId);
         if(finishedAt!=null)task.put("finish_time",finishedAt);
-        when(fixture.client.instance(row.get("instanceId").toString())).thenReturn(source);
+        doReturn(source).when(fixture.client).instance(row.get("instanceId").toString());
         return source;
     }
 
@@ -171,6 +177,178 @@ class ResearchAutomaticCodingLocalIntegrationTest {
         var readiness=fixture.researchDevelopment.stageReadiness(project,new com.yuewei.plm.module.project.development.DevelopmentModels.StageReadinessInput(5,null,null));
         var checks=(List<com.yuewei.plm.module.project.development.DevelopmentRules.ReadinessCheck>)readiness.get("checks");
         assertThat(checks).filteredOn(check->"MOLD_AUTHORIZATION".equals(check.code())).singleElement().satisfies(check->assertThat(check.complete()).as(check.message()).isTrue());
+    }
+
+    @Test void confirmedV2ResearchSendsAndFilesTheExactReservedMoldCodes() throws Exception {
+        var productService=ReflectionTestUtils.getField(productCoding,"productService");
+        ReflectionTestUtils.setField(productService,"codeRegistry",new ProductSpecificCodeRegistryService(fixture.jdbc));
+        String prefix=productCoding.ensurePrefix(project,"it").get("productSpecificCode").toString();
+        fixture.jdbc.update("update plm_product set material='TPU+PC' where product_id=?",project);
+        var generator=new ProductBusinessCodeGenerator();
+        var audit=mock(OperationLogService.class);
+        var manufacturing=new ManufacturingIdentityService(fixture.jdbc,fixture.json,fixture.access,fixture.codes.references(),audit,generator);
+        var sharing=new MoldShareMappingService(fixture.jdbc,fixture.json,fixture.access,manufacturing,fixture.codes.references(),audit,generator);
+        ReflectionTestUtils.setField(fixture.codes,"moldSharing",sharing);
+        ReflectionTestUtils.setField(fixture.service,"moldSharing",sharing);
+        var freeCodes=fixture.jdbc.queryForList("""
+            select candidate from (select value::text as candidate from generate_series(9900,9999) as value) phones
+             where not exists(select 1 from plm_code_item where code_type='phone_model' and code_value=phones.candidate)
+             order by candidate limit 2
+            """,String.class);
+        String baseCode=freeCodes.get(0),ownCode=freeCodes.get(1);
+        fixture.phoneModel=phone(baseCode);
+        fixture.phone=fixture.jdbc.queryForObject("select code_item_id from plm_phone_model_member where id=?",Long.class,fixture.phoneModel);
+        long ownPhone=phone(ownCode);
+        var state=fixture.researchStore.load(project);
+        var projectPlan=new LinkedHashMap<>((Map<String,Object>)state.get("plan"));
+        projectPlan.put("phoneModelIds",List.of(fixture.phoneModel,ownPhone));
+        state.put("plan",projectPlan);
+        state.put("planDraft",projectPlan);
+        fixture.researchStore.save(project,state);
+
+        var schema=fixture.currentResearchSchema();
+        String componentId="TextareaField-republished-code";
+        schema.path("schemaContent").path("items").forEach(item->{
+            if(MoldApplicationForms.COMPONENTS.get("generatedCodes").equals(item.path("props").path("id").asText())) {
+                ((ObjectNode)item).put("componentName","TextareaField");
+                ((ObjectNode)item.path("props")).put("id",componentId).put("label","生成的编码");
+            }
+        });
+        when(fixture.client.schema(fixture.props.getResearchProcessCode())).thenReturn(schema);
+        var plan=fixture.engineeringScope("new","large",List.of(fixture.phoneModel))
+            .put("codeRuleVersion",2).put("codePhoneModelId",fixture.phoneModel);
+        long sourceVersion=((Number)fixture.researchStore.load(project).get("version")).longValue();
+        var form=fixture.json.valueToTree(Map.of("productName","IT LEMOS 新品","model","QA 标准手机 "+baseCode,
+            "expectedDeliveryDate","2026-12-01","holeType","大孔Gran agujero","remark",""));
+        var input=new MoldApplicationService.Draft(form,project,fixture.phone,null,fixture.phoneModel,"new",null,null,null,
+            null,"qa-v2-code-"+UUID.randomUUID(),false,plan);
+        long setsBefore=count("select count(*) from plm_collaboration_mold_set");
+        long applicationsBefore=count("select count(*) from plm_mold_application");
+        var preview=fixture.service.previewMoldCodes(null,input,project,sourceVersion);
+        assertThat(preview).containsEntry("available",true);
+        assertThat(count("select count(*) from plm_mold_application")).isEqualTo(applicationsBefore);
+        String reserved=preview.get("generatedCodes").toString();
+        assertThat(MoldApplicationForms.codes(reserved)).containsExactlyInAnyOrder("M"+prefix+"10D"+baseCode,"M"+prefix+"20D"+baseCode);
+        var confirmed=fixture.service.confirmMoldCodeReservation(null,input,preview.get("previewFingerprint").toString(),project,sourceVersion,null);
+        long application=fixture.id(confirmed);
+        var png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6BuMAAAAASUVORK5CYII=");
+        var ready=fixture.service.upload(application,"key_photo",new MockMultipartFile("file","part.png","image/png",png),null);
+        fixture.allowWrite();
+        String instance="qa-v2-instance-"+UUID.randomUUID();
+        when(fixture.client.submit(anyMap())).thenReturn(instance);
+        var remoteForm=fixture.json.createObjectNode().put("status","RUNNING").put("business_id","QA-V2-APPROVAL");
+        var remoteFields=remoteForm.putArray("form_component_values");
+        JsonNode savedForm=(JsonNode)ready.get("form");
+        for(String name:List.of("productName","model","holeType","expectedDeliveryDate"))
+            remoteFields.addObject().put("id",MoldApplicationForms.COMPONENTS.get(name)).put("value",savedForm.path(name).asText());
+        var remoteCodes=remoteFields.addObject().put("id",componentId).put("value","");
+        when(fixture.client.instance(instance)).thenReturn(remoteForm);
+        var submitted=fixture.service.submit(application,new MoldApplicationService.Submit(fixture.version(ready),null,true),null);
+        assertThat(submitted).containsEntry("instanceId",instance).containsEntry("generatedCodes",reserved).containsEntry("moldSetId",null);
+        var payload=org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(fixture.client).submit(payload.capture());
+        assertThat((List<Map<String,String>>)payload.getValue().get("formComponentValues"))
+            .contains(Map.of("id",componentId,"name","生成的编码","value",reserved));
+        var changedPlan=plan.deepCopy();
+        ((ObjectNode)changedPlan.path("specifications").get(0)).put("holeType","precision");
+        assertThatThrownBy(()->fixture.service.saveResearchCoding(application,new MoldApplicationService.ResearchCoding(
+            fixture.version(submitted),null,null,changedPlan,"隔离验证送审后不能改孔型"),null)).hasMessageContaining("送审");
+        assertThatThrownBy(()->fixture.service.saveResearchCoding(application,new MoldApplicationService.ResearchCoding(
+            fixture.version(submitted),List.of("10"),null),null)).hasMessageContaining("送审");
+        assertThat(fixture.repo.row(application,false)).containsEntry("version",fixture.version(submitted)).containsEntry("generatedCodes",reserved);
+        var withOperation=fixture.service.saveResearchCoding(application,new MoldApplicationService.ResearchCoding(
+            fixture.version(submitted),null,"4030"),null);
+        assertThat(withOperation).containsEntry("generatedCodes",reserved).containsEntry("moldSetId",null);
+
+        remoteForm.put("status","COMPLETED").put("result","agree").putArray("tasks").addObject()
+            .put("userid",MoldApplicationForms.EXECUTION_APPROVER_USER_ID).put("taskid","qa-v2-task")
+            .put("task_status","COMPLETED").put("task_result","AGREE").put("finish_time","2026-12-01 12:00:00");
+        remoteCodes.put("value","M"+prefix+"10D"+ownCode);
+        var conflicted=sync(submitted);
+        assertThat(conflicted).containsEntry("approvalGranted",true).containsEntry("generatedCodes",reserved).containsEntry("moldSetId",null)
+            .containsEntry("provisioningError",MoldApplicationRepository.RESEARCH_CODE_CONFLICT_MESSAGE);
+        assertThat(count("select count(*) from plm_collaboration_mold_set")).isEqualTo(setsBefore);
+        remoteCodes.put("value",reserved);
+        var filed=sync(submitted);
+        assertThat(filed).containsEntry("generatedCodes",reserved).containsEntry("provisioningError",null);
+        assertThat(filed.get("moldSetId")).isInstanceOf(Number.class);
+        assertThat(fixture.jdbc.queryForList("select original_mold_code from plm_collaboration_mold_part where mold_set_id=?",
+            String.class,filed.get("moldSetId"))).containsExactlyInAnyOrderElementsOf(MoldApplicationForms.codes(reserved));
+        assertThat(sync(submitted)).containsEntry("moldSetId",filed.get("moldSetId"));
+        assertThat(count("select count(*) from plm_collaboration_mold_set")).isEqualTo(setsBefore+1);
+        assertThat(productCodes()).containsExactly("N"+prefix+"4030"+baseCode+"02");
+        verifyV2AdditionalSet(filed,prefix,ownPhone,ownCode,png,manufacturing,sharing);
+        noProductionFacts();
+    }
+
+    private void verifyV2AdditionalSet(Map<String,Object> filed,String prefix,long ownPhone,String ownCode,byte[] png,
+                                       ManufacturingIdentityService manufacturing,MoldShareMappingService sharing) {
+        String reserved=(String)filed.get("generatedCodes"),baseCode=(String)filed.get("phoneModelCode");
+        long item=((Number)filed.get("itemId")).longValue(),originalSet=((Number)filed.get("moldSetId")).longValue();
+        fixture.jdbc.update("update plm_collaboration_mold_part set physical_status='confirmed',status='ready' where mold_set_id=?",originalSet);
+        var current=fixture.json.<JsonNode>valueToTree(collaboration.item(item).get("compatiblePhones"));
+        var updated=(com.fasterxml.jackson.databind.node.ArrayNode)current.deepCopy();
+        updated.addObject().put("phoneModelId",ownPhone).putArray("setCompatibilities").addObject().put("moldSetId",originalSet)
+            .put("pcConfirmed",true).put("tpuConfirmed",true).put("pcEvidence","隔离 PC 确认").put("tpuEvidence","隔离 TPU 确认");
+        var patch=new com.yuewei.plm.module.collaboration.CollaborationTypes.RowPatch("item",item,List.of(
+            new com.yuewei.plm.module.collaboration.CollaborationTypes.CellChange("compatiblePhones",current,updated,"隔离实物兼容验证")));
+        var saved=collaboration.saveMoldLedger(new com.yuewei.plm.module.collaboration.CollaborationTypes.BatchSave(List.of(patch)),null);
+        assertThat(saved.get(0).status()).as(saved.get(0).message()).isEqualTo("saved");
+        var compatibility=fixture.codes.references().compatibleMolds(ownPhone,project).stream()
+            .filter(candidate->Objects.equals(candidate.get("moldSetId"),originalSet)).findFirst().orElseThrow();
+        var relation=manufacturing.save(null,new ManufacturingIdentityService.WriteInput(null,project,item,originalSet,ownPhone,
+            "large","",false,null,List.of(),"隔离整套共模","",compatibility.get("compatibilityDigest").toString(),"验证加开来源套","active"),null);
+        var plan=fixture.engineeringScope("new_set","large",List.of(ownPhone)).put("codeRuleVersion",2)
+            .put("identityMode","mold_only").put("codePhoneModelId",fixture.phoneModel);
+        var spec=(ObjectNode)plan.path("specifications").get(0);
+        var mappings=spec.putObject("moldSharing").put("referencePhoneModelId",fixture.phoneModel).putArray("mappings");
+        for(String material:List.of("10","20")){
+            var mapping=sharing.save(null,new MoldShareMappingService.WriteInput(null,project,ownPhone,fixture.phoneModel,material,"large","",
+                ((Number)relation.get("id")).longValue(),((Number)relation.get("version")).longValue(),"隔离部件确认为原码","验证加开保留原码","active"),null);
+            mappings.addObject().put("mappingId",((Number)mapping.get("id")).longValue()).put("version",((Number)mapping.get("version")).longValue())
+                .put("materialCode",material);
+        }
+        var form=fixture.json.valueToTree(Map.of("productName","IT LEMOS 新品","model","QA 标准手机 "+ownCode,
+            "expectedDeliveryDate","2026-12-01","holeType","大孔Gran agujero","remark",""));
+        var request=new MoldApplicationService.Draft(form,project,fixture.phone,null,fixture.phoneModel,"new_set",item,originalSet,null,
+            "隔离验证共模加开","qa-v2-extra-"+UUID.randomUUID(),true,plan);
+        long version=((Number)fixture.researchStore.load(project).get("version")).longValue();
+        var preview=fixture.service.previewMoldCodes(null,request,project,version);
+        assertThat(preview).containsEntry("available",true).containsEntry("generatedCodes",reserved);
+        var draft=fixture.service.confirmMoldCodeReservation(null,request,preview.get("previewFingerprint").toString(),project,version,null);
+        long application=fixture.id(draft);
+        var ready=fixture.service.upload(application,"key_photo",new MockMultipartFile("file","add-on.png","image/png",png),null);
+        String instance="qa-v2-extra-instance-"+UUID.randomUUID();
+        when(fixture.client.submit(anyMap())).thenReturn(instance);
+        when(fixture.client.instance(instance)).thenThrow(new MoldDingTalkClient.RemoteFailure(false,"隔离验证审批详情稍后同步"));
+        var submitted=fixture.service.submit(application,new MoldApplicationService.Submit(fixture.version(ready),null,true),null);
+        fixture.service.saveResearchCoding(application,new MoldApplicationService.ResearchCoding(fixture.version(submitted),null,"4030"),null);
+        agree(submitted).put("status","COMPLETED").put("result","agree");
+        long before=count("select count(*) from plm_collaboration_mold_set");
+        var expanded=sync(submitted);
+        assertThat(expanded).containsEntry("generatedCodes",reserved).containsEntry("itemId",item).containsEntry("provisioningError",null);
+        assertThat(expanded.get("moldSetId")).isInstanceOf(Number.class).isNotEqualTo(originalSet);
+        assertThat(count("select source_mold_set_id from plm_collaboration_mold_set where mold_set_id=?",expanded.get("moldSetId"))).isEqualTo(originalSet);
+        assertThat(productCodes()).containsExactlyInAnyOrder("N"+prefix+"4030"+baseCode+"02","N"+prefix+"4030"+ownCode+"02");
+        assertThat(sync(submitted)).containsEntry("moldSetId",expanded.get("moldSetId"));
+        assertThat(count("select count(*) from plm_collaboration_mold_set")).isEqualTo(before+1);
+
+        // The older approval handler could reserve the same add-on codes again during filing.
+        String oldRetry="research:"+application+":older-approval";
+        String draftRequest=fixture.jdbc.queryForObject("select request_id from plm_mold_code_reservation where application_id=?",String.class,application);
+        fixture.jdbc.update("""
+            insert into plm_mold_code_reservation(request_id,request_hash,application_id,phone_code_item_id,response,created_by)
+            select ?,request_hash,application_id,phone_code_item_id,response,'it' from plm_mold_code_reservation where request_id=?
+            """,oldRetry,draftRequest);
+        fixture.jdbc.update("""
+            insert into plm_mold_code_reservation_code(request_id,code_value,reservation_kind,owner_item_id,state)
+            select ?,code_value,reservation_kind,owner_item_id,state from plm_mold_code_reservation_code where request_id=?
+            """,oldRetry,draftRequest);
+        fixture.jdbc.update("""
+            update plm_mold_application set source_snapshot_json=source_snapshot_json #- '{researchSubmission,generatedCodes}',
+              execution_resolution_json=jsonb_set(execution_resolution_json,'{researchCoding,status}','"pending"'::jsonb) where application_id=?
+            """,application);
+        assertThat(sync(submitted)).containsEntry("moldSetId",expanded.get("moldSetId")).containsEntry("provisioningError",null);
     }
 
     @Test void onlyTheVerifiedTiffanyTaskCanAllocateCodes() {

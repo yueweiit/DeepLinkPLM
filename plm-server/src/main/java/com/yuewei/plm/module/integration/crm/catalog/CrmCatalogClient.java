@@ -21,6 +21,7 @@ public class CrmCatalogClient {
     static final String SYSTEM = "PLM";
     private static final String PRODUCT = "/api/external/product";
     private static final String V2 = PRODUCT + "/v2";
+    private static final String SKU_PAIRING = V2 + "/identity/sku-pairing";
     private static final int CRM_RESULT_HOLDER_SUCCESS = 100200;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .version(HttpClient.Version.HTTP_1_1).build();
@@ -103,6 +104,11 @@ public class CrmCatalogClient {
 
     JsonNode bindProduct(Object body) { return post(V2 + "/identity/product-bind", body); }
     JsonNode bindSkus(Object body) { return post(V2 + "/identity/sku-bind", body); }
+    JsonNode previewPairing(Object body) { return post(SKU_PAIRING + "/preview", body); }
+    JsonNode confirmPairing(Object body) { return post(SKU_PAIRING, body); }
+    JsonNode pairingResult(long productId, String batchId) {
+        return get(SKU_PAIRING + "/result", Map.of("externalProductId", productId, "batchId", batchId));
+    }
     JsonNode legacySku(Object body) { return post(PRODUCT + "/sku/upsert", body); }
     JsonNode sync(Object body) { return post(V2 + "/sync", body); }
     JsonNode retry(long product) { return retry(Long.toString(product)); }

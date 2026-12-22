@@ -46,6 +46,32 @@ class MoldApplicationFormsTest {
         var control=controls(schema,json).get(0);assertThat(control).containsEntry("key","tipo").containsEntry("required",true).containsEntry("label","Tipo 新名称");
         assertThat((java.util.List<?>)control.get("options")).hasSize(1);
     }
+    @Test void generatedCodesUseThePublishedTextFieldForSubmissionAndReadback() {
+        var schema=json.createObjectNode();
+        var items=schema.putObject("schemaContent").putArray("items");
+        var item=items.addObject().put("componentName","TextField");
+        String knownId=COMPONENTS.get("generatedCodes");
+        String researchId="TextField-research-code";
+        var props=item.putObject("props").put("id",knownId).put("label","Código generado");
+        var detail=json.createObjectNode();
+        var values=detail.putArray("form_component_values");
+        values.addObject().put("id",knownId).put("value","MBA10D1199");
+        values.addObject().put("id",researchId).put("value","MBA20D1199");
+        assertThat(generatedCodesComponentId(controls(schema,json))).isEqualTo(knownId);
+        assertThat(normalize(detail,schema,json)).containsEntry("generatedCodes","MBA10D1199");
+
+        props.put("id",researchId).put("label","生成的编码");
+        assertThat(generatedCodesComponentId(controls(schema,json))).isEqualTo(researchId);
+        assertThat(normalize(detail,schema,json)).containsEntry("generatedCodes","MBA20D1199");
+
+        item.put("componentName","DDSelectField");
+        assertThat(generatedCodesComponentId(controls(schema,json))).isNull();
+        assertThat(normalize(detail,schema,json)).doesNotContainKey("generatedCodes");
+        item.put("componentName","TextareaField");
+        items.addObject().put("componentName","TextField").putObject("props").put("id",knownId);
+        assertThat(generatedCodesComponentId(controls(schema,json))).isNull();
+        assertThat(normalize(detail,schema,json)).doesNotContainKey("generatedCodes");
+    }
     @Test void moldCodeExamplesAreExactAndDoNotAcceptEmbeddedOrShortIdentifiers() {
         var generator=new com.yuewei.plm.common.util.ProductBusinessCodeGenerator();
         assertThat(generator.generateMoldCode("FA","10","1294")).isEqualTo("MFA101294");

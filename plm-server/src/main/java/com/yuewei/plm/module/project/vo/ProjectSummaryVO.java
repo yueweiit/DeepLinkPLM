@@ -10,6 +10,7 @@ public class ProjectSummaryVO {
     private Long projectId;
     private Long productId;
     private Long parentProductId;
+    private Long productLineId;
     private String productCode;
     private String productSpecificCode;
     private String phoneModelCode;

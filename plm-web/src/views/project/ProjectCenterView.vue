@@ -4,6 +4,8 @@ import { t as uiText } from '@/locales'
 import ProductMasterDataDialog from './components/ProductMasterDataDialog.vue'
 import ProductSalesCatalog from '@/components/ProductionMetadata/ProductSalesCatalog.vue'
 import CurrentProductCatalog from './components/CurrentProductCatalog.vue'
+import CrmSkuPairingDialog from './components/CrmSkuPairingDialog.vue'
+import { CRM_PAIRING_LIMIT } from '@/api/modules/crmCatalogSync'
 import {getMasterDataStatus,type MasterDataStatus} from '@/api/modules/masterData'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -206,6 +208,17 @@ const detailTarget = ref<ProductSummary | null>(null)
 const productionFilter=ref<ProductionStatus|''>(''),productionEditor=ref(false),productionTargets=ref<ProductionMetadataTarget[]>([]),productionPermissions=useProductionMetadataStore()
 function productionParams(){return productionFilter.value?{productionStatus:productionFilter.value}:{}}
 const selectedProductionRows=ref<ProductSummary[]>([])
+const pairingVisible = ref(false)
+const pairingRows = ref<ProductSummary[]>([])
+const canPairCrmSkus = computed(() => user.hasPermission('product:write'))
+const selectedPairingRows = computed(() => selectedProductionRows.value.filter(row =>
+  (row.productLineId ?? row.parentProductId) === skuActiveProductId.value
+))
+function openSkuPairing() {
+  if (selectedPairingRows.value.length > CRM_PAIRING_LIMIT) return
+  pairingRows.value = [...selectedPairingRows.value]
+  pairingVisible.value = true
+}
 const skuParentRows=ref<ProductSummary[]>([])
 function editProductionBatch(){if(!selectedProductionRows.value.length||selectedProductionRows.value.length>100)return;productionTargets.value=selectedProductionRows.value.map(r=>({id:r.productId,label:r.productName,productionStatus:r.productionStatus||'unknown'}));productionEditor.value=true}
 function openAssociatedBusiness(path:string) {if(detailTarget.value)void router.push({path:path==='market-metadata'?'/market-watch':path,query:{projectId:detailTarget.value.productId,...(path==='market-metadata'?{panel:'market-data'}:{})}})}
@@ -397,7 +410,7 @@ const archivedProjects = computed(() =>
 )
 const archivedProductRows = computed(() => archivedProjects.value.filter((item) => item.productType === 'product_line'))
 const archivedSkuRows = computed(() =>
-  archivedProjects.value.filter((item) => item.productType === 'model_variant' || item.productType === 'sku' || Boolean(item.parentProductId))
+  archivedProjects.value.filter(item => item.productType === 'model_variant' || item.productType === 'sku')
 )
 const skuProductCards = computed(() =>
   (productionFilter.value?skuParentRows.value:archivedProductRows.value).filter((product) => getSkuCountForProduct(product) > 0)
@@ -409,16 +422,9 @@ const skuActiveProduct = computed(() =>
 
 const skuCurrentSkuRows = computed(() => {
   const search = skuKeyword.value.trim().toLowerCase()
-  if (!skuActiveProductId.value) return []
+  const product = skuActiveProduct.value
+  if (!product) return []
   return archivedSkuRows.value.filter((item) => {
-    const activeProductCode = skuActiveProduct.value?.productCode || ''
-    const activeProductLineCode = skuActiveProduct.value ? getDisplayProductLineCode(skuActiveProduct.value) : ''
-    const belongsTo =
-      item.parentProductId === skuActiveProductId.value ||
-      (Boolean(activeProductCode) &&
-        (item.productCode.startsWith(activeProductCode) || Boolean(item.finishedProductCode?.startsWith(activeProductCode)))) ||
-      (Boolean(activeProductLineCode) &&
-        (item.productCode.startsWith(activeProductLineCode) || Boolean(item.finishedProductCode?.startsWith(activeProductLineCode))))
     const keywordMatched =
       !search ||
       item.productCode.toLowerCase().includes(search) ||
@@ -426,7 +432,7 @@ const skuCurrentSkuRows = computed(() => {
       item.productName.toLowerCase().includes(search) ||
       item.model.toLowerCase().includes(search) ||
       item.color.toLowerCase().includes(search)
-    return belongsTo && keywordMatched
+    return belongsToArchivedProduct(item, product) && keywordMatched
   })
 })
 
@@ -719,15 +725,16 @@ function getRecentUpdate(row: ProductSummary) {
 }
 
 function getSkuCountForProduct(product: ProductSummary) {
-  const productLineCode = getDisplayProductLineCode(product)
-  return archivedSkuRows.value.filter(
-    (item) =>
-      item.parentProductId === product.productId ||
-      item.productCode.startsWith(product.productCode) ||
-      Boolean(item.finishedProductCode?.startsWith(product.productCode)) ||
-      item.productCode.startsWith(productLineCode) ||
-      Boolean(item.finishedProductCode?.startsWith(productLineCode))
-  ).length
+  return archivedSkuRows.value.filter(item => belongsToArchivedProduct(item, product)).length
+}
+
+function belongsToArchivedProduct(item: ProductSummary, product: ProductSummary) {
+  const ownerId = item.productLineId ?? item.parentProductId
+  if (ownerId != null) return ownerId === product.productId
+  // Keep legacy records without an owner discoverable. Pairing requires a saved product relationship.
+  return [product.productCode, getDisplayProductLineCode(product)].some(prefix =>
+    prefix && (item.productCode.startsWith(prefix) || item.finishedProductCode?.startsWith(prefix))
+  )
 }
 
 function getDisplayProductLineCode(product: ProductSummary) {
@@ -1562,11 +1569,14 @@ async function loadData() {
   try {
     const archivedProductParams = { page: 1, size: 200, status: 'archived', productType: 'product_line',...productionParams() }
     const releasedProductParams = { page: 1, size: 200, status: 'released', productType: 'product_line',...productionParams() }
-    const archivedSkuParams = { page: 1, size: 200, status: 'archived', productType: 'model_variant',...productionParams() }
+    const skuRequests = archiveView.value === 'sku'
+      ? ['archived', 'released'].flatMap(status => ['model_variant', 'sku'].map(productType =>
+        loadAllProjectPages({ page: 1, size: 200, status, productType, ...productionParams() })
+      )) : []
     const results = await Promise.allSettled([
       loadAllProjectPages(releasedProductParams),
       loadAllProjectPages(archivedProductParams),
-      archiveView.value==='sku'?loadAllProjectPages(archivedSkuParams):Promise.resolve([])
+      ...skuRequests
     ])
     const parents=productionFilter.value?await Promise.all([loadAllProjectPages({page:1,size:200,status:'archived',productType:'product_line'}),loadAllProjectPages({page:1,size:200,status:'released',productType:'product_line'})]):[]
     if(epoch!==loadGeneration||token!==user.token)return
@@ -1638,8 +1648,8 @@ watch(
   { immediate: true }
 )
 
-watch([projectQuickTag,skuPageStage],()=>{selectedProductionRows.value=[]})
-watch(()=>user.token,()=>{loadGeneration++;rows.value=[];skuParentRows.value=[];selectedProductionRows.value=[];productionTargets.value=[];productionEditor.value=false})
+watch([projectQuickTag,skuPageStage,skuActiveProductId],()=>{selectedProductionRows.value=[];pairingVisible.value=false})
+watch(()=>user.token,()=>{loadGeneration++;rows.value=[];skuParentRows.value=[];selectedProductionRows.value=[];productionTargets.value=[];productionEditor.value=false;pairingVisible.value=false;pairingRows.value=[]})
 watch(isFoundation,()=>{if(isFoundation.value)void loadData()})
 onMounted(()=>{void productionPermissions.ensure();void loadData()})
 </script>
@@ -1737,10 +1747,17 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
                 </div>
                 <div class="sku-list-panel__actions"><el-button v-if="productionPermissions.canMaintain" size="small" @click="salesCatalogVisible=true">{{ uiText("在售产品与审批别名") }}</el-button>
                   <el-input v-model="skuKeyword" clearable class="sku-list-panel__search" :placeholder='uiText("搜索编码 / 名称 / 型号 / 颜色")' />
+                  <el-button v-if="canPairCrmSkus && skuActiveProduct" size="small"
+                    :disabled="selectedPairingRows.length > CRM_PAIRING_LIMIT" @click="openSkuPairing">
+                    {{ uiText('批量配对 CRM SKU') }}<template v-if="selectedPairingRows.length"> ({{ selectedPairingRows.length }})</template>
+                  </el-button>
+                  <small v-if="selectedPairingRows.length > CRM_PAIRING_LIMIT">{{ uiText('每批最多 1000 条 SKU') }}</small>
                   <el-button type="primary" @click="openArchiveImport('sku')">{{ uiText("导入数据") }}</el-button>
                 </div>
               </div>
-              <ProductProductionList :rows="skuCurrentSkuRows" sku :code="getDisplaySkuCode" :selectable="productionPermissions.canMaintain" @selection-change="selectedProductionRows=$event as ProductSummary[]" @detail="openDetail" @changed="loadData"/>
+              <ProductProductionList :rows="skuCurrentSkuRows" sku :code="getDisplaySkuCode" :selectable="productionPermissions.canMaintain || canPairCrmSkus" @selection-change="selectedProductionRows=$event as ProductSummary[]" @detail="openDetail" @changed="loadData"/>
+              <CrmSkuPairingDialog v-if="canPairCrmSkus && skuActiveProduct" :key="skuActiveProduct.productId" v-model="pairingVisible"
+                :context-id="skuActiveProduct.productId" :product-name="skuActiveProduct.productName" :skus="pairingRows" />
             </section>
           </template>
       </div>

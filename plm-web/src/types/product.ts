@@ -4,6 +4,7 @@ export interface ProductSummary {
   developmentMode?: string
   productId: number
   parentProductId?: number | null
+  productLineId?: number | null
   productCode: string
   productSpecificCode?: string | null
   phoneModelCode?: string | null

@@ -33,9 +33,22 @@ public final class MoldApplicationForms {
         s=s.trim();return s.isEmpty()||s.equalsIgnoreCase("null")?null:s;
     }
     public static Map<String,Object> normalize(JsonNode detail) {
+        return normalize(detail,COMPONENTS.get("generatedCodes"));
+    }
+    static Map<String,Object> normalize(JsonNode detail,JsonNode schema,ObjectMapper json) {
+        var mapped=controls(schema,json);
+        String componentId=generatedCodesComponentId(mapped);
+        if(componentId==null&&mapped.stream().noneMatch(control->"generatedCodes".equals(control.get("key"))))
+            componentId=COMPONENTS.get("generatedCodes");
+        return normalize(detail,componentId);
+    }
+    private static Map<String,Object> normalize(JsonNode detail,String generatedCodesId) {
         Map<String,Object> result=new LinkedHashMap<>();
         var byId=new HashMap<String,JsonNode>();detail.path("form_component_values").forEach(f->byId.put(f.path("id").asText(),f));
-        COMPONENTS.forEach((key,id)->{var f=byId.get(id);if(f!=null)result.put(key,text(f.path("value")));});
+        COMPONENTS.forEach((key,id)->{
+            var field=byId.get("generatedCodes".equals(key)?generatedCodesId:id);
+            if(field!=null)result.put(key,text(field.path("value")));
+        });
         return result;
     }
     public static OffsetDateTime date(String value) {
@@ -90,16 +103,25 @@ public final class MoldApplicationForms {
         List<Map<String,Object>> list=new ArrayList<>();
         for(var item:schema.path("schemaContent").path("items")) {
             var props=item.path("props");String id=props.path("id").asText(props.path("componentId").asText());
+            String label=props.path("label").asText(),type=item.path("componentName").asText();
             String key=COMPONENTS.entrySet().stream().filter(e->e.getValue().equals(id)).map(Map.Entry::getKey).findFirst().orElse(null);
+            // Independently published new-product templates can give this field a different ID.
+            if(key==null&&"生成的编码".equals(label.strip()))key="generatedCodes";
             if(key==null)continue;
             List<String> options=new ArrayList<>();for(var option:props.path("options")) {
                 try{JsonNode n=option.isTextual()?json.readTree(option.asText()):option;options.add(n.path("value").asText());}
                 catch(Exception ignored){}
             }
-            var v=new LinkedHashMap<String,Object>();v.put("key",key);v.put("id",id);v.put("label",props.path("label").asText());
-            v.put("type",item.path("componentName").asText());v.put("required",props.path("required").asBoolean());v.put("options",options);list.add(v);
+            var v=new LinkedHashMap<String,Object>();v.put("key",key);v.put("id",id);v.put("label",label);
+            v.put("type",type);v.put("required",props.path("required").asBoolean());v.put("options",options);list.add(v);
         }
         return list;
+    }
+    static String generatedCodesComponentId(List<Map<String,Object>> controls) {
+        var matches=controls.stream().filter(control->"generatedCodes".equals(control.get("key"))).toList();
+        if(matches.size()!=1)return null;
+        var field=matches.get(0);
+        return Set.of("TextField","TextareaField").contains(field.get("type"))?text(field.get("id")):null;
     }
     /** PLM's existing delivery and key-photo requirements augment the selected official template. */
     public static List<Map<String,Object>> submissionControls(JsonNode schema,ObjectMapper json) {

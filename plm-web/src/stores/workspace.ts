@@ -3,7 +3,9 @@ import { ref } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 
 const storageKey = 'plm.engineering.workspace.v1'
+export const WORKSPACE_HOME_PATH = '/dashboard'
 export function clearSavedWorkspace() { sessionStorage.removeItem(storageKey) }
+export function canCloseWorkspaceTab(key: string) { return key !== WORKSPACE_HOME_PATH }
 
 export interface WorkTab { key: string; path: string; title: string; detail?:string; draftDirty?:boolean }
 type Saved = { owner: number; tabs: WorkTab[]; drafts: Record<string, unknown> }
@@ -68,9 +70,15 @@ export const useWorkspace = defineStore('workspace', () => {
     const tab=tabs.value.find(t=>t.key===key)
     if(tab) {tab.detail=detail;persist()}
   }
-  function remove(key:string) {
-    tabs.value=tabs.value.filter(tab=>tab.key!==key)
-    saveDraft(key,undefined)
+  function removeTabs(keys: string[]) {
+    const removed = new Set(keys.filter(canCloseWorkspaceTab))
+    if (!removed.size) return
+    tabs.value = tabs.value.filter(tab => !removed.has(tab.key))
+    for (const key of removed) delete drafts.value[key]
+    persist()
   }
-  return {tabs,drafts,activate,visit,label,remove,reset,saveDraft,getDraft,hasUnsavedChanges}
+  function remove(key:string) {
+    removeTabs([key])
+  }
+  return {tabs,drafts,activate,visit,label,remove,removeTabs,reset,saveDraft,getDraft,hasUnsavedChanges}
 })

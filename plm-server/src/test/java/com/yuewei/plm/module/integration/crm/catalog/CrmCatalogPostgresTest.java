@@ -179,7 +179,9 @@ class CrmCatalogPostgresTest {
                     create table plm_mold_share_confirmation(confirmation_id bigint primary key,product_line_id bigint,phone_model_id bigint,mold_set_id bigint);
                     create table plm_mold_application(product_line_id bigint,phone_model_id bigint,mold_set_id bigint,project_id bigint,deleted_flag int default 0);
                     """);
-            for (String name : List.of("V20261201_1200__crm_catalog_sync.sql","V20261201_2200__crm_catalog_legacy_receipt.sql")) {
+            for (String name : List.of("V20261201_1200__crm_catalog_sync.sql",
+                    "V20261201_2200__crm_catalog_legacy_receipt.sql",
+                    "V20261215_1200__dingtalk_connector_sync_identity.sql")) {
                 var migration=new ClassPathResource("db/migration/"+name);
                 try (var stream=migration.getInputStream()) {
                     jdbc.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
@@ -294,6 +296,7 @@ class CrmCatalogPostgresTest {
             var job=store.claim();
             assertThat(job.id()).isEqualTo(task);
             var crm=mock(CrmCatalogClient.class);
+            when(crm.target()).thenReturn("https://crm.example");
             var response=json.createObjectNode().put("productId","crm-product").put("productSeriesId","crm-series")
                     .put("syncStatus","SYNCED");
             var confirmedSkus=response.putArray("skus");

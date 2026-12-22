@@ -1,6 +1,8 @@
 package com.yuewei.plm.module.moldapplication;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.*;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import java.nio.charset.StandardCharsets;
@@ -160,7 +162,7 @@ public class MoldApplicationCodes {
         String prefix=text(config.get("productSpecificCode"));
         if(prefix==null||!prefix.matches("[A-Z]{2}"))throw invalid("产品特定编码待补齐，不能生成模具编码");
         if(request.phoneModelId()==null||request.phoneCodeItemId()==null)throw invalid("请先选择有 PLM 四位手机码的标准手机和编码基准");
-        var selected=references.requireSelectedPhone(request.phoneModelId(),request.phoneCodeItemId(),null,null);
+        var selected=references.requireSelectedPhone(request.phoneModelId(),request.phoneCodeItemId(),null,request.model());
         String phoneCode=text(selected.get("phoneModelCode"));
         if(phoneCode==null||!phoneCode.matches("[0-9]{4}"))throw invalid("编码基准手机缺少有效的四位手机码");
 
@@ -170,7 +172,9 @@ public class MoldApplicationCodes {
             if(!Set.of("new","new_set").contains(plan.path("handling").asText()))throw invalid("当前办理方式不生成新模具编码");
             var holes=new TreeSet<String>();plan.path("specifications").forEach(spec->holes.add(spec.path("holeType").asText()));
             if(holes.size()!=1)throw invalid("不同孔型须分开预览和预留模具编码");
-            if(!MoldEngineeringPlan.phones(plan).contains(request.phoneModelId()))throw invalid("编码基准不属于本次适用手机范围");
+            if(!MoldEngineeringPlan.phones(plan).contains(request.phoneModelId())&&!MoldEngineeringPlan.usesSourceMoldCodes(plan))
+                throw invalid("编码基准不属于本次适用手机范围");
+            MoldEngineeringPlan.requireCombinationBaseMember(plan);
             if(plan.path("saveAsReusableCombination").asBoolean(false)) {
                 if(phoneCombinations!=null) {
                     String combinationName=text(plan.path("phoneCombinationName"));
@@ -348,7 +352,16 @@ public class MoldApplicationCodes {
     }
 
     public String previewFingerprint(Object context) {
-        return MoldApplicationMedia.hash(repo.json(context).getBytes(StandardCharsets.UTF_8));
+        try {
+            // PostgreSQL jsonb can reorder object fields when the draft is saved.
+            byte[] canonical = json.writer()
+                .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                .with(JsonNodeFeature.WRITE_PROPERTIES_SORTED)
+                .writeValueAsBytes(context);
+            return MoldApplicationMedia.hash(canonical);
+        } catch (JsonProcessingException e) {
+            throw invalid("编码预览资料无法序列化");
+        }
     }
 
     @Transactional
@@ -385,8 +398,7 @@ public class MoldApplicationCodes {
         if(text(request.model())==null||request.model().length()>255)throw invalid("请填写型号");
         // Always acquire product locks before global code locks, including the legacy path.
         requireOnSaleProduct(((Number)config.get("productLineId")).longValue(),null);
-        repo.jdbc().execute("select pg_advisory_xact_lock(66817399)");
-        repo.jdbc().queryForObject("select pg_advisory_xact_lock(610131102)",(rs,n)->true);
+        lockReservationCodes();
         boolean reuse=request.itemId()!=null||request.moldSetId()!=null||request.compatibilityDigest()!=null;
         JsonNode plan=null;
         if(request.applicationId()!=null) {
@@ -479,11 +491,78 @@ public class MoldApplicationCodes {
         var result=new LinkedHashMap<String,Object>();result.put("phoneCodeItemId",phoneId);result.put("phoneModelCode",phoneCode);result.put("productLineId",config.get("productLineId"));result.put("productSpecificCode",config.get("productSpecificCode"));result.put("moldCodes",generated);result.put("generatedCodes",String.join(" / ",generated.stream().map(g->g.get("code").toString()).toList()));result.put("reservationKind",newSetItemId==null?"new":"new_set");if(selectedPhone!=null){result.put("phoneModelId",request.phoneModelId());result.put("phoneSnapshot",selectedPhone);}
         if(v2){result.put("codeRuleVersion",2);result.put("holeType",hole);result.put("engineeringPlan",plan);result.put("moldSharingSnapshots",mappings);}
         if(newSetMaster!=null)result.put("newSetMaster",newSetMaster);
-        var conflicts=codeConflicts(generated.stream().map(part->part.get("code").toString()).toList(),((Number)config.get("productLineId")).longValue(),request.applicationId(),newSetItemId,newSetMoldSetId);
-        if(!conflicts.isEmpty())throw new BusinessException(40901,String.join("；",conflicts));
+        requireAvailableMoldCodes(generated.stream().map(part->part.get("code").toString()).toList(),
+            ((Number)config.get("productLineId")).longValue(),request.applicationId(),newSetItemId,newSetMoldSetId);
         saveReservation(request,hash,phoneId,result,actor);
         return result;
     }
+
+    private void lockReservationCodes() {
+        repo.jdbc().execute("select pg_advisory_xact_lock(66817399)");
+        repo.jdbc().queryForObject("select pg_advisory_xact_lock(610131102)",(rs,n)->true);
+    }
+
+    private void requireAvailableMoldCodes(List<String> moldCodes,long productLine,Long applicationId,Long sourceItem,Long sourceSet) {
+        var conflicts=codeConflicts(moldCodes,productLine,applicationId,sourceItem,sourceSet);
+        if(!conflicts.isEmpty())throw new BusinessException(40901,String.join("；",conflicts));
+    }
+
+    record SubmittedMoldPart(String code,String materialCode,String partType) {}
+    record SubmittedResearchReservation(String productSpecificCode,String phoneCode,long phoneCodeItemId,
+                                        List<SubmittedMoldPart> parts) {}
+
+    SubmittedResearchReservation requireSubmittedResearchReservation(Map<String,Object> application,String generatedCodes,JsonNode plan,
+                                                                     Long sourceItem,Long sourceSet) {
+        long applicationId=((Number)application.get("applicationId")).longValue();
+        long project=((Number)application.get("productLineId")).longValue();
+        requireOnSaleProduct(project,null);
+        lockReservationCodes();
+        var draftReservation=repo.activeResearchDraftReservation(application);
+        if(draftReservation.isEmpty())throw invalid("找不到本次送审的唯一有效模具编码预留，请核对原申请");
+        var response=repo.node(draftReservation.get("response"));
+        if(!Objects.equals(generatedCodes,text(response.path("generatedCodes"))))
+            throw invalid("送审模具编码与原预留不一致，请核对原申请");
+        requireActiveReservation(draftReservation.get("request_id").toString(),MoldApplicationForms.codes(generatedCodes));
+        var reserved=json.convertValue(response,new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        if(!(reserved.get("productLineId") instanceof Number line)||line.longValue()!=project
+            ||!Integer.valueOf(2).equals(reserved.get("codeRuleVersion"))
+            ||!Objects.equals(reserved.get("reservationKind"),plan.path("handling").asText())
+            ||!(reserved.get("phoneModelId") instanceof Number phone)||!Objects.equals(application.get("phoneModelId"),phone.longValue())
+            ||phone.longValue()!=plan.path("codePhoneModelId").asLong()
+            ||!(reserved.get("phoneCodeItemId") instanceof Number codeItem)||!Objects.equals(application.get("phoneCodeItemId"),codeItem.longValue()))
+            throw invalid("新品原预留的产品、办理方式或编码基准与申请不一致，请核对原申请");
+        if(!json.valueToTree(reserved.get("engineeringPlan")).equals(plan))
+            throw invalid("新品工程方案与送审预留不一致，请核对原申请");
+        String prefix=text(reserved.get("productSpecificCode")),phoneCode=text(reserved.get("phoneModelCode"));
+        if(prefix==null||!prefix.matches("[A-Z]{2}")||phoneCode==null||!phoneCode.matches("[0-9]{4}"))
+            throw invalid("新品原预留的产品特定码或手机码无效，请核对原申请");
+        var expected=MoldApplicationForms.codes(generatedCodes);
+        var rawParts=json.valueToTree(reserved.get("moldCodes"));
+        var parts=new ArrayList<SubmittedMoldPart>();
+        var partTypes=new HashSet<String>();
+        if(!rawParts.isArray()||rawParts.size()!=expected.size())throw invalid("新品原预留的模具部件明细不完整，请核对原申请");
+        for(JsonNode part:rawParts){
+            String code=text(part.path("code")),material=text(part.path("materialCode")),type=text(part.path("partType"));
+            if(!expected.contains(code)||material==null||type==null||!partTypes.add(type)
+                ||!type.equals(ProductBusinessCodeGenerator.moldPartType(material)))
+                throw invalid("新品原预留的模具部件明细与送审编码不一致，请核对原申请");
+            generator.parseMoldCode(code,prefix,List.of(material),phoneCode);
+            parts.add(new SubmittedMoldPart(code,material,type));
+        }
+        if(application.get("moldSetId")==null){
+            var standardPhone=references.requireEnabledModels(List.of(phone.longValue())).get(phone.longValue());
+            references.requireSelectedPhone(phone.longValue(),codeItem.longValue(),phoneCode,text(standardPhone.get("modelName")));
+            var config=researchConfig(project);
+            if(!validateV2(applicationId,generatedCodes,plan,config,reserved))
+                throw invalid("新品工程方案与送审预留不一致，请核对原申请");
+            if(MoldEngineeringPlan.usesSourceMoldCodes(plan)&&(sourceItem==null||sourceSet==null
+                ||!new HashSet<>(existingSetMoldCodes(sourceItem,sourceSet,config,phoneCode).values()).equals(new HashSet<>(expected))))
+                throw invalid("加开原实物套的部件编码与送审预留不一致，请核对原申请");
+            requireAvailableMoldCodes(expected,project,applicationId,sourceItem,sourceSet);
+        }
+        return new SubmittedResearchReservation(prefix,phoneCode,codeItem.longValue(),List.copyOf(parts));
+    }
+
     private void saveReservation(Request request,String hash,Long phoneId,Map<String,Object> result,String actor) {
         repo.jdbc().update("insert into plm_mold_code_reservation(request_id,request_hash,application_id,phone_code_item_id,response,created_by) values(?,?,?,?,?::jsonb,?)",request.requestId(),hash,request.applicationId(),phoneId,repo.json(result),actor);
         String kind=Objects.toString(result.get("reservationKind"),"new");
@@ -627,8 +706,10 @@ public class MoldApplicationCodes {
     /** Recheck the reserved context, without allocating any code or changing legacy fingerprints. */
     boolean validateV2(long applicationId,String generatedCodes,JsonNode plan,Map<String,Object> config) {
         if(plan==null||plan.path("codeRuleVersion").asInt()!=2)return false;
+        return validateV2(applicationId,generatedCodes,plan,config,reservedSelection(applicationId,generatedCodes));
+    }
+    private boolean validateV2(long applicationId,String generatedCodes,JsonNode plan,Map<String,Object> config,Map<String,Object> reserved) {
         if("new".equals(plan.path("handling").asText()))moldSharing.requireUnmappedNew(((Number)config.get("productLineId")).longValue(),plan);
-        var reserved=reservedSelection(applicationId,generatedCodes);
         if(!Objects.equals(json.valueToTree(reserved.get("engineeringPlan")),plan))throw invalid("工程规格已变化，请重新预留编码");
         var expected=new HashSet<String>();String phone=text(reserved.get("phoneModelCode"));
         var materials=new HashSet<String>();for(JsonNode material:(JsonNode)config.get("materials"))materials.add(material.path("code").asText());

@@ -10,8 +10,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Component
 @RequiredArgsConstructor
@@ -53,6 +56,21 @@ class CrmCatalogData {
 
     List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility) {
         return skus(line, projectId, phoneId, visibility, null);
+    }
+
+    Map<Long, Sku> pairingSkus(Product line) {
+        var ordinary = skus(line, null, null, " and s.status in ('released','archived')").stream()
+                .filter(sku -> sku.phoneId() != null).toList();
+        var counts = ordinary.stream().collect(Collectors.groupingBy(Sku::itemCode, Collectors.counting()));
+        return ordinary.stream().filter(sku -> counts.get(sku.itemCode()) == 1)
+                .collect(Collectors.toMap(Sku::id, Function.identity()));
+    }
+
+    Set<Long> writablePairingIds(List<Long> skuIds, String scope) {
+        if (skuIds.isEmpty()) return Set.of();
+        String slots = String.join(",", java.util.Collections.nCopies(skuIds.size(), "?"));
+        return Set.copyOf(jdbc.queryForList("select s.product_id from plm_product s where s.deleted_flag=0 and (" + scope
+                + ") and s.product_id in (" + slots + ")", Long.class, skuIds.toArray()));
     }
 
     Sku connectorSku(Product line, long skuId, String expectedCode) {

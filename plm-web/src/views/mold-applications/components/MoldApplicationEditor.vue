@@ -142,7 +142,17 @@ async function loadCodePhone(id?:number,rewriteModel=false){
  standardPhoneIds.value=id?[id]:[];standardPhone.value=undefined;phoneCodeItemId.value=editing.value?.phoneCodeItemId||null;modelSyncing.value=rewriteModel
  if(rewriteModel)form.model=null
  if(!ids.length){modelSyncing.value=false;return}
- try{const result=researchSubmission.value?await getPhoneApplicationOptions(ids):{phones:await getPhoneModelOptions(ids),modelos:''};if(epoch!==phoneRestoreEpoch||auth!==user.token)return;if(rewriteModel)form.model=result.modelos;standardPhone.value=result.phones.find(phone=>phone.phoneModelId===id);phoneCodeItemId.value=standardPhone.value?.codeItemId||null;await loadTargets()}
+ try{
+  const [result,referencePhones]=await Promise.all([
+   researchSubmission.value?getPhoneApplicationOptions(ids):getPhoneModelOptions(ids).then(phones=>({phones,modelos:''})),
+   id&&!ids.includes(id)?getPhoneModelOptions([id]):Promise.resolve([])
+  ])
+  if(epoch!==phoneRestoreEpoch||auth!==user.token)return
+  if(rewriteModel)form.model=result.modelos
+  standardPhone.value=result.phones.find(phone=>phone.phoneModelId===id)||referencePhones.find(phone=>phone.phoneModelId===id)
+  phoneCodeItemId.value=standardPhone.value?.codeItemId||null
+  await loadTargets()
+ }
  catch{if(epoch===phoneRestoreEpoch&&auth===user.token)error.value='标准手机资料读取失败，请核对后继续'}
  finally{if(epoch===phoneRestoreEpoch&&auth===user.token)modelSyncing.value=false}
 }

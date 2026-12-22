@@ -138,15 +138,17 @@ public class ProjectServiceImpl implements ProjectService {
     @Override
     public ProjectSummaryVO getSummary(Long projectId) {
         Product product = getProductOrThrow(projectId);
-        return toSummaryVO(product, loadOwnerNames(List.of(product)), loadMoldCodes(List.of(product)));
+        var products = List.of(product);
+        return toSummaryVO(product, loadOwnerNames(products), loadMoldCodes(products), loadParents(products));
     }
 
     private PageVO<ProjectSummaryVO> pageProducts(ProjectQueryDTO queryDTO, LambdaQueryWrapper<Product> wrapper) {
         IPage<Product> page = productRepository.selectPage(new Page<>(queryDTO.getPage(), queryDTO.getSize()), wrapper);
         Map<Long, String> ownerNames = loadOwnerNames(page.getRecords());
         Map<Long, String> moldCodes = loadMoldCodes(page.getRecords());
+        Map<Long, Product> parents = loadParents(page.getRecords());
         return PageVO.<ProjectSummaryVO>builder()
-            .content(page.getRecords().stream().map(product -> toSummaryVO(product, ownerNames, moldCodes)).toList())
+            .content(page.getRecords().stream().map(product -> toSummaryVO(product, ownerNames, moldCodes, parents)).toList())
             .page(page.getCurrent())
             .size(page.getSize())
             .totalElements(page.getTotal())
@@ -168,12 +170,29 @@ public class ProjectServiceImpl implements ProjectService {
             .ne(Product::getDeletedFlag, 1);
     }
 
-    private ProjectSummaryVO toSummaryVO(Product product, Map<Long, String> ownerNames, Map<Long, String> moldCodes) {
+    private Map<Long, Product> loadParents(List<Product> products) {
+        var ids = products.stream().map(Product::getParentProductId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return Map.of();
+        return productRepository.selectBatchIds(ids).stream().filter(parent -> !Integer.valueOf(1).equals(parent.getDeletedFlag()))
+            .collect(Collectors.toMap(Product::getProductId, parent -> parent));
+    }
+
+    private Long productLineId(Product product, Map<Long, Product> parents) {
+        if ("product_line".equals(product.getProductType())) return product.getProductId();
+        if (product.getParentProductId() == null) return null;
+        var parent = parents.get(product.getParentProductId());
+        if (parent == null) return null;
+        return "product_line".equals(parent.getProductType()) ? parent.getProductId() : parent.getParentProductId();
+    }
+
+    private ProjectSummaryVO toSummaryVO(Product product, Map<Long, String> ownerNames, Map<Long, String> moldCodes,
+                                         Map<Long, Product> parents) {
         Integer currentStepNo = normalizeStepNo(product, product.getCurrentStepNo());
         return ProjectSummaryVO.builder()
             .projectId(product.getProductId())
             .productId(product.getProductId())
             .parentProductId(product.getParentProductId())
+            .productLineId(productLineId(product, parents))
             .productCode(product.getProductCode())
             .productSpecificCode(product.getProductSpecificCode())
             .phoneModelCode(product.getPhoneModelCode())

@@ -1,5 +1,6 @@
 package com.yuewei.plm.module.partner;
 
+import com.yuewei.plm.module.moldreference.PhoneProductEvidence;
 import java.util.*;
 import static com.yuewei.plm.module.partner.PartnerValues.*;
 
@@ -37,7 +38,12 @@ final class CrmSampleSources {
             left join plm_partner_spec spec on spec.data->>'internalSkuId'=s.product_id::text and spec.deleted_flag=0
             left join plm_partner_record r on r.record_id=spec.record_id and r.deleted_flag=0 and r.kind='product'
             left join plm_crm_sample_mapping binding on binding.org=? and binding.sku=? and binding.product_id=s.product_id
-            where s.product_type='sku' and s.master_data_status='active' and s.deleted_flag=0
+            where (s.product_type='sku' or (s.product_type='model_variant' and s.status in ('released','archived')
+                  and %s and exists (select 1 from plm_crm_catalog_sku paired
+                        where paired.local_sku_id=s.product_id and paired.product_id=line.product_id
+                          and paired.paired_item_code=s.finished_product_code and paired.crm_sku_id is not null
+                          and (case when ?='' then paired.crm_sku_id=? else paired.external_sku_id=? end))))
+              and s.master_data_status='active' and s.deleted_flag=0
               and coalesce(s.lock_status,'') not in ('frozen','abandoned') and s.status<>'abandoned'
               and coalesce(p.lock_status,'') not in ('frozen','abandoned') and p.status<>'abandoned'
               and (line.product_id is not null or r.record_id is not null)
@@ -45,7 +51,8 @@ final class CrmSampleSources {
               and (nullif(s.phone_model_code,'') is null or s.phone_model_code=c.code_value)
               and (m.id is not null and m.deleted_flag=0 and m.status='enabled' or r.record_id is not null)
             order by s.product_id,spec.spec_id
-            """,external,sku,external,external,sku,external,external,sku,external,org,mappingKey(in));
+            """.formatted(PhoneProductEvidence.historicalSkuSql("s")),
+                external,sku,external,external,sku,external,external,sku,external,org,mappingKey(in),external,sku,external);
         var valid=rows.stream().filter(row->matches(row,in)).peek(row->{
             String domain=SampleDomains.project(row);
             if(number(row.get("partnerId"))>0)domain="partner";

@@ -83,8 +83,8 @@ class CrmCatalogStore {
                   lease_token=null,lease_until=null,error_message=null,updated_at=now()
                 where product_id=? and job_id=? and state='failed' and not exists(
                   select 1 from plm_crm_catalog_job later where later.product_id=j.product_id and later.job_id>j.job_id
-                    and ((j.action='MOLD_STATUS' and later.action='MOLD_STATUS') or
-                         (j.action<>'MOLD_STATUS' and later.action<>'MOLD_STATUS')))
+                    and (case when j.action in ('MOLD_STATUS','SKU_PAIRING') then j.action=later.action
+                              else later.action not in ('MOLD_STATUS','SKU_PAIRING') end))
                 """, actor, product, job);
         if (count != 1) throw invalid("请重试此商品的最新失败任务");
     }
@@ -129,6 +129,26 @@ class CrmCatalogStore {
                 where job_id=? and lease_token=?
                 """, synced ? "done" : "failed", synced ? "complete" : "shop",
                 write(summary), synced ? null : "CRM 已保存，Shop 同步尚未确认", job.id(), job.token());
+    }
+
+    @Transactional
+    void completePairing(Job job, JsonNode result, List<CrmCatalogReceipt> receipts) {
+        int updated = jdbc.update("""
+                update plm_crm_catalog_job set state='done',step='complete',result=?::jsonb,error_message=null,
+                    lease_token=null,lease_until=null,updated_at=now() where job_id=? and state='running' and lease_token=?
+                """, write(result), job.id(), job.token());
+        if (updated != 1) throw invalid("配对任务已由其他执行器接管");
+        rememberProduct(job.productId(), CrmCatalogReceipt.required(result, "crmProductId"),
+                CrmCatalogReceipt.required(result, "productSeriesId"), json.createObjectNode());
+        for (var row : receipts) {
+            long skuId = Long.parseLong(row.externalSkuId());
+            ordinary(job.productId(), skuId);
+            int saved = jdbc.update("""
+                    update plm_crm_catalog_sku set crm_sku_id=?,crm_item_code=?,paired_item_code=?
+                    where product_id=? and external_sku_id=? and local_sku_id=?
+                    """, row.crmSkuId(), row.itemCode(), row.itemCode(), job.productId(), row.externalSkuId(), skuId);
+            if (saved != 1) throw invalid("PLM 的成品绑定已变化，请核对 " + row.itemCode());
+        }
     }
 
     void fail(Job job, String message, boolean retryable) {
@@ -321,11 +341,20 @@ class CrmCatalogStore {
                 select distinct on (j.action='MOLD_STATUS') job_id as "jobId",
                     case when payload->>'bindProductOnly'='true' then 'BIND_PRODUCT' else j.action end as action,
                     state,step,result::text,error_message as "error",updated_at as "updatedAt"
-                from plm_crm_catalog_job j where product_id=? order by (j.action='MOLD_STATUS'),job_id desc
+                from plm_crm_catalog_job j where product_id=? and j.action<>'SKU_PAIRING'
+                order by (j.action='MOLD_STATUS'),job_id desc
                 """, product).stream().map(row -> {
             if (row.get("result") instanceof String raw) row.put("result", read(raw));
             return row;
         }).toList();
+    }
+
+    Map<String,Object> pairingJob(long product, long jobId) {
+        return jdbc.queryForList("""
+                select job_id as "jobId",request_id as "batchId",state,result::text,error_message as error,payload::text
+                from plm_crm_catalog_job where product_id=? and action='SKU_PAIRING' and (?=0 or job_id=?)
+                order by job_id desc limit 1
+                """, product, jobId, jobId).stream().findFirst().orElse(null);
     }
 
     List<Map<String,Object>> modelStatus(long product) {

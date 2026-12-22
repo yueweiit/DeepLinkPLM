@@ -6,6 +6,8 @@ import com.yuewei.plm.common.config.AppProperties;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.security.*;
 import com.yuewei.plm.common.util.*;
+import com.yuewei.plm.module.manufacturing.ManufacturingIdentityService;
+import com.yuewei.plm.module.moldsharing.MoldShareMappingService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.project.development.DevelopmentModels.WorkflowInput;
@@ -22,6 +24,7 @@ import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.*;
 import org.springframework.transaction.support.*;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -69,18 +72,41 @@ class MoldApplicationLocalIntegrationTest {
         var r=draft();long id=id(r);byte[] png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6BuMAAAAASUVORK5CYII=");
         r=service.upload(id,"key_photo",new MockMultipartFile("file","sample.png","image/png",png),null);return service.reserve(id,version(r),null);
     }
-    @Test void previewIsReadOnlyAndConfirmRetryReusesTheSameReservation() {
-        var phone=sharedFixture();String requestId="it-preview-confirm-"+UUID.randomUUID();
-        var form=json.valueToTree(Map.of("model",phone.model(),"tipo",tipo,"holeType","大孔","expectedDeliveryDate","2026-12-31","remark",""));
-        var input=new MoldApplicationService.Draft(form,50L,phone.code(),null,phone.member(),"new",null,null,null,
-            "本地测试确认编码",requestId,true,null);
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints={1,2})
+    void previewIsReadOnlyAndConfirmRetryReusesTheSameReservation(int codeRuleVersion) {
+        var generator=new ProductBusinessCodeGenerator();
+        var audit=mock(OperationLogService.class);
+        var manufacturing=new ManufacturingIdentityService(jdbc,json,access,codes.references(),audit,generator);
+        var moldSharing=new MoldShareMappingService(jdbc,json,access,manufacturing,codes.references(),audit,generator);
+        ReflectionTestUtils.setField(codes,"moldSharing",moldSharing);
+
+        var selected=sharedFixture();
+        String requestId="it-preview-confirm-"+UUID.randomUUID();
+        long samsungBrand=jdbc.queryForObject("select id from plm_phone_brand where status='enabled' and deleted_flag=0 and lower(name)='samsung' order by id limit 1",Long.class);
+        String modelSuffix=" Galaxy A07 5G "+UUID.randomUUID();
+        jdbc.update("update plm_phone_model_member set brand_id=?,model_name=? where id=?",samsungBrand,"Samsung"+modelSuffix,selected.member());
+        var form=json.createObjectNode()
+            .put("model","SM"+modelSuffix).put("tipo",tipo).put("holeType","大孔")
+            .put("expectedDeliveryDate","2026-12-31").put("remark","");
+        var plan=codeRuleVersion==2 ? engineeringScope("new","large",List.of(selected.member()))
+            .put("codeRuleVersion",2).put("codePhoneModelId",selected.member()) : null;
+        var input=new MoldApplicationService.Draft(form,50L,selected.code(),null,selected.member(),"new",null,null,null,
+            "本地测试确认编码",requestId,true,plan);
+        var mismatchedCode=new MoldApplicationService.Draft(form,50L,phone,null,selected.member(),"new",null,null,null,
+            "本地测试确认编码",requestId,true,plan);
         long applicationsBefore=jdbc.queryForObject("select count(*) from plm_mold_application",Long.class);
         long reservationsBefore=jdbc.queryForObject("select count(*) from plm_mold_code_reservation",Long.class);
         long setsBefore=jdbc.queryForObject("select count(*) from plm_collaboration_mold_set",Long.class);
         long inventoryBefore=jdbc.queryForObject("select count(*) from plm_inventory",Long.class);
 
+        assertThatThrownBy(()->service.previewMoldCodes(null,mismatchedCode,null,null))
+            .hasMessage("编码基准手机与四位手机码不一致");
         var preview=service.previewMoldCodes(null,input,null,null);
         assertThat(preview).containsEntry("available",true);
+        String holeSegment=codeRuleVersion==2 ? "D" : "";
+        assertThat(MoldApplicationForms.codes(preview.get("generatedCodes").toString()))
+            .containsExactlyInAnyOrder("MFA10"+holeSegment+selected.phoneCode(),"MFA20"+holeSegment+selected.phoneCode());
         assertThat(jdbc.queryForObject("select count(*) from plm_mold_application",Long.class)).isEqualTo(applicationsBefore);
         assertThat(jdbc.queryForObject("select count(*) from plm_mold_code_reservation",Long.class)).isEqualTo(reservationsBefore);
 

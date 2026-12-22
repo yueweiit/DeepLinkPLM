@@ -37,6 +37,14 @@ final class CrmOrdinarySkuIdentity {
         return model;
     }
 
+    static JsonNode boundModel(JsonNode models, String code, String modelId) {
+        for (JsonNode model : models) {
+            if (modelId.equals(model.path("id").asText()) && code.equals(model.path("modelCode").asText())
+                    && "ACTIVE".equals(model.path("status").asText())) return model;
+        }
+        throw invalid("已绑定的 CRM SKU 型号编码或启用状态需核对：" + code);
+    }
+
     static List<JsonNode> seriesSkus(CrmCatalogClient crm, String seriesId) {
         var rows = new ArrayList<JsonNode>();
         for (int page = 1; ; page++) {

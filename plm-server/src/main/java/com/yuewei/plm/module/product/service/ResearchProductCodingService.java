@@ -1,6 +1,7 @@
 package com.yuewei.plm.module.product.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.common.util.ProductCodeGenerator;
@@ -134,7 +135,15 @@ public class ResearchProductCodingService {
         if(!Set.of("large","precision","other").contains(text(holeType))||text(structureDescription).length()>1000
             ||"other".equals(holeType)&&text(structureDescription).isEmpty())
             throw new BusinessException(40001,"正式制造编码前请明确孔型及其他孔型的结构说明");
-        return provisionNew(researchProjectId,phoneModelId,applicationId,actor,holeType,text(structureDescription));
+        return provisionNew(researchProjectId,phoneModelId,applicationId,actor,holeType,text(structureDescription),false);
+    }
+
+    @Transactional
+    public Map<String,Object> provisionForSubmittedPlan(long researchProjectId,long phoneModelId,long applicationId,
+            String actor,String holeType,String structureDescription) {
+        if(!Set.of("large","precision","mixed").contains(text(holeType))||text(structureDescription).length()>1000)
+            throw new BusinessException(40001,"新版制造编码须明确大孔、精孔或混合孔型");
+        return provisionNew(researchProjectId,phoneModelId,applicationId,actor,holeType,text(structureDescription),true);
     }
 
     @Transactional
@@ -164,9 +173,22 @@ public class ResearchProductCodingService {
         result.put("missingFields",List.of());result.put("missingMessages",List.of());result.put("missing",List.of());return result;
     }
 
-    private Map<String,Object> provisionNew(long researchProjectId,long phoneModelId,Long applicationId,String actor,String holeType,String structureDescription) {
+    private Map<String,Object> provisionNew(long researchProjectId,long phoneModelId,Long applicationId,String actor,
+            String holeType,String structureDescription,boolean submittedPlan) {
         access.requireProduct(researchProjectId);
         ProductMoldLifecycleService.requireActive(jdbc, "product", researchProjectId);
+        var application = applicationId == null ? Map.<String,Object>of() : jdbc.queryForMap("""
+            select project_id,product_line_id,phone_model_id,approval_no,execution_resolution_json::text resolution,
+              source_system,execution_intent,approval_granted,source_snapshot_json::text source_snapshot
+            from plm_mold_application where application_id=? and deleted_flag=0
+            """, applicationId);
+        if(!application.isEmpty()) {
+            boolean matchesProject=number(application.get("project_id"))==researchProjectId
+                ||number(application.get("product_line_id"))==researchProjectId;
+            boolean matchesPhone=submittedPlan?matchesSubmittedSpecification(application,phoneModelId,holeType,structureDescription)
+                :number(application.get("phone_model_id"))==phoneModelId;
+            if(!matchesProject||!matchesPhone)throw new BusinessException(40001,"编码申请的原项目或标准手机不一致");
+        }
         var result = new LinkedHashMap<>(ensurePrefix(researchProjectId, actor));
         Product project = products.selectIdentityForUpdate(researchProjectId);
         var fields = new ArrayList<String>();
@@ -176,13 +198,6 @@ public class ResearchProductCodingService {
         var productRows = new ArrayList<Map<String,Object>>();
         var options = operationOptions();
         result.put("operationOptions", options);
-        var application = applicationId == null ? Map.<String,Object>of() : jdbc.queryForMap("""
-            select project_id,product_line_id,phone_model_id,approval_no,execution_resolution_json::text resolution
-            from plm_mold_application where application_id=? and deleted_flag=0
-            """, applicationId);
-        if (!application.isEmpty() && (number(application.get("phone_model_id")) != phoneModelId
-            || number(application.get("project_id")) != researchProjectId && number(application.get("product_line_id")) != researchProjectId))
-            throw new BusinessException(40001, "编码申请的原项目或标准手机不一致");
         var phones = jdbc.queryForList("""
             select p.id,p.model_name,c.code_value from plm_phone_model_member p join plm_phone_brand b on b.id=p.brand_id
             join plm_code_item c on c.code_item_id=p.code_item_id and c.code_type='phone_model'
@@ -236,6 +251,24 @@ public class ResearchProductCodingService {
         result.put("operationCode", selectedOperation);
         result.put("scopeStatus", scopedColors.isEmpty() ? "prefix_only" : "specific_colors");
         return result;
+    }
+
+    private boolean matchesSubmittedSpecification(Map<String,Object> application,long phoneModelId,String holeType,String structureDescription) {
+        if(!"plm".equals(application.get("source_system"))||!Boolean.TRUE.equals(application.get("approval_granted")))return false;
+        JsonNode source=json.valueToTree(decode(application.get("source_snapshot")));
+        if(!"research".equals(source.path("researchSubmission").path("mode").asText()))return false;
+        JsonNode plan=source.path("engineeringPlan");
+        String handling=plan.path("handling").asText();
+        if(plan.path("codeRuleVersion").asInt()!=2||!handling.equals(application.get("execution_intent")))return false;
+        if("new".equals(handling)) {
+            if(number(application.get("phone_model_id"))!=phoneModelId)return false;
+        }else if(!"new_set".equals(handling)||!"mold_only".equals(plan.path("identityMode").asText()))return false;
+
+        for(JsonNode spec:plan.path("specifications")) {
+            if(!holeType.equals(spec.path("holeType").asText())||!structureDescription.equals(text(spec.path("structureDescription").asText())))continue;
+            for(JsonNode phone:spec.path("phoneModelIds"))if(phone.asLong()==phoneModelId)return true;
+        }
+        return false;
     }
 
     private List<CodeItem> scopedColors(Product project, long phoneModelId, Map<String,Object> adoptedBasis) {

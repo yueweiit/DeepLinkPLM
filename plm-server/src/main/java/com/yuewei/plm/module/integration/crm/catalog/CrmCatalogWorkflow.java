@@ -38,6 +38,10 @@ class CrmCatalogWorkflow {
     private record StyleScope(String segment, String structure) {}
 
     void run(CrmCatalogStore.Job job) {
+        if (CrmSkuPairing.ACTION.equals(job.action())) {
+            pairSkus(job);
+            return;
+        }
         if ("shop".equals(job.step())) {
             if ("PUBLISH".equals(job.action())) {
                 var series = linkedSeries(crm.result(job.productId()));
@@ -143,7 +147,7 @@ class CrmCatalogWorkflow {
                     throw new CrmCatalogClient.Failure("CRM 成品同步认领暂不可用：" + sku.itemCode(), true, false);
                 }
             }
-            var normal = syncOrdinary(job, line, skus, remote, series, models, moldRequired, sharedLeases);
+            var normal = syncOrdinary(job, line, skus, remote, series, phoneModels, models, moldRequired, sharedLeases);
             var writeRows = normal.rows().stream()
                     .filter(row -> !completedExternally.contains(row.path("itemCode").asText())).toList();
             var completedButMissing = completedExternally.stream().filter(normal.newCodes()::contains).toList();
@@ -172,6 +176,28 @@ class CrmCatalogWorkflow {
         } finally {
             if (sharedLeases != null) writes.release(sharedLeases.token());
         }
+    }
+
+    private void pairSkus(CrmCatalogStore.Job job) {
+        var request = job.payload();
+        store.progress(job, "pairing");
+        var result = crm.pairingResult(job.productId(), required(request, "batchId"));
+        if ("NOT_FOUND".equals(result.path("state").asText())) {
+            var saved = store.product(job.productId());
+            if (saved != null && !saved.crmProductId().equals(request.path("crmProductId").asText())) {
+                throw invalid("此 PLM 产品已绑定另一 CRM 商品，请核对");
+            }
+            var current = data.pairingSkus(data.product(job.productId()));
+            for (JsonNode selection : request.path("selections")) {
+                var source = selection.path("source");
+                var sku = current.get(source.path("externalSkuId").asLong());
+                if (sku == null || !json.valueToTree(CrmSkuPairing.Source.of(sku)).equals(source)) {
+                    throw invalid("PLM 成品资料已变化，请重新预览：" + source.path("itemCode").asText());
+                }
+            }
+            result = crm.confirmPairing(request);
+        }
+        store.completePairing(job, result, CrmSkuPairing.verifiedReceipts(request, result));
     }
 
     private JsonNode writeOrdinary(ObjectNode body, List<Ordinary> selected, List<String> newCodes,
@@ -357,7 +383,7 @@ class CrmCatalogWorkflow {
     }
 
     private OrdinaryBatch syncOrdinary(CrmCatalogStore.Job job, CrmCatalogData.Product product, List<Ordinary> selected,
-                                       JsonNode remote, JsonNode series, Map<String,JsonNode> models, boolean moldRequired,
+                                       JsonNode remote, JsonNode series, JsonNode phoneModels, Map<String,JsonNode> models, boolean moldRequired,
                                        CrmSkuWriteCoordinator.Lease lease) {
         store.progress(job, "ordinary_skus");
         var rows = new ArrayList<ObjectNode>();
@@ -383,7 +409,7 @@ class CrmCatalogWorkflow {
             if (old != null && !old.itemCode().isBlank() && !old.itemCode().equals(sku.itemCode())) {
                 throw invalid("CRM 与 PLM 的 SKU 编码不一致，请核对 "+sku.itemCode());
             }
-            JsonNode model = sku.phoneId()==null ? null : CrmOrdinarySkuIdentity.model(models, sku.phoneCode());
+            JsonNode model = null;
             if (old == null && !chosen.isBlank()) {
                 String targetId = chosen;
                 var target = existing.stream().filter(record -> targetId.equals(record.path("id").asText()))
@@ -391,8 +417,14 @@ class CrmCatalogWorkflow {
                 if (!sku.itemCode().equals(target.path("itemCode").asText())) throw invalid("CRM SKU 与 PLM 成品编码不一致");
                 bindings.add(Map.of("externalSkuId",external,"crmSkuId",chosen));
                 old = new CrmCatalogReceipt(external,chosen,sku.itemCode(),target.path("phoneModelId").asText(""),null,false);
+            }
+            if (old != null && sku.phoneId() != null) {
+                String modelId = old.modelId();
+                if (modelId == null || modelId.isBlank()) modelId = required(crm.sku(old.crmSkuId()), "phoneModelId");
+                model = CrmOrdinarySkuIdentity.boundModel(phoneModels, sku.phoneCode(), modelId);
             } else if (old == null) {
                 if (sku.phoneId() != null) {
+                    model = CrmOrdinarySkuIdentity.model(models, sku.phoneCode());
                     var match = CrmOrdinarySkuIdentity.uniqueMatch(existing, sku, series, model);
                     if (match != null) {
                         String targetId = required(match, "id");
@@ -409,12 +441,7 @@ class CrmCatalogWorkflow {
                 }
                 writes.verified(lease, sku.itemCode());
             }
-            if (old!=null && model!=null && old.modelId()!=null && !old.modelId().isBlank()
-                    && !old.modelId().equals(model.path("id").asText())) {
-                throw invalid("所选 CRM SKU 的型号与普通成品码不一致："+sku.itemCode());
-            }
             if (sku.phoneId()!=null && model==null) {
-                if (old!=null) throw invalid("CRM 已有 SKU 的手机型号编码待核对："+sku.phoneCode());
                 if (seriesId.isBlank()) throw invalid("请先创建或绑定 CRM 商品后补建手机型号");
                 var receipt = legacySku(seriesId, item, lease);
                 bindings.add(Map.of("externalSkuId",external,"crmSkuId",receipt.crmSkuId()));

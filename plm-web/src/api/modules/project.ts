@@ -8,6 +8,7 @@ interface BackendProjectSummary {
   projectId: number
   productId: number
   parentProductId?: number | null
+  productLineId?: number | null
   productCode: string
   productSpecificCode?: string | null
   phoneModelCode?: string | null
@@ -304,6 +305,7 @@ function mapProjectSummary(item: BackendProjectSummary | BackendProjectDetail): 
   return {
     productId: Number(item.productId || item.projectId),
     parentProductId: item.parentProductId || null,
+    productLineId: item.productLineId ?? null,
     productCode: item.productCode,
     productSpecificCode: item.productSpecificCode || null,
     phoneModelCode: item.phoneModelCode || null,

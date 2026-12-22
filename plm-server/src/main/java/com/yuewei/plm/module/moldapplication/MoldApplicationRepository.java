@@ -2,6 +2,7 @@ package com.yuewei.plm.module.moldapplication;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,6 +12,8 @@ import static com.yuewei.plm.module.moldapplication.MoldApplicationForms.*;
 
 @Repository
 public class MoldApplicationRepository {
+    private static final String RESEARCH_CODE_CONFLICT = "researchMoldCodeConflict";
+    static final String RESEARCH_CODE_CONFLICT_MESSAGE = "钉钉「生成的编码」与 PLM 已确认的模具编码冲突，请核对后重新同步";
     private final JdbcTemplate jdbc;private final ObjectMapper json;
     public MoldApplicationRepository(JdbcTemplate jdbc,ObjectMapper json){this.jdbc=jdbc;this.json=json;}
     public JdbcTemplate jdbc(){return jdbc;}
@@ -47,20 +50,36 @@ public class MoldApplicationRepository {
     @Transactional
     public long ingest(String code, String id, JsonNode detail, JsonNode schema, JsonNode user, JsonNode department,
                        Map<JsonNode, String> operationNames) {
-        var form=normalize(detail);String state=detail.path("status").asText();var evidence=approvalEvidence(detail);boolean approved=evidence.granted();
+        var matches=jdbc.queryForList(SELECT+" where a.process_code=? and a.external_instance_id=? for update",code,id);
+        var existing=matches.isEmpty()?Map.<String,Object>of():view(matches.get(0));
+        String state=detail.path("status").asText();var evidence=approvalEvidence(detail);boolean approved=evidence.granted();
+        if(Set.of("TERMINATED","COMPLETED").contains(Objects.toString(existing.get("remoteStatus"),""))&&"RUNNING".equals(state))return ((Number)existing.get("applicationId")).longValue();
+        JsonNode formSchema=schema;
+        if("plm".equals(existing.get("sourceSystem"))) {
+            approved=evidence.taskAuthorized();
+            var submittedSchema=node(jdbc.queryForObject("select schema_snapshot::text from plm_mold_application where application_id=?",String.class,existing.get("applicationId")));
+            if(submittedSchema.path("schemaContent").path("items").isArray())formSchema=submittedSchema;
+        }
+        var form=normalize(detail,formSchema,json);
         // PLM reads archived photos through its usual file authorization; keep approval links out of form responses.
         for (String key : List.of("keyPhotos", "samplePhotos")) {
             if (Objects.toString(form.get(key), "").replace("\\/", "/").contains(MoldApplicationController.APPROVAL_PHOTO_PATH + "/")) {
                 form.remove(key);
             }
         }
-        var existing=jdbc.queryForList("select application_id,remote_status,source_system,dingtalk_code_request_id from plm_mold_application where process_code=? and external_instance_id=? for update",code,id);
-        if(!existing.isEmpty()&&"plm".equals(existing.get(0).get("source_system")))approved=evidence.taskAuthorized();
-        if(!existing.isEmpty()&&Set.of("TERMINATED","COMPLETED").contains(Objects.toString(existing.get(0).get("remote_status"),""))&&"RUNNING".equals(state))return ((Number)existing.get(0).get("application_id")).longValue();
-        String generatedCodes=text(form.get("generatedCodes"));
-        if(!existing.isEmpty())generatedCodes=registeredDingTalkCodes(
-            ((Number)existing.get(0).get("application_id")).longValue(),id,
-            text(existing.get(0).get("dingtalk_code_request_id")),generatedCodes);
+        String formCodes=text(form.get("generatedCodes"));
+        boolean submittedResearch=expectsSubmittedResearchReservation(existing);
+        String researchCodes=submittedResearch?submittedResearchMoldCodes(existing):null;
+        String generatedCodes=formCodes;
+        if(submittedResearch) {
+            generatedCodes=researchCodes==null?text(existing.get("generatedCodes")):researchCodes;
+            if(existing.get("moldSetId")!=null&&existing.get("executionResolution") instanceof JsonNode resolution
+                &&resolution.path("researchCoding").path("m").path("codes").isArray()
+                &&hasValidCodes(text(existing.get("generatedCodes"))))generatedCodes=text(existing.get("generatedCodes"));
+            if(generatedCodes==null)form.remove("generatedCodes");
+            else form.put("generatedCodes",generatedCodes);
+        }else if(!existing.isEmpty())generatedCodes=registeredDingTalkCodes(
+            ((Number)existing.get("applicationId")).longValue(),id,text(existing.get("dingtalkCodeRequestId")),formCodes);
         String name=text(user.path("name"));if(name==null)name=detail.path("title").asText().split("提交的")[0];
         Long appId=jdbc.queryForObject("""
             insert into plm_mold_application(source_system,process_code,external_instance_id,approval_no,title,model,tipo,generated_codes,
@@ -83,6 +102,7 @@ public class MoldApplicationRepository {
         var proof=evidence.authorization();if(proof!=null)jdbc.update("update plm_mold_application set authorization_json=case when authorization_json is null or (coalesce(authorization_json->>'evidenceSource','')<>'task' and ?='task') then ?::jsonb else authorization_json end where application_id=?",proof.get("evidenceSource"),json(proof),appId);
         var exception=evidence.exception();jdbc.update("update plm_mold_application set execution_exception_json=?::jsonb where application_id=?",exception==null?null:json(exception),appId);
         if(exception!=null)jdbc.update("update plm_mold_application set execution_status='paused' where application_id=? and mold_set_id is not null and execution_status<>'terminated' and coalesce(execution_resolution_json->>'approvalState','')<>?",appId,exception.get("key"));
+        if(researchCodes!=null)recordResearchMoldCodeConflict(appId,existing,researchCodes,formCodes);
         linkDingTalkReservation(appId,id,form);
         for(String key:List.of("operation_records","tasks"))for(var record:detail.path(key)) {
             String sourceKey=MoldApplicationMedia.hash((key+":"+record.toString()).getBytes(StandardCharsets.UTF_8));
@@ -106,16 +126,72 @@ public class MoldApplicationRepository {
         }
         // A verified historical code is an authoritative alias, not a fuzzy brand-name guess.
         // Conflicting aliases are retained so reservation can require manual resolution.
-        var historicCodes=MoldApplicationForms.codes(text(form.get("generatedCodes")));
-        var phoneCodes=new HashSet<String>();for(String mold:historicCodes)phoneCodes.add(mold.substring(5));
         String model=text(form.get("model"));
-        if(model!=null&&model.length()<=255&&hasValidCodes(text(form.get("generatedCodes")))&&phoneCodes.size()==1) {
-            String phone=phoneCodes.iterator().next();
-            jdbc.update("insert into plm_mold_model_alias(source_database,source_id,phone_code,normalized_name,source_name,payload) values('dingtalk-formal',?,?,?,?,?::jsonb) on conflict(source_database,source_id) do update set phone_code=excluded.phone_code,normalized_name=excluded.normalized_name,source_name=excluded.source_name,payload=excluded.payload",id,phone,model.trim().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT),model,json(form));
-            jdbc.update("update plm_mold_code_sequence set last_value=greatest(last_value,?) where sequence_key='phone_model'",Integer.parseInt(phone));
+        // A research form may describe several phones while its mold parts use one reserved basis.
+        if(!submittedResearch&&model!=null&&model.length()<=255&&hasValidCodes(formCodes)) {
+            var phoneCodes=codes(formCodes).stream().map(ProductBusinessCodeGenerator::moldPhoneCode).distinct().toList();
+            if(phoneCodes.size()==1) {
+                String phone=phoneCodes.get(0);
+                jdbc.update("insert into plm_mold_model_alias(source_database,source_id,phone_code,normalized_name,source_name,payload) values('dingtalk-formal',?,?,?,?,?::jsonb) on conflict(source_database,source_id) do update set phone_code=excluded.phone_code,normalized_name=excluded.normalized_name,source_name=excluded.source_name,payload=excluded.payload",id,phone,model.trim().replaceAll("\\s+"," ").toLowerCase(Locale.ROOT),model,json(form));
+                jdbc.update("update plm_mold_code_sequence set last_value=greatest(last_value,?) where sequence_key='phone_model'",Integer.parseInt(phone));
+            }
         }
         return appId;
     }
+    String submittedResearchMoldCodes(Map<String,Object> application) {
+        if(!expectsSubmittedResearchReservation(application))return null;
+        var source=(JsonNode)application.get("sourceSnapshot");
+        var submission=source.path("researchSubmission");
+        String submitted=text(submission.path("generatedCodes"));
+        if(submission.has("generatedCodes"))return hasValidCodes(submitted)?submitted:null;
+
+        // Earlier V2 submissions could already have a confirmed draft reservation but no code snapshot.
+        var draftReservation=activeResearchDraftReservation(application);
+        if(draftReservation.isEmpty())return null;
+        String reserved=text(node(draftReservation.get("response")).path("generatedCodes"));
+        return hasValidCodes(reserved)&&activeReservationCodeSet(draftReservation.get("request_id").toString(),new TreeSet<>(codes(reserved)))?reserved:null;
+    }
+
+    Map<String,Object> activeResearchDraftReservation(Map<String,Object> application) {
+        String intent=text(application.get("executionIntent"));
+        long applicationId=((Number)application.get("applicationId")).longValue();
+        var candidates=jdbc.queryForList("""
+            select request_id,response::text as response
+              from plm_mold_code_reservation
+             where application_id=? and reservation_state='active' and request_id ~ ?
+               and response->>'codeRuleVersion'='2' and response->>'reservationKind'=? and response->>'productLineId'=?
+            """,applicationId,"^application:"+applicationId+":[0-9]+$",intent,application.get("productLineId").toString());
+        return candidates.size()==1?candidates.get(0):Map.of();
+    }
+
+    static boolean expectsSubmittedResearchReservation(Map<String,Object> application) {
+        if(!"plm".equals(application.get("sourceSystem"))||!MoldApplicationService.researchSubmission(application))return false;
+        var plan=MoldEngineeringPlan.original(application);
+        return MoldEngineeringPlan.present(plan)&&plan.path("codeRuleVersion").asInt()==2
+            &&Set.of("new","new_set").contains(plan.path("handling").asText());
+    }
+
+    static boolean hasResearchMoldCodeConflict(Map<String,Object> application) {
+        return application.get("executionResolution") instanceof JsonNode resolution&&resolution.path(RESEARCH_CODE_CONFLICT).isObject();
+    }
+
+    private void recordResearchMoldCodeConflict(long applicationId,Map<String,Object> existing,String reserved,String incoming) {
+        if(!hasValidCodes(incoming)) {
+            if(hasResearchMoldCodeConflict(existing))jdbc.update("update plm_mold_application set last_error=? where application_id=?",RESEARCH_CODE_CONFLICT_MESSAGE,applicationId);
+            return;
+        }
+        if(!new TreeSet<>(codes(reserved)).equals(new TreeSet<>(codes(incoming)))) {
+            var conflict=Map.of(RESEARCH_CODE_CONFLICT,Map.of("plmCodes",reserved,"dingtalkCodes",incoming));
+            jdbc.update("update plm_mold_application set execution_resolution_json=coalesce(execution_resolution_json,'{}'::jsonb)||?::jsonb,last_error=? where application_id=?",
+                json(conflict),RESEARCH_CODE_CONFLICT_MESSAGE,applicationId);
+        }else if(hasResearchMoldCodeConflict(existing)) {
+            jdbc.update("""
+                update plm_mold_application set execution_resolution_json=execution_resolution_json-?,
+                  provisioning_error=nullif(provisioning_error,?) where application_id=?
+                """,RESEARCH_CODE_CONFLICT,RESEARCH_CODE_CONFLICT_MESSAGE,applicationId);
+        }
+    }
+
     /** Preserve a manually registered code set only when its reservation is linked to this exact application and DingTalk instance. */
     private String registeredDingTalkCodes(long applicationId,String approvalInstanceId,String linkedRequestId,String formCodes) {
         var reservations=jdbc.queryForList("""

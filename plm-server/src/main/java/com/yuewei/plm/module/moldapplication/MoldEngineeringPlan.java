@@ -3,6 +3,7 @@ package com.yuewei.plm.module.moldapplication;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import java.util.*;
 import static com.yuewei.plm.module.moldapplication.MoldApplicationForms.*;
 import static com.yuewei.plm.common.util.ManufacturingHole.*;
@@ -12,9 +13,15 @@ public final class MoldEngineeringPlan {
     private MoldEngineeringPlan() {}
     static JsonNode from(Map<String,Object> row) {
         if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("engineeringPlan").isObject())return resolution.path("engineeringPlan");
+        return original(row);
+    }
+    static JsonNode original(Map<String,Object> row) {
         return row.get("sourceSnapshot") instanceof JsonNode source ? source.path("engineeringPlan") : null;
     }
     static boolean present(JsonNode plan) {return plan!=null&&plan.isObject();}
+    static boolean usesSourceMoldCodes(JsonNode plan) {
+        return present(plan)&&plan.path("codeRuleVersion").asInt()==2&&"new_set".equals(plan.path("handling").asText());
+    }
     public static JsonNode normalize(ObjectMapper json,JsonNode input) {
         if(input==null||input.isNull()||input.isMissingNode())return null;
         if(!input.isObject())throw invalid("请按申请规格填写工程方案");
@@ -45,9 +52,13 @@ public final class MoldEngineeringPlan {
                 if(!value.path("manufacturingRelationId").isIntegralNumber()||value.path("manufacturingRelationId").asLong()<1||!value.path("manufacturingRelationVersion").isIntegralNumber()||value.path("manufacturingRelationVersion").asLong()<1)throw invalid("请重新选择有效的制造关联及版本");
                 row.put("manufacturingRelationId",value.path("manufacturingRelationId").asLong());row.put("manufacturingRelationVersion",value.path("manufacturingRelationVersion").asLong());
             }
+            if(value.hasNonNull("moldSharing"))normalizeMoldSharing(row,value.path("moldSharing"));
         }
         if(input.hasNonNull("codePhoneModelId")) {
-            long phone=input.path("codePhoneModelId").asLong();if(!input.path("codePhoneModelId").isIntegralNumber()||!phones(result).contains(phone))throw invalid("刻码基准手机必须属于本次适用范围");result.put("codePhoneModelId",phone);
+            var base=input.path("codePhoneModelId");
+            if(!positiveId(base)||!usesSourceMoldCodes(result)&&!phones(result).contains(base.asLong()))
+                throw invalid("刻码基准手机必须属于本次适用范围");
+            result.put("codePhoneModelId",base.asLong());
         }
         boolean saveCombination=input.path("saveAsReusableCombination").asBoolean(false);
         result.put("saveAsReusableCombination",saveCombination);
@@ -70,8 +81,37 @@ public final class MoldEngineeringPlan {
             if(phones(result).size()<2)throw invalid("可复用组合型号关系至少需要两个手机身份");
             if(!result.hasNonNull("codePhoneModelId")&&"new".equals(handling))throw invalid("请选择组合型号的模具编码基准手机");
             if("new_set".equals(handling)&&result.path("specifications").size()<2)throw invalid("加开一套登记组合关系时，请逐项选择至少两个适用手机");
+            requireCombinationBaseMember(result);
         }
         return result;
+    }
+
+    static void requireCombinationBaseMember(JsonNode plan) {
+        if(plan.path("saveAsReusableCombination").asBoolean()&&plan.hasNonNull("codePhoneModelId")
+            &&!phones(plan).contains(plan.path("codePhoneModelId").asLong()))
+            throw invalid("保存可复用组合关系时，刻码基准须属于实际适用手机");
+    }
+
+    private static void normalizeMoldSharing(ObjectNode spec,JsonNode input) {
+        var reference=input.path("referencePhoneModelId");
+        var mappings=input.path("mappings");
+        if(!positiveId(reference)||!mappings.isArray()||mappings.isEmpty())throw invalid("请选择有效的共模基准及映射");
+        var normalized=spec.putObject("moldSharing");
+        normalized.put("referencePhoneModelId",reference.asLong());
+        var rows=normalized.putArray("mappings");
+        var materials=new HashSet<String>();
+        for(var mapping:mappings) {
+            var id=mapping.path("mappingId");
+            var version=mapping.path("version");
+            String material=mapping.path("materialCode").asText();
+            if(!positiveId(id)||!positiveId(version)||ProductBusinessCodeGenerator.moldPartType(material)==null||!materials.add(material))
+                throw invalid("请选择有效且材质不重复的共模映射及版本");
+            rows.addObject().put("mappingId",id.asLong()).put("version",version.asLong()).put("materialCode",material);
+        }
+    }
+
+    private static boolean positiveId(JsonNode value) {
+        return value.isIntegralNumber()&&value.canConvertToLong()&&value.asLong()>0;
     }
     static List<Long> phones(JsonNode plan) {
         var result=new TreeSet<Long>();if(present(plan))for(JsonNode spec:plan.path("specifications"))for(JsonNode id:spec.path("phoneModelIds"))result.add(id.asLong());return new ArrayList<>(result);

@@ -74,6 +74,63 @@ export interface CrmProductCandidate {
   externalProductId?: string
 }
 export interface CrmSkuCandidate { id: string; itemCode: string; modelName?: string; colorNameZh?: string }
+export const CRM_PAIRING_LIMIT = 1000
+export interface CrmPairingSku {
+  externalSkuId: string
+  itemCode: string
+  phoneCode: string
+  phoneName: string
+  colorCode: string
+  colorName: string
+  version: string
+}
+export interface CrmPairingCandidate extends Omit<CrmPairingSku, 'externalSkuId'> {
+  crmSkuId: string
+  styleId: string
+  comboName: string
+  specs: string
+  status: string
+  phoneStatus: string
+  bindings: { externalId: string; status: string; use: 'PRIMARY' | 'SAMPLE_ONLY' }[]
+  selectable: boolean
+  sampleGroup: number
+}
+export interface CrmPairingGroup {
+  source: CrmPairingSku
+  candidates: CrmPairingCandidate[]
+  state: 'READY' | 'MANUAL' | 'NOT_FOUND' | 'CONFLICT'
+  primarySkuId: string
+  fingerprint: string
+}
+export interface CrmPairingSelection {
+  skuId: number
+  primarySkuId: string
+  sampleSkuIds: string[]
+  fingerprint: string
+}
+export interface CrmPairingInput {
+  crmProductId: string
+  batchId: string
+  selections: CrmPairingSelection[]
+}
+export interface CrmPairingJob {
+  jobId: number
+  batchId: string
+  state: 'pending' | 'running' | 'done' | 'failed'
+  error?: string | null
+  result?: {
+    crmProductId: string
+    mappings: { externalSkuId: string; itemCode: string; primarySkuId: string; sampleSkuIds: string[] }[]
+  } | null
+}
+export interface CrmPairingStatus {
+  job: CrmPairingJob | null
+  busy: boolean
+}
+export interface CrmPairingOptions extends CrmPairingStatus {
+  enabled: boolean
+  crmProductId: string
+}
 export interface CrmSyncInput {
   requestId: string
   action: CrmCatalogAction
@@ -103,6 +160,22 @@ export interface CrmSyncInput {
 }
 
 const base = (id: number) => '/crm-product-sync/' + id
+const pairing = (id: number) => base(id) + '/sku-pairing'
+
+export async function getCrmPairingOptions(id: number): Promise<CrmPairingOptions> {
+  return unwrapResponse(await request.get(pairing(id), { suppressErrorToast: true }))
+}
+export async function previewCrmPairing(id: number, crmProductId: string, skuIds: number[]): Promise<{
+  groups: CrmPairingGroup[]; unavailableSkuIds: number[]
+}> {
+  return unwrapResponse(await request.post(pairing(id) + '/preview', { crmProductId, skuIds }, { suppressErrorToast: true }))
+}
+export async function confirmCrmPairing(id: number, input: CrmPairingInput): Promise<{ jobId: number }> {
+  return unwrapResponse(await request.post(pairing(id), input, { suppressErrorToast: true }))
+}
+export async function getCrmPairingStatus(id: number, jobId?: number): Promise<CrmPairingStatus> {
+  return unwrapResponse(await request.get(pairing(id) + '/status', { params: { jobId }, suppressErrorToast: true }))
+}
 export async function getCrmSyncOptions(id: number): Promise<CrmSyncOptions> {
   return unwrapResponse(await request.get(base(id)))
 }
@@ -112,8 +185,8 @@ export async function getCrmSyncStatus(id: number): Promise<CrmSyncStatus> {
 export async function getCrmDictionaries(id: number): Promise<{ catalog: CrmDictionary[]; brands: { id: string; brandName: string }[] }> {
   return unwrapResponse(await request.get(base(id) + '/catalog'))
 }
-export async function findCrmProducts(id: number, keyword: string, page: number): Promise<{ records: CrmProductCandidate[]; total: number }> {
-  return unwrapResponse(await request.get(base(id) + '/product-candidates', { params: { keyword, page } }))
+export async function findCrmProducts(id: number, keyword: string, page: number, suppressErrorToast = false): Promise<{ records: CrmProductCandidate[]; total: number }> {
+  return unwrapResponse(await request.get(base(id) + '/product-candidates', { params: { keyword, page }, suppressErrorToast }))
 }
 export async function getCrmSkuCandidates(id: number, seriesId: string): Promise<{
   records: CrmSkuCandidate[]; config: { template?: CrmDictionary; codeGroups?: CrmDictionary[] } | null

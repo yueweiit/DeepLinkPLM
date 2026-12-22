@@ -27,6 +27,25 @@ public class CrmCatalogController {
     @GetMapping("/status") public ResponseVO<?> status(@PathVariable long context, HttpServletRequest request) {
         return ok(service.status(context),request);
     }
+    @GetMapping("/sku-pairing")
+    public ResponseVO<?> pairingOptions(@PathVariable long context, HttpServletRequest request) {
+        return ok(service.pairingOptions(context), request);
+    }
+    @GetMapping("/sku-pairing/status")
+    public ResponseVO<?> pairingStatus(@PathVariable long context, @RequestParam(defaultValue="0") long jobId,
+                                       HttpServletRequest request) {
+        return ok(service.pairingStatus(context, jobId), request);
+    }
+    @PostMapping("/sku-pairing/preview")
+    public ResponseVO<?> previewPairing(@PathVariable long context, @RequestBody CrmSkuPairing.Preview input,
+                                        HttpServletRequest request) {
+        return ok(service.previewPairing(context, input), request);
+    }
+    @PostMapping("/sku-pairing")
+    public ResponseVO<?> confirmPairing(@PathVariable long context, @RequestBody CrmSkuPairing.Submission input,
+                                        HttpServletRequest request) {
+        return ok(service.confirmPairing(context, input), request);
+    }
     @GetMapping("/catalog") public ResponseVO<?> catalog(@PathVariable long context, HttpServletRequest request) {
         return ok(service.dictionaries(context),request);
     }

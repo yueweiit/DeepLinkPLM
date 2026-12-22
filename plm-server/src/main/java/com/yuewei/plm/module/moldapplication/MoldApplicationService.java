@@ -729,7 +729,8 @@ public class MoldApplicationService implements ApplicationRunner {
                     form.put("model",engineeringPlan.path("saveAsReusableCombination").asBoolean(false)
                         ?engineeringPlan.path("phoneCombinationName").asText():display);
                 }
-                if(phoneId!=null&&!members.contains(phoneId))throw invalid("编码基准手机不在本次适用范围内");
+                if(phoneId!=null&&!members.contains(phoneId)&&!MoldEngineeringPlan.usesSourceMoldCodes(engineeringPlan))
+                    throw invalid("编码基准手机不在本次适用范围内");
                 var holes=new LinkedHashSet<String>();for(JsonNode spec:engineeringPlan.path("specifications")){String label=holeLabel(spec.path("holeType").asText());if(!label.isBlank())holes.add(label);}if(holes.size()==1)form.put("holeType",holes.iterator().next());
             }
             String intent=Objects.requireNonNullElse(text(draft.executionIntent()),"new");if(!Set.of("new","new_set","reuse","shared_existing").contains(intent))throw invalid("开模方式无效");
@@ -800,11 +801,12 @@ public class MoldApplicationService implements ApplicationRunner {
         var plan = MoldEngineeringPlan.from(application);
         return MoldEngineeringPlan.present(plan) && !MoldEngineeringPlan.hasCompleteScope(plan);
     }
-    private void requireReferencedTargets(Map<String,Object> row,JsonNode plan) {
-        if(!MoldEngineeringPlan.present(plan)||!"new_set".equals(plan.path("handling").asText()))return;
+    List<Map<String,Object>> requireReferencedTargets(Map<String,Object> row,JsonNode plan) {
+        if(!MoldEngineeringPlan.present(plan)||!"new_set".equals(plan.path("handling").asText()))return List.of();
         if(com.yuewei.plm.module.moldsharing.MoldShareMappingService.moldOnly(plan)){
-            for(var match:moldSharing.resolvePlan(((Number)row.get("productLineId")).longValue(),plan))if(!Objects.equals(match.get("itemId"),row.get("targetItemId"))||row.get("targetMoldSetId")!=null&&!Objects.equals(match.get("moldSetId"),row.get("targetMoldSetId")))throw invalid("加开须使用共模映射的原主档及来源套");
-            return;
+            var matches=moldSharing.resolvePlan(((Number)row.get("productLineId")).longValue(),plan);
+            for(var match:matches)if(!Objects.equals(match.get("itemId"),row.get("targetItemId"))||row.get("targetMoldSetId")!=null&&!Objects.equals(match.get("moldSetId"),row.get("targetMoldSetId")))throw invalid("加开须使用共模映射的原主档及来源套");
+            return matches;
         }
         var matches=MoldEngineeringPlan.resolveReferenced(manufacturing,((Number)row.get("productLineId")).longValue(),plan);
         for(var match:matches) {
@@ -812,6 +814,7 @@ public class MoldApplicationService implements ApplicationRunner {
             if(!Boolean.TRUE.equals(match.get("sharedMaterial")))throw invalid("加开的制造物料仍待工程确认，不按客户手机生成另一套生产编码");
             if(row.get("targetProjectId")!=null&&!Objects.equals(match.get("manufacturingProductId"),row.get("targetProjectId")))throw invalid("加开关联的制造产品与原确认关系不一致");
         }
+        return matches;
     }
     String codingModel(Map<String,Object> row) {
         if(isDingTalkNewProductMoldFlow(row)) {
@@ -908,7 +911,9 @@ public class MoldApplicationService implements ApplicationRunner {
         if(MoldEngineeringPlan.present(plan)){
             MoldEngineeringPlan.requireCoding(plan);
             if(!intent.equals(plan.path("handling").asText()))throw invalid("工程办理方式与申请执行方式不一致");
-            if(!MoldEngineeringPlan.phones(plan).contains(phoneModelId))throw invalid("编码基准手机不属于本次适用范围");
+            if(!MoldEngineeringPlan.phones(plan).contains(phoneModelId)&&!MoldEngineeringPlan.usesSourceMoldCodes(plan))
+                throw invalid("编码基准手机不属于本次适用范围");
+            MoldEngineeringPlan.requireCombinationBaseMember(plan);
             if(plan.path("saveAsReusableCombination").asBoolean(false)){
                 String name=text(plan.path("phoneCombinationName"));
                 if(!Objects.equals(name,text(form.get("model")))&&text(form.get("moldMarking"))!=null
@@ -1030,13 +1035,18 @@ public class MoldApplicationService implements ApplicationRunner {
             if(!activeReservations.isEmpty()){
                 if(activeReservations.size()!=1)throw new BusinessException(40901,"该草稿存在多条有效模具编码预留，请核对后再操作");
                 var activeReservation=json.convertValue(repo.node(activeReservations.get(0).get("response")),new TypeReference<Map<String,Object>>(){});
+                // JSON can deserialize small IDs as Integer, while the preview uses Long.
+                for(String field:List.of("productLineId","phoneModelId","phoneCodeItemId")){
+                    if(activeReservation.get(field) instanceof Integer value)activeReservation.put(field,value.longValue());
+                }
                 String activeCodes=text(activeReservation.get("generatedCodes"));
                 requireReservedCodesMatchPreview(currentPreview.response(),activeReservation);
                 codes.requireActiveReservation(savedId,activeCodes);
                 return detail(savedId);
             }
+            // The confirmed add-on targets are already saved on the draft. The legacy arguments denote reuse.
             var reserved=reserve(savedId,((Number)current.get("version")).longValue(),currentPreview.draft().phoneModelId(),
-                currentPreview.draft().targetItemId(),currentPreview.draft().targetMoldSetId(),null,currentPreview.fingerprint(),request);
+                null,null,null,currentPreview.fingerprint(),request);
             if(currentPreview.plan()!=null&&currentPreview.plan().path("saveAsReusableCombination").asBoolean(false)){
                 long line=((Number)currentPreview.config().get("productLineId")).longValue();
                 String name=text(currentPreview.plan().path("phoneCombinationName"));
@@ -1157,12 +1167,13 @@ public class MoldApplicationService implements ApplicationRunner {
             var policy=submissionPolicy(row,schema);
             boolean researchV2NewMold="research".equals(policy.mode())&&engineeringPlan!=null
                 &&engineeringPlan.path("codeRuleVersion").asInt()==2&&Set.of("new","new_set").contains(intent);
+            String researchMoldCodes=null;
             if(researchV2NewMold){
-                String reservedCodes=text(row.get("generatedCodes"));
-                if(!MoldApplicationForms.hasValidCodes(reservedCodes))throw invalid("请先预览并确认 PLM 模具编码预留");
-                codes.requireActiveReservation(id,reservedCodes);
+                researchMoldCodes=text(row.get("generatedCodes"));
+                if(!hasValidCodes(researchMoldCodes))throw invalid("请先预览并确认 PLM 模具编码预留");
+                codes.requireActiveReservation(id,researchMoldCodes);
                 var researchConfig=codes.researchConfig(((Number)row.get("productLineId")).longValue());
-                if(!codes.validateV2(id,reservedCodes,engineeringPlan,researchConfig))throw invalid("新品模具编码或工程方案已变化，请重新预览并确认");
+                if(!codes.validateV2(id,researchMoldCodes,engineeringPlan,researchConfig))throw invalid("新品模具编码或工程方案已变化，请重新预览并确认");
             }
             var form=json.convertValue(row.get("form"),new TypeReference<Map<String,Object>>(){});
             MoldEngineeringPlan.requireHoles(engineeringPlan,form);form=MoldEngineeringPlan.withScope(form,engineeringPlan);
@@ -1171,14 +1182,18 @@ public class MoldApplicationService implements ApplicationRunner {
             if(text(row.get("executionReason"))!=null)form.put("remark",Objects.toString(form.get("remark"),"")+"\n新增或重新开模原因："+row.get("executionReason"));
             for(String key:process.equals(props.getResearchProcessCode())?List.of("productName","model","expectedDeliveryDate"):List.of("model","tipo","expectedDeliveryDate"))if(text(form.get(key))==null)throw invalid("请完善"+(process.equals(props.getResearchProcessCode())?"产品名、型号和期望交期":"型号、Tipo和期望交期"));
             if("research".equals(policy.mode())) {
-                if(row.get("targetProjectId")!=null&&!Objects.equals(row.get("targetProjectId"),row.get("productLineId")))throw invalid("新品开模继续关联原新品项目，不能改为其他项目");
+                if(!MoldEngineeringPlan.usesSourceMoldCodes(engineeringPlan)&&row.get("targetProjectId")!=null
+                    &&!Objects.equals(row.get("targetProjectId"),row.get("productLineId")))
+                    throw invalid("新品开模继续关联原新品项目，不能改为其他项目");
                 if(Set.of("new_set","reuse").contains(intent))validateSubmissionTargets(row,engineeringPlan,null);
                 if(!process.equals(props.getResearchProcessCode())&&!policy.allowedTipos().contains(text(form.get("tipo"))))throw invalid("请选择当前钉钉模板中未映射其他产品的真实Tipo，不能用其他款式代替新品");
-                // Keep PLM's reserved code on the application record. Research approvals do not
-                // receive generated-code acknowledgement fields from the model-based template.
-                form.remove("generatedCodes");form.remove("informationComplete");if(process.equals(props.getResearchProcessCode()))form.remove("tipo");
+                if(researchMoldCodes!=null)form.put("generatedCodes",researchMoldCodes);
+                else form.remove("generatedCodes");
+                form.remove("informationComplete");if(process.equals(props.getResearchProcessCode()))form.remove("tipo");
                 var source=(com.fasterxml.jackson.databind.node.ObjectNode)((JsonNode)row.get("sourceSnapshot")).deepCopy();
-                source.set("researchSubmission",json.valueToTree(Map.of("mode","research","projectId",row.get("productLineId"),"submittedAt",OffsetDateTime.now().toString())));
+                var submission=source.putObject("researchSubmission").put("mode","research")
+                    .put("projectId",((Number)row.get("productLineId")).longValue()).put("submittedAt",OffsetDateTime.now().toString());
+                if(researchMoldCodes!=null)submission.put("generatedCodes",researchMoldCodes);
                 repo.jdbc().update("update plm_mold_application set source_snapshot_json=?::jsonb where application_id=?",repo.json(source),id);
             } else if(shared) {
                 form.remove("generatedCodes");form.remove("informationComplete");
@@ -1198,6 +1213,8 @@ public class MoldApplicationService implements ApplicationRunner {
             }
             if(!shared)validateSubmissionTargets(row,engineeringPlan,(Long)row.get("targetProjectId"));
             }
+            if(text(form.get("generatedCodes"))!=null&&generatedCodesComponentId(templateControls)==null)
+                throw invalid("当前钉钉模板须有唯一的「生成的编码」文本字段，请核对模板后再提交，申请草稿保留");
             media.requireResearchFileAccess(id,null,access);
             var files=media.internal(id);var missing=missingSubmission(form,files,schema,json,Set.of("research","shared_existing").contains(policy.mode()));if(!missing.isEmpty())throw invalid("送审还缺："+String.join("、",missing));
             if(files.stream().anyMatch(f->!"downloaded".equals(f.get("download_status"))))throw invalid("所选图片或附件尚未归档完成");
@@ -1718,7 +1735,10 @@ public class MoldApplicationService implements ApplicationRunner {
             if(!canMaintainResearchCoding(row))throw new BusinessException(40103,"请在原新品第5步由有权工程人员维护开模材质与工序");
             if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已更新，请刷新后保存编码资料");
             var resolution=row.get("executionResolution") instanceof JsonNode node?node.deepCopy():repo.node("{}");var coding=resolution.path("researchCoding").isObject()?resolution.path("researchCoding").deepCopy():repo.node("{}");
-            if(MoldEngineeringPlan.present(plan)) {
+            boolean usesSubmittedReservation=!"draft".equals(row.get("status"))&&MoldApplicationRepository.expectsSubmittedResearchReservation(row);
+            if(usesSubmittedReservation&&plan!=null&&!plan.equals(MoldEngineeringPlan.normalize(json,MoldEngineeringPlan.original(row))))
+                throw invalid("送审后不能修改已确认的模具工程规格和编码基准");
+            if(MoldEngineeringPlan.present(plan)&&!usesSubmittedReservation) {
                 if(text(input.reason())==null)throw invalid("请填写工程办理方案确认原因");MoldEngineeringPlan.requireCoding(plan);
                 long anchor=plan.path("codePhoneModelId").asLong();
                 if(row.get("moldSetId")!=null&&anchor>0&&!Objects.equals(anchor,row.get("phoneModelId")))throw invalid("已有实物的刻码基准不能随兼容范围变更");
@@ -1729,6 +1749,14 @@ public class MoldApplicationService implements ApplicationRunner {
             var materials=new TreeSet<String>();
             if(input.materialCodes()==null){var stored=coding.has("materialCodes")?coding.path("materialCodes"):coding.path("m").path("materialCodes");stored.forEach(value->materials.add(value.asText()));if(materials.isEmpty()&&hasValidCodes(text(row.get("generatedCodes"))))for(String code:MoldApplicationForms.codes(text(row.get("generatedCodes"))))materials.add(code.substring(3,5));if(materials.isEmpty()){var known=codes.researchMaterials((Long)row.get("productLineId"));if(text(known.get("conflict"))==null)for(Object code:(List<?>)known.get("materialCodes"))materials.add(code.toString());}}
             else for(String code:input.materialCodes()){if(com.yuewei.plm.common.util.ProductBusinessCodeGenerator.moldPartType(code)==null)throw invalid("开模材质须为10或20");materials.add(code);}
+            if(usesSubmittedReservation&&input.materialCodes()!=null){
+                String submittedCodes=repo.submittedResearchMoldCodes(row);
+                if(submittedCodes==null)throw invalid("找不到本次送审的模具编码预留，请核对原申请");
+                var submittedMaterials=new TreeSet<String>();
+                for(String code:MoldApplicationForms.codes(submittedCodes))
+                    submittedMaterials.add(codes.parseMoldCode(code,null,null,null).materialCode());
+                if(!materials.equals(submittedMaterials))throw invalid("送审后不能修改已预留模具编码对应的材质");
+            }
             String operation=input.operationCode()==null?text(coding.path("operationCode")):text(input.operationCode());if(input.operationCode()!=null&&operation!=null)operation=productCoding.requireOperationCode(operation);
             var made=new ArrayList<String>();coding.path("m").path("materialCodes").forEach(value->made.add(value.asText()));if(!materials.containsAll(made))throw invalid("已建档的模具材质须保留，不能在编码资料中取消原模具身份");
             var before=coding.deepCopy();var values=(com.fasterxml.jackson.databind.node.ObjectNode)coding;values.set("materialCodes",repo.node(repo.json(materials)));if(input.materialCodes()!=null)values.put("materialSource","explicit");values.put("operationCode",Objects.toString(operation,""));values.put("status","pending");
