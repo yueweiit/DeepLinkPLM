@@ -46,11 +46,22 @@ const partnerCodeParts = computed(() => {
   const sources = parts.map(part => groups.find(group => group.id === part.codeGroupId)?.masterSource ?? '')
   if (sources[0] || sources[1] || sources[2] !== 'PHONE_MODEL' || sources[3] !== 'COLOR_ENCODING') return []
   const fields = parts.map(part => chosen.codeBindings?.[part.id])
-  if (parts.some((part, index) => !fields[index] || !chosen.fields?.some(field => field.id === fields[index] && field.codeGroupId === part.codeGroupId))) return []
-  return parts.map((part, index) => ({ groupId: part.codeGroupId!, fieldId: fields[index]!, index }))
+  if (parts.some((part, index) => index < 2
+    ? !chosen.seriesCodeParts?.includes(part.id) || !!fields[index]
+    : chosen.seriesCodeParts?.includes(part.id) || !fields[index]
+      || !chosen.fields?.some(field => field.id === fields[index] && field.codeGroupId === part.codeGroupId))) return []
+  const modelField = chosen.fields?.find(field => field.id === fields[2])
+  const colorField = chosen.fields?.find(field => field.id === fields[3])
+  const brandFields = chosen.fields?.filter(field => field.valueSource === 'PHONE_BRAND') ?? []
+  if (modelField?.type !== 'SELECT' || !modelField.groupable
+    || colorField?.type !== 'SELECT' || !colorField.displayAsSwatch
+    || brandFields.length !== 1 || brandFields[0].type !== 'TEXT' || !brandFields[0].required || !brandFields[0].groupable) return []
+  return parts.map((part, index) => ({ groupId: part.codeGroupId!, fieldId: fields[index] || '', index }))
 })
 const extraFields = computed(() => (template.value?.fields ?? []).filter(field =>
-  (!template.value?.legacyPhone || !phoneFields.has(field.id)) && !partnerCodeParts.value.some(part => part.fieldId === field.id)))
+  field.valueSource !== 'PHONE_BRAND'
+  && (!template.value?.legacyPhone || !phoneFields.has(field.id))
+  && !partnerCodeParts.value.some(part => part.fieldId === field.id)))
 const alreadyListed = computed(() => new Set(props.option.publishedSpecIds ?? []))
 const allowedSkus = computed(() => new Set(props.option.skus.filter(sku => sku.eligible && !alreadyListed.value.has(sku.specId)
   && (!template.value?.legacyPhone || !!sku.phoneModelCode)).map(sku => sku.specId)))
@@ -244,7 +255,7 @@ watch(publication, value => emit('change', value), { immediate: true })
         <span v-else>{{ template?.name || '等待选择商品或在 CRM 设置规格模板' }}</span>
       </el-form-item>
       <el-alert v-if="template && partnerCodeParts.length !== 4"
-        title="合作产品需要 CRM 配好供应商简码、款式顺序号、手机型号、颜色四段自动编码规则和对应规格模板。请先完善 CRM 配置后再上架。"
+        title="合作产品模板需要供应商简码和款式顺序号只用于货号，品牌和型号启用分组，颜色启用色板，并绑定四段自动编码规则。请先完善 CRM 配置后再上架。"
         type="warning" :closable="false" />
       <el-form-item label="商品来源" required>
         <el-select v-model="source" data-test="publication-source"><el-option label="贸易款" value="EXTERNAL_PURCHASE" /><el-option label="自研款" value="SELF_DEVELOPED" /></el-select>

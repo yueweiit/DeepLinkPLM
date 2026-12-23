@@ -146,8 +146,10 @@ class CrmPartnerProductListingClientTest {
         var phone=new CrmListingPublication.CodeGroupValue("1218","型号 1218");
         var color=new CrmListingPublication.CodeGroupValue("01","黑色");
         var groups=new java.util.LinkedHashMap<String,CrmListingPublication.CodeGroupValue>();
-        groups.put("supplier-group",supplier); groups.put("style-group",style);
-        groups.put("phone-group",phone); groups.put("color-group",color);
+        // The request map can arrive in a different order from the CRM rule.
+        // The adapter must still build the code in the rule's supplier/style/phone/color order.
+        groups.put("style-group",style); groups.put("phone-group",phone);
+        groups.put("supplier-group",supplier); groups.put("color-group",color);
         var input=new CrmListingPublication(null,"partner-template",4,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
                 new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),Map.of(101L,
                     new CrmListingPublication.Sku(new BigDecimal("42"),null,null,null,Map.of(),groups)));
@@ -156,11 +158,10 @@ class CrmPartnerProductListingClientTest {
         var definitions=json.readTree("""
                 [
                   {"kind":"SPEC_TEMPLATE","id":"partner-template","revision":4,"active":true,"codingMode":"AUTO","codingRuleId":"partner-rule",
-                   "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},
-                   "fields":[{"id":"supplier","codeGroupId":"supplier-group","required":true},
-                             {"id":"style","codeGroupId":"style-group","required":true},
-                             {"id":"phone","codeGroupId":"phone-group","required":true},
-                             {"id":"color","codeGroupId":"color-group","required":true}]},
+                   "seriesCodeParts":["p1","p2"],"codeBindings":{"p3":"phone","p4":"color"},
+                   "fields":[{"id":"brandName","type":"TEXT","required":true,"groupable":true,"valueSource":"PHONE_BRAND"},
+                             {"id":"phone","type":"SELECT","codeGroupId":"phone-group","required":true,"groupable":true},
+                             {"id":"color","type":"SELECT","codeGroupId":"color-group","required":true,"displayAsSwatch":true}]},
                   {"kind":"CODE_RULE","id":"partner-rule","separator":"","parts":[
                     {"id":"p1","source":"CODE_GROUP","codeGroupId":"supplier-group"},
                     {"id":"p2","source":"CODE_GROUP","codeGroupId":"style-group"},
@@ -198,9 +199,9 @@ class CrmPartnerProductListingClientTest {
         var adapter=new CrmPartnerProductListingClient(crm,photos,new CrmProductListingProperties(),json);
         var selected=new CrmListingPublication.Target("crm-product","crm-series","已有关联合作商品");
         var groups=new java.util.LinkedHashMap<String,CrmListingPublication.CodeGroupValue>();
-        groups.put("supplier-group",new CrmListingPublication.CodeGroupValue("XD","熊大"));
         groups.put("style-group",new CrmListingPublication.CodeGroupValue("001","保护壳"));
         groups.put("phone-group",new CrmListingPublication.CodeGroupValue("1218","型号 1218"));
+        groups.put("supplier-group",new CrmListingPublication.CodeGroupValue("XD","熊大"));
         groups.put("color-group",new CrmListingPublication.CodeGroupValue("01","黑色"));
         var input=new CrmListingPublication(selected,"partner-template",4,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
                 new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),Map.of(101L,
@@ -214,13 +215,14 @@ class CrmPartnerProductListingClientTest {
         when(crm.series("crm-series")).thenReturn(json.readTree("""
                 {"id":"crm-series","organizationId":"org","seriesNameZh":"已有关联合作商品","status":"ACTIVE","syncStatus":"SYNCED",
                  "catalogConfig":{"template":{"id":"partner-template","revision":4,"codingMode":"AUTO","codingRuleId":"partner-rule",
-                   "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},"fields":[
-                   {"id":"supplier","codeGroupId":"supplier-group"},{"id":"style","codeGroupId":"style-group"},
-                   {"id":"phone","codeGroupId":"phone-group"},{"id":"color","codeGroupId":"color-group"}]}}}
+                   "seriesCodeParts":["p1","p2"],"codeBindings":{"p3":"phone","p4":"color"},"fields":[
+                   {"id":"brandName","type":"TEXT","required":true,"groupable":true,"valueSource":"PHONE_BRAND"},
+                   {"id":"phone","type":"SELECT","codeGroupId":"phone-group","required":true,"groupable":true},
+                   {"id":"color","type":"SELECT","codeGroupId":"color-group","required":true,"displayAsSwatch":true}]}}}
                 """));
         when(crm.skuPage("crm-series","",1)).thenReturn(json.readTree("""
                 {"total":1,"records":[{"id":"crm-sku","itemCode":"XD001121801","productSeriesId":"crm-series","organizationId":"org",
-                  "status":"ACTIVE","syncStatus":"SYNCED","basePrice":42,"specValues":{"supplier":"supplier-xd","style":"style-001","phone":"phone-1218","color":"color-01"}}]}
+                  "status":"ACTIVE","syncStatus":"SYNCED","basePrice":42,"specValues":{"brandName":"Apple","phone":"phone-1218","color":"color-01"}}]}
                 """));
         when(crm.catalog()).thenReturn(json.readTree("""
                 [{"kind":"CODE_RULE","id":"partner-rule","separator":"","parts":[
@@ -293,13 +295,14 @@ class CrmPartnerProductListingClientTest {
         when(crm.series("crm-series")).thenReturn(json.readTree("""
                 {"id":"crm-series","organizationId":"org","seriesNameZh":"CRM 已有款","status":"ACTIVE","syncStatus":"SYNCED","mainImage":"existing",
                  "catalogConfig":{"source":"SELF_DEVELOPED","template":{"id":"lace-template","revision":3,"codingMode":"AUTO","codingRuleId":"partner-rule",
-                    "codeBindings":{"p1":"supplier","p2":"style","p3":"phone","p4":"color"},"fields":[
-                      {"id":"supplier","codeGroupId":"supplier-group"},{"id":"style","codeGroupId":"style-group"},
-                      {"id":"phone","codeGroupId":"phone-group"},{"id":"color","codeGroupId":"color-group"}]}}}
+                    "seriesCodeParts":["p1","p2"],"codeBindings":{"p3":"phone","p4":"color"},"fields":[
+                      {"id":"brandName","type":"TEXT","required":true,"groupable":true,"valueSource":"PHONE_BRAND"},
+                      {"id":"phone","type":"SELECT","codeGroupId":"phone-group","required":true,"groupable":true},
+                      {"id":"color","type":"SELECT","codeGroupId":"color-group","required":true,"displayAsSwatch":true}]}}}
                 """));
         var skuPage = (ObjectNode) json.readTree("""
                 {"total":2,"records":[{"id":"crm-sku","itemCode":"XD001121801","productSeriesId":"crm-series",
-                  "organizationId":"org","basePrice":78,"specValues":{"supplier":"supplier-xd","style":"style-001","phone":"phone-1218","color":"color-01"}},
+                  "organizationId":"org","basePrice":78,"specValues":{"brandName":"Apple","phone":"phone-1218","color":"color-01"}},
                   {"id":"other","itemCode":"OTHER-CODE","status":"ACTIVE","syncStatus":"PENDING"}]}
                 """);
         when(crm.skuPage("crm-series","",1)).thenReturn(skuPage);

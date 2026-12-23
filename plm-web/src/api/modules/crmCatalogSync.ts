@@ -53,6 +53,9 @@ export interface CrmSpecField {
   name: string
   type: string
   codeGroupId?: string
+  valueSource?: string
+  groupable?: boolean
+  displayAsSwatch?: boolean
   required?: boolean
   options?: CrmDictionaryOption[]
 }
@@ -65,6 +68,7 @@ export interface CrmDictionary extends CrmDictionaryOption {
   codingMode?: string
   codingRuleId?: string
   codeBindings?: Record<string, string>
+  seriesCodeParts?: string[]
   parts?: { id: string; source: string; codeGroupId?: string; fieldId?: string; literal?: string }[]
   separator?: string
   legacyPhone?: boolean
