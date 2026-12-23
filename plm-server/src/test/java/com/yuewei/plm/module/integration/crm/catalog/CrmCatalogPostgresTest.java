@@ -181,7 +181,8 @@ class CrmCatalogPostgresTest {
                     """);
             for (String name : List.of("V20261201_1200__crm_catalog_sync.sql",
                     "V20261201_2200__crm_catalog_legacy_receipt.sql",
-                    "V20261215_1200__dingtalk_connector_sync_identity.sql")) {
+                    "V20261215_1200__dingtalk_connector_sync_identity.sql",
+                    "V20261221_1100__crm_catalog_sku_pairing.sql")) {
                 var migration=new ClassPathResource("db/migration/"+name);
                 try (var stream=migration.getInputStream()) {
                     jdbc.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
@@ -205,6 +206,36 @@ class CrmCatalogPostgresTest {
                       values(90,8,'确认采用的套',null),(91,9,'其他模具',current_date);
                     insert into plm_mold_share_confirmation values(1,35,22,90);
                     """);
+            jdbc.update("insert into plm_crm_catalog_product(product_id,crm_product_id,crm_series_id) values(35,'crm-product','crm-series')");
+            jdbc.update("insert into plm_crm_catalog_sku(external_sku_id,product_id,local_sku_id,crm_sku_id,crm_item_code,paired_item_code) values('230',35,230,'crm-230','NBA4030012201','NBA4030012201')");
+            jdbc.update("""
+                    insert into plm_crm_catalog_job(product_id,request_id,action,payload,state,result)
+                    values(35,'pair-old','SKU_PAIRING','{}'::jsonb,'done',
+                      '{"crmProductId":"crm-product","primaryCrmProductId":"crm-product","relatedCrmProductIds":["crm-print"],
+                        "mappings":[{"externalSkuId":"230","itemCode":"NBA4030012201","primarySkuId":"crm-230",
+                          "sampleSkuIds":["crm-230","crm-print-sku"],"relatedSkuIds":["crm-230","crm-print-sku"]}]}'::jsonb),
+                          (35,'pair-new','SKU_PAIRING','{}'::jsonb,'done',
+                      '{"crmProductId":"crm-product","primaryCrmProductId":"crm-product",
+                        "mappings":[{"externalSkuId":"230","itemCode":"NBA4030012201","primarySkuId":"crm-230",
+                          "sampleSkuIds":["crm-230"],"relatedSkuIds":["crm-230"]}]}'::jsonb)
+                    """);
+            var pairingMigration=new ClassPathResource("db/migration/V20261223_1000__crm_catalog_multi_product_sku_pairing.sql");
+            try (var stream=pairingMigration.getInputStream()) {
+                jdbc.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            assertThat(jdbc.queryForObject("select count(*) from plm_crm_catalog_product_scope where product_id=35 and crm_product_id='crm-print' and scope_kind='RELATED' and mapping_status='ACTIVE'",Integer.class))
+                    .isEqualTo(1);
+            assertThat(jdbc.queryForObject("select count(*) from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku' and mapping_status='ACTIVE'",Integer.class))
+                    .isZero();
+            jdbc.update("""
+                    insert into plm_crm_catalog_sku_pairing(product_id,external_sku_id,crm_sku_id,role,mapping_status,mapping_reason)
+                    values(35,'230','crm-print-sku','RELATED','REVIEW_REQUIRED','历史重复绑定，等待人工重新确认')
+                    """);
+            var pairingStore = new CrmCatalogStore(jdbc,new ObjectMapper());
+            pairingStore.confirmSkuPairing(35,"230","crm-print-sku","RELATED");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku'",String.class))
+                    .isEqualTo("ACTIVE");
+            jdbc.update("delete from plm_crm_catalog_sku where external_sku_id='230'");
             var json=new ObjectMapper();
             var store=new CrmCatalogStore(jdbc,json);
             var coding=mock(ResearchProductCodingService.class);
@@ -254,6 +285,25 @@ class CrmCatalogPostgresTest {
             assertThat(store.receipts(35)).isEmpty();
             store.molds("230",List.of(90L));
             store.receipt(35,new CrmCatalogReceipt("230","crm-230",sku.itemCode(),null,"2",true));
+
+            store.rememberScope(35,"crm-print","RELATED");
+            store.rememberSkuPairing(35,"230","crm-print-sku","RELATED");
+            jdbc.update("update plm_crm_catalog_sku_pairing set mapping_status='REVIEW_REQUIRED',mapping_reason='本次确认未保留该附加 CRM SKU' where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku'");
+            var pairingPayload=json.createObjectNode().put("batchId","pair-readd");
+            long pairingTask=store.enqueue(35,"pair-readd","SKU_PAIRING",pairingPayload,null);
+            var pairingJob=store.claim();
+            assertThat(pairingJob.id()).isEqualTo(pairingTask);
+            jdbc.update("update plm_crm_catalog_product_scope set mapping_status='REVIEW_REQUIRED',mapping_reason='需人工重新确认' where product_id=35 and crm_product_id='crm-print'");
+            var pairingResult=json.createObjectNode().put("crmProductId","crm-product").put("productSeriesId","crm-series");
+            pairingResult.putArray("relatedCrmProductIds").add("crm-print");
+            store.completePairing(pairingJob,pairingResult,List.of(
+                    new CrmSkuPairing.Receipt("230","crm-230",sku.itemCode(),List.of("crm-print-sku"))), true);
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku'",String.class))
+                    .isEqualTo("ACTIVE");
+            assertThat(jdbc.queryForObject("select scope_kind from plm_crm_catalog_product_scope where product_id=35 and crm_product_id='crm-print'",String.class))
+                    .isEqualTo("RELATED");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_product_scope where product_id=35 and crm_product_id='crm-print'",String.class))
+                    .isEqualTo("ACTIVE");
 
             jdbc.update("""
                     insert into plm_finished_product_mapping values
@@ -325,6 +375,50 @@ class CrmCatalogPostgresTest {
             assertThat(data.mappingMolds(7)).isEmpty();
 
             var publish = json.createObjectNode().put("action","PUBLISH").put("requestId","archived-line-publish");
+            long primaryReplacementTask = store.enqueue(35,"pair-primary-replacement","SKU_PAIRING",
+                    json.createObjectNode(),null);
+            var primaryReplacementJob = store.claim();
+            assertThat(primaryReplacementJob.id()).isEqualTo(primaryReplacementTask);
+            store.rememberSkuPairing(35,"230","crm-230-new","RELATED");
+            var replacementResult = json.createObjectNode().put("crmProductId","crm-product")
+                    .put("productSeriesId","crm-series");
+            replacementResult.putArray("relatedCrmProductIds").add("crm-print");
+            store.completePairing(primaryReplacementJob,replacementResult,List.of(
+                    new CrmSkuPairing.Receipt("230","crm-230-new",sku.itemCode(),List.of("crm-print-sku"))),true);
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-230' and role='PRIMARY'",String.class))
+                    .isEqualTo("REVIEW_REQUIRED");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-230-new' and role='PRIMARY'",String.class))
+                    .isEqualTo("ACTIVE");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku' and role='RELATED'",String.class))
+                    .isEqualTo("ACTIVE");
+
+            long oldPrimaryRelatedTask = store.enqueue(35,"pair-old-primary-related","SKU_PAIRING",
+                    json.createObjectNode(),null);
+            var oldPrimaryRelatedJob = store.claim();
+            assertThat(oldPrimaryRelatedJob.id()).isEqualTo(oldPrimaryRelatedTask);
+            var oldPrimaryRelatedResult = json.createObjectNode().put("crmProductId","crm-product")
+                    .put("productSeriesId","crm-series");
+            oldPrimaryRelatedResult.putArray("relatedCrmProductIds").add("crm-print");
+            store.completePairing(oldPrimaryRelatedJob,oldPrimaryRelatedResult,List.of(
+                    new CrmSkuPairing.Receipt("230","crm-230-new",sku.itemCode(),
+                            List.of("crm-print-sku","crm-230"))),true);
+            assertThat(jdbc.queryForObject("select role from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-230'",String.class))
+                    .isEqualTo("RELATED");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-230'",String.class))
+                    .isEqualTo("ACTIVE");
+
+            long stalePairingTask = store.enqueue(35,"pair-stale-confirmation","SKU_PAIRING",json.createObjectNode(),null);
+            var stalePairingJob = store.claim();
+            assertThat(stalePairingJob.id()).isEqualTo(stalePairingTask);
+            var stalePairingResult = json.createObjectNode().put("crmProductId","crm-product")
+                    .put("productSeriesId","crm-series");
+            stalePairingResult.putArray("relatedCrmProductIds").add("crm-print");
+            store.completePairing(stalePairingJob,stalePairingResult,List.of(
+                    new CrmSkuPairing.Receipt("230","crm-230-new",sku.itemCode(),List.of("crm-print-sku"))),false);
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-230-new'",String.class))
+                    .isEqualTo("REVIEW_REQUIRED");
+            assertThat(jdbc.queryForObject("select mapping_status from plm_crm_catalog_sku_pairing where product_id=35 and external_sku_id='230' and crm_sku_id='crm-print-sku'",String.class))
+                    .isEqualTo("REVIEW_REQUIRED");
             assertThat(service.submit(35,publish)).containsKey("jobId");
         } finally {
             admin.execute("drop schema "+schema+" cascade");

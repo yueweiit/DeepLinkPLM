@@ -88,10 +88,17 @@ public class PartnerCrmListingApplicationService {
         var normalized=new ArrayList<Map<String,Object>>();var seen=new HashSet<Long>();
         for(var item:items) {
             long id=number(item.get("listingId"));require(id>0&&seen.add(id),"上架记录重复或无效");
-            var skuIds=phoneIds(item.get("internalSkuIds"));require(!skuIds.isEmpty(),"请明确选择本次推送的正式 SKU");
-            var selection = new LinkedHashMap<String,Object>(Map.of("listingId",id,"snapshotVersion",required(item.get("snapshotVersion"),"资料版本"),"internalSkuIds",skuIds));
+            var specIds=phoneIds(item.get("specIds"));
+            var legacySkuIds=phoneIds(item.get("internalSkuIds"));
+            if(specIds.isEmpty()&&!legacySkuIds.isEmpty()) {
+                var current=maps(snapshots.options(id,false).get("skus"));
+                specIds=current.stream().filter(s->legacySkuIds.contains(number(s.get("internalSkuId"))))
+                        .map(s->number(s.get("specId"))).filter(value->value>0).distinct().toList();
+            }
+            require(!specIds.isEmpty(),"请明确选择本次推送的合作规格");
+            var selection = new LinkedHashMap<String,Object>(Map.of("listingId",id,"snapshotVersion",required(item.get("snapshotVersion"),"资料版本"),"specIds",specIds));
             if(item.get("publication") instanceof CrmListingPublication publication) {
-                require(publication.skus().keySet().equals(new HashSet<>(skuIds)),"请逐项核对本次所选 SKU 的上架规格");
+                require(publication.skus().keySet().equals(new HashSet<>(specIds)),"请逐项核对本次所选合作规格的上架资料");
                 selection.put("publication",publication);
             }
             normalized.add(selection);
@@ -110,20 +117,24 @@ public class PartnerCrmListingApplicationService {
             if(!publishing) {
                 require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_crm_listing_task where listing_id=? and snapshot_version=?)",Boolean.class,id,current.get("snapshotVersion"))),"本记录已有任务，请查看结果或重试失败任务");
             }
-            var chosen=phoneIds(item.get("internalSkuIds"));var skus=new ArrayList<Map<String,Object>>();
-            var published = phoneIds(current.get("publishedSkuIds"));
-            for(long sku:chosen) {
-                var candidate=maps(current.get("skus")).stream().filter(s->number(s.get("internalSkuId"))==sku).findFirst().orElseThrow(()->invalid("SKU 不属于本次已确认的上架范围"));
+            var chosen=phoneIds(item.get("specIds"));var skus=new ArrayList<Map<String,Object>>();
+            var published = phoneIds(current.get("publishedSpecIds"));
+            for(long specId:chosen) {
+                var candidate=maps(current.get("skus")).stream().filter(s->number(s.get("specId"))==specId).findFirst().orElseThrow(()->invalid("合作规格不属于本次已确认的上架范围"));
                 require(Boolean.TRUE.equals(candidate.get("eligible")),text(candidate.get("reason")));
-                require(!published.contains(sku),"选择的 SKU 已通过本记录上架，请勾选尚未上架的 SKU");
-                if(!publishing) require(number(candidate.get("phoneModelId"))>0,"非手机规格请使用一键上架 CRM");
+                require(!published.contains(specId),"选择的规格已通过本记录上架，请勾选尚未上架的规格");
+                if(!publishing)require(number(candidate.get("internalSkuId"))>0,"尚未关联正式 SKU 的合作规格请使用一键上架 CRM");
                 skus.add(candidate);
             }
             var snapshot=new LinkedHashMap<String,Object>(Map.of("product",current.get("product"),"skus",skus,"listingId",id,"listingVersion",current.get("listingVersion"),"productVersion",current.get("productVersion"),"snapshotVersion",current.get("snapshotVersion")));
             if(publishing) snapshot.put("publication",item.get("publication"));
             long task=jdbc.queryForObject("insert into plm_crm_listing_task(listing_id,product_id,snapshot_version,snapshot,created_by) values(?,?,?,?::jsonb,?) returning task_id",Long.class,id,productId,current.get("snapshotVersion"),encode(json,snapshot),access.actorId());
-            for(long sku:chosen)jdbc.update("insert into plm_crm_listing_sku(task_id,internal_sku_id,listing_status) values(?,?,?)",task,sku,publishing?"listing":"not_listed");
-            store.event(id,publishing?"crm_listing_publish":"crm_listing_push",Map.of("taskId",task,"internalSkuIds",chosen,"snapshotVersion",current.get("snapshotVersion")),requestId);
+            for(long specId:chosen) {
+                var candidate=skus.stream().filter(s->number(s.get("specId"))==specId).findFirst().orElseThrow();
+                long internalSkuId=number(candidate.get("internalSkuId"));
+                jdbc.update("insert into plm_crm_listing_sku(task_id,spec_id,internal_sku_id,listing_status) values(?,?,?,?)",task,specId,internalSkuId>0?internalSkuId:null,publishing?"listing":"not_listed");
+            }
+            store.event(id,publishing?"crm_listing_publish":"crm_listing_push",Map.of("taskId",task,"specIds",chosen,"snapshotVersion",current.get("snapshotVersion")),requestId);
             tasks.add(task);
         }
         remember(requestId,hash,tasks);return Map.of("taskIds",tasks,"status","pending");
@@ -138,7 +149,7 @@ public class PartnerCrmListingApplicationService {
         for(long task:ids) {
             var saved=jdbc.queryForMap("select listing_id,product_id,snapshot::text from plm_crm_listing_task where task_id=?",task);
             store.load(number(saved.get("listing_id")),"listing",false);store.load(number(saved.get("product_id")),"product",false);
-            for(var sku:maps(decode(json,saved.get("snapshot")).get("skus")))access.requireProduct(number(sku.get("internalSkuId")));
+            for(var sku:maps(decode(json,saved.get("snapshot")).get("skus")))if(number(sku.get("internalSkuId"))>0)access.requireProduct(number(sku.get("internalSkuId")));
         }
         return Map.of("taskIds",ids,"replayed",true);
     }
@@ -151,8 +162,8 @@ public class PartnerCrmListingApplicationService {
         var tasks=jdbc.queryForList("select task_id as \"taskId\",status,crm_product_id as \"crmProductId\",jsonb_exists(snapshot,'publication') as \"publishing\",attempts,error_code as \"errorCode\",error_message as \"errorMessage\",updated_at as \"updatedAt\" from plm_crm_listing_task where listing_id=? order by task_id desc limit 1",id);
         if(tasks.isEmpty())return Map.of("listingId",id,"status","not_submitted","skus",List.of());
         var out=tasks.get(0);out.put("listingId",id);
-        for(var sku:jdbc.queryForList("select internal_sku_id from plm_crm_listing_sku where task_id=?",number(out.get("taskId"))))access.requireProduct(number(sku.get("internal_sku_id")));
-        out.put("skus",jdbc.queryForList("select internal_sku_id as \"internalSkuId\",status,listing_status as \"listingStatus\",crm_sku_id as \"crmSkuId\",error_code as \"errorCode\",error_message as \"errorMessage\" from plm_crm_listing_sku where task_id=? order by internal_sku_id",number(out.get("taskId"))));return out;
+        for(var sku:jdbc.queryForList("select internal_sku_id from plm_crm_listing_sku where task_id=? and internal_sku_id is not null",number(out.get("taskId"))))access.requireProduct(number(sku.get("internal_sku_id")));
+        out.put("skus",jdbc.queryForList("select spec_id as \"specId\",internal_sku_id as \"internalSkuId\",status,listing_status as \"listingStatus\",crm_sku_id as \"crmSkuId\",error_code as \"errorCode\",error_message as \"errorMessage\" from plm_crm_listing_sku where task_id=? order by coalesce(spec_id,internal_sku_id)",number(out.get("taskId"))));return out;
     }
 
     @Transactional
@@ -165,8 +176,10 @@ public class PartnerCrmListingApplicationService {
         require(Set.of("failed","partial").contains(text(task.get("status"))),"只能重试失败或部分失败任务");
         require(text(task.get("snapshot_version")).equals(text(current.get("snapshotVersion")))&&((List<?>)current.get("reasons")).isEmpty(),"资料或资格已变化，请重新核对后创建新推送");
         require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_crm_listing_task where product_id=? and status in ('pending','processing'))",Boolean.class,number(map(current.get("product")).get("productId")))),"该合作商品已有待处理的 CRM 任务");
-        var selected=jdbc.queryForList("select internal_sku_id from plm_crm_listing_sku where task_id=?",taskId);
-        for(var sku:selected)require(maps(current.get("skus")).stream().anyMatch(s->number(s.get("internalSkuId"))==number(sku.get("internal_sku_id"))&&Boolean.TRUE.equals(s.get("eligible"))),"原任务 SKU 已不可推送");
+        var selected=jdbc.queryForList("select spec_id,internal_sku_id from plm_crm_listing_sku where task_id=?",taskId);
+        for(var sku:selected)require(maps(current.get("skus")).stream().anyMatch(s->
+                (number(sku.get("spec_id"))>0?number(s.get("specId"))==number(sku.get("spec_id")):number(s.get("internalSkuId"))==number(sku.get("internal_sku_id")))
+                        &&Boolean.TRUE.equals(s.get("eligible"))),"原任务合作规格已不可推送");
         jdbc.update("update plm_crm_listing_sku set status='pending',error_code='',error_message='' where task_id=? and status<>'synced'",taskId);
         if(Boolean.TRUE.equals(task.get("publishing"))) jdbc.update("update plm_crm_listing_sku set listing_status='listing' where task_id=? and listing_status<>'listed'",taskId);
         jdbc.update("update plm_crm_listing_task set status='pending',attempts=0,next_attempt_at=now(),error_code='',error_message='',lease_token=null,lease_until=null,updated_at=now() where task_id=?",taskId);

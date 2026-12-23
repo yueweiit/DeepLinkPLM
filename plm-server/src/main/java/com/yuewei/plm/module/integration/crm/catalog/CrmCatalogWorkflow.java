@@ -182,22 +182,61 @@ class CrmCatalogWorkflow {
         var request = job.payload();
         store.progress(job, "pairing");
         var result = crm.pairingResult(job.productId(), required(request, "batchId"));
-        if ("NOT_FOUND".equals(result.path("state").asText())) {
-            var saved = store.product(job.productId());
-            if (saved != null && !saved.crmProductId().equals(request.path("crmProductId").asText())) {
-                throw invalid("此 PLM 产品已绑定另一 CRM 商品，请核对");
-            }
+        var saved = store.product(job.productId());
+        if (saved != null && !saved.crmProductId().equals(request.path("crmProductId").asText())) {
+            throw invalid("此 PLM 产品已绑定另一 CRM 商品，请核对");
+        }
+        boolean alreadyConfirmed = "CONFIRMED".equals(result.path("state").asText());
+        if (!alreadyConfirmed) {
             var current = data.pairingSkus(data.product(job.productId()));
             for (JsonNode selection : request.path("selections")) {
                 var source = selection.path("source");
                 var sku = current.get(source.path("externalSkuId").asLong());
-                if (sku == null || !json.valueToTree(CrmSkuPairing.Source.of(sku)).equals(source)) {
+                if (sku == null || !samePhysicalSnapshot(CrmSkuPairing.Source.of(sku), source)) {
                     throw invalid("PLM 成品资料已变化，请重新预览：" + source.path("itemCode").asText());
                 }
             }
-            result = crm.confirmPairing(request);
         }
-        store.completePairing(job, result, CrmSkuPairing.verifiedReceipts(request, result));
+        var existingResult = result;
+        store.withPairingSkuLock(() -> lockPairingSnapshot(job, request), () -> {
+            boolean snapshotMatches = pairingSnapshotMatchesLocked(job, request);
+            var confirmedResult = existingResult;
+            if ("NOT_FOUND".equals(confirmedResult.path("state").asText())) {
+                if (!snapshotMatches) throw invalid("PLM 成品资料已变化，请重新预览并确认当前资料");
+                confirmedResult = crm.confirmPairing(request);
+            }
+            var receipts = CrmSkuPairing.verifiedReceipts(request, confirmedResult);
+            if (!snapshotMatches) {
+                ((ObjectNode) confirmedResult).put("reconciliationStatus", "REVIEW_REQUIRED")
+                        .put("reconciliationReason", "PLM SKU 在 CRM 确认配对后已变化，回执已保存为待核对，请重新预览并确认当前资料。");
+            }
+            store.completePairing(job, confirmedResult, receipts, snapshotMatches);
+        });
+    }
+
+    private void lockPairingSnapshot(CrmCatalogStore.Job job, JsonNode request) {
+        var skuIds = CrmSkuPairing.skuIds(request);
+        data.lockPairingSkus(data.product(job.productId()), skuIds);
+    }
+
+    private boolean pairingSnapshotMatchesLocked(CrmCatalogStore.Job job, JsonNode request) {
+        var locked = data.lockPairingSkus(data.product(job.productId()), CrmSkuPairing.skuIds(request));
+        for (JsonNode selection : request.path("selections")) {
+            var source = selection.path("source");
+            long skuId = source.path("externalSkuId").asLong();
+            var sku = locked.get(skuId);
+            if (sku == null || !samePhysicalSnapshot(CrmSkuPairing.Source.of(sku), source)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean samePhysicalSnapshot(CrmSkuPairing.Source current, JsonNode requested) {
+        return Objects.equals(current.externalSkuId(), requested.path("externalSkuId").asText())
+                && Objects.equals(current.itemCode(), requested.path("itemCode").asText())
+                && Objects.equals(current.phoneCode(), requested.path("phoneCode").asText())
+                && Objects.equals(current.colorCode(), requested.path("colorCode").asText());
     }
 
     private JsonNode writeOrdinary(ObjectNode body, List<Ordinary> selected, List<String> newCodes,
@@ -912,13 +951,18 @@ class CrmCatalogWorkflow {
 
     private void rememberProduct(CrmCatalogStore.Job job, JsonNode result) {
         var catalog = job.payload().path("catalog");
-        store.rememberProduct(job.productId(),required(result,"productId"),required(result,"productSeriesId"),
+        String crmProductId = required(result,"productId");
+        store.rememberProduct(job.productId(),crmProductId,required(result,"productSeriesId"),
                 catalog.isObject() ? catalog : json.createObjectNode());
+        store.rememberScope(job.productId(), crmProductId, "PRIMARY");
     }
 
     private void record(CrmCatalogStore.Job job, JsonNode result) {
         rememberProduct(job,result);
-        CrmCatalogReceipt.sync(result).forEach(receipt -> store.receipt(job.productId(),receipt));
+        CrmCatalogReceipt.sync(result).forEach(receipt -> {
+            store.receipt(job.productId(),receipt);
+            store.rememberSkuPairing(job.productId(),receipt.externalSkuId(),receipt.crmSkuId(),"PRIMARY");
+        });
     }
 
     private void finish(CrmCatalogStore.Job job, JsonNode result) {

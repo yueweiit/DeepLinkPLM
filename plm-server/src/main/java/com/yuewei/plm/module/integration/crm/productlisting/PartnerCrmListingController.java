@@ -16,10 +16,14 @@ import org.springframework.web.bind.annotation.*;
 public class PartnerCrmListingController {
     private final PartnerCrmListingApplicationService service;
     public record Item(@Positive long listingId,@Pattern(regexp="[a-f0-9]{64}") @NotNull String snapshotVersion,
-                       @NotEmpty @Size(max=100) List<@NotNull @Positive Long> internalSkuIds,
+                       @Size(max=100) List<@NotNull @Positive Long> specIds,
+                       @Size(max=100) List<@NotNull @Positive Long> internalSkuIds,
                        @Valid CrmListingPublication publication) {
         public Item(long listingId,String snapshotVersion,List<Long> internalSkuIds) {
-            this(listingId,snapshotVersion,internalSkuIds,null);
+            this(listingId,snapshotVersion,null,internalSkuIds,null);
+        }
+        public Item(long listingId,String snapshotVersion,List<Long> internalSkuIds,CrmListingPublication publication) {
+            this(listingId,snapshotVersion,null,internalSkuIds,publication);
         }
     }
     public record Push(@NotBlank @Pattern(regexp="[A-Za-z0-9_-]{8,80}") String requestId,@NotEmpty @Size(max=20) List<@NotNull @Valid Item> items) {}
@@ -42,7 +46,9 @@ public class PartnerCrmListingController {
     @PostMapping("/crm-pushes") public ResponseVO<?> push(@Valid @RequestBody Push input,HttpServletRequest r) {
         var items = new ArrayList<Map<String,Object>>();
         for(var i:input.items()) {
-            var item = new LinkedHashMap<String,Object>(Map.of("listingId",i.listingId(),"snapshotVersion",i.snapshotVersion(),"internalSkuIds",i.internalSkuIds()));
+            var item = new LinkedHashMap<String,Object>(Map.of("listingId",i.listingId(),"snapshotVersion",i.snapshotVersion()));
+            if(i.specIds()!=null)item.put("specIds",i.specIds());
+            if(i.internalSkuIds()!=null)item.put("internalSkuIds",i.internalSkuIds());
             if(i.publication()!=null) item.put("publication",i.publication());
             items.add(item);
         }

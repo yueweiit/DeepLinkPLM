@@ -51,9 +51,9 @@ const partnerCodeParts = computed(() => {
 })
 const extraFields = computed(() => (template.value?.fields ?? []).filter(field =>
   (!template.value?.legacyPhone || !phoneFields.has(field.id)) && !partnerCodeParts.value.some(part => part.fieldId === field.id)))
-const alreadyListed = computed(() => new Set(props.option.publishedSkuIds ?? []))
-const allowedSkus = computed(() => new Set(props.option.skus.filter(sku => sku.eligible && !alreadyListed.value.has(sku.internalSkuId)
-  && (!template.value?.legacyPhone || !!sku.phoneModelCode)).map(sku => sku.internalSkuId)))
+const alreadyListed = computed(() => new Set(props.option.publishedSpecIds ?? []))
+const allowedSkus = computed(() => new Set(props.option.skus.filter(sku => sku.eligible && !alreadyListed.value.has(sku.specId)
+  && (!template.value?.legacyPhone || !!sku.phoneModelCode)).map(sku => sku.specId)))
 const orderChoices: { value: CrmOrderMode; label: string; needsVersion?: boolean }[] = [
   { value: 'NO_PRINT', label: '不印刷' }, { value: 'PC_PRINT', label: 'PC 印刷', needsVersion: true },
   { value: 'PC_PRINT_X2', label: 'PC 双片印刷', needsVersion: true }, { value: 'TWO_IN_ONE', label: '二合一' },
@@ -77,14 +77,14 @@ function savedSku(sku: CrmListingSku) {
 
 function initializeSku(sku: CrmListingSku) {
   const saved = savedSku(sku)
-  drafts.value[sku.internalSkuId] = { basePrice: saved?.basePrice, version: saved?.version, comboName: saved?.comboName,
+  drafts.value[sku.specId] = { basePrice: saved?.basePrice, version: saved?.version, comboName: saved?.comboName,
     moldStatus: saved?.moldStatus === '1' || saved?.moldStatus === '2' ? saved.moldStatus : undefined,
     specValues: { ...saved?.specValues } }
 }
 
 function resetSkuInputs() {
   drafts.value = {}
-  for (const sku of props.option.skus) if (selected.value.includes(sku.internalSkuId)) initializeSku(sku)
+  for (const sku of props.option.skus) if (selected.value.includes(sku.specId)) initializeSku(sku)
 }
 
 function setSpec(id: number, field: string, value: string | number | null | undefined) {
@@ -98,7 +98,7 @@ function partnerCodeValues(sku: CrmListingSku) {
     { code: sku.supplierShortCode, name: sku.supplierName },
     { code: sku.supplierStyleNumber, name: props.option.product.name },
     { code: sku.phoneModelCode, name: sku.phoneModelName || sku.phoneModelCode },
-    { code: sku.colorCode, name: sku.color || sku.colorCode },
+    { code: sku.colorCode, name: sku.colorNameEs || sku.color || sku.colorCode },
   ]
   if (parts.some(part => !part.code?.trim() || !part.name?.trim())) return undefined
   return Object.fromEntries(partnerCodeParts.value.map((part, index) => [part.groupId,
@@ -182,7 +182,7 @@ async function chooseTarget(id: string) {
 watch(availableOrders, options => { orderModes.value = orderModes.value.filter(mode => options.some(item => item.value === mode)) })
 watch(allowedSkus, allowed => { selected.value = selected.value.filter(id => allowed.has(id)) })
 watch(selected, ids => {
-  for (const sku of props.option.skus) if (ids.includes(sku.internalSkuId) && !drafts.value[sku.internalSkuId]) initializeSku(sku)
+  for (const sku of props.option.skus) if (ids.includes(sku.specId) && !drafts.value[sku.specId]) initializeSku(sku)
 }, { flush: 'sync' })
 
 const publication = computed<CrmListingPublication | null>(() => {
@@ -197,7 +197,7 @@ const publication = computed<CrmListingPublication | null>(() => {
       || mold.value && !sku.moldStatus || chosenTemplate.legacyCombo && !sku.comboName?.trim()
       || chosenTemplate.legacyPhone && chosenTemplate.fields?.some(field => field.id === 'version' && field.required) && !sku.version?.trim()) return null
     const specValues: Record<string, string> = {}
-    const sourceSku = props.option.skus.find(option => option.internalSkuId === id)
+    const sourceSku = props.option.skus.find(option => option.specId === id)
     const codeGroupValues = sourceSku ? partnerCodeValues(sourceSku) : undefined
     if (partnerCodeParts.value.length && !codeGroupValues) return null
     for (const field of extraFields.value) {
@@ -275,43 +275,43 @@ watch(publication, value => emit('change', value), { immediate: true })
     <el-alert v-if="restrictedTemplate" title="请先在 CRM 配好套餐，再绑定该商品上架" type="warning" :closable="false" />
     <el-checkbox-group v-model="selected" class="publication-skus">
       <section v-for="sku in option.skus" :key="sku.specId" class="publication-sku">
-        <el-checkbox :value="sku.internalSkuId" :disabled="!allowedSkus.has(sku.internalSkuId)">
+        <el-checkbox :value="sku.specId" :disabled="!allowedSkus.has(sku.specId)">
           {{ sku.skuCode || sku.specName }}{{ sku.skuName ? ` · ${sku.skuName}` : '' }}
         </el-checkbox>
         <small v-if="sku.phoneModelName || sku.color" class="publication-sku-details">
           {{ [sku.phoneModelName, sku.phoneModelCode, sku.color, sku.colorCode].filter(Boolean).join(' · ') }}
         </small>
-        <span v-if="alreadyListed.has(sku.internalSkuId)">已上架</span>
+        <span v-if="alreadyListed.has(sku.specId)">已上架</span>
         <small v-else-if="!sku.eligible" class="publication-error">{{ sku.reason }}</small>
         <small v-else-if="template?.legacyPhone && !sku.phoneModelCode" class="publication-error">所选模板需要已关联的手机型号</small>
-        <div v-if="selected.includes(sku.internalSkuId) && drafts[sku.internalSkuId]" class="publication-settings">
+        <div v-if="selected.includes(sku.specId) && drafts[sku.specId]" class="publication-settings">
           <el-form-item v-if="partnerCodeParts.length" label="合作产品货号">
             <el-input :model-value="partnerCodePreview(sku)" readonly />
           </el-form-item>
           <el-form-item label="销售价" required>
-            <el-input-number v-model="drafts[sku.internalSkuId].basePrice" :min="0" :precision="4" :controls="false" placeholder="本次销售价" data-test="publication-price" />
+            <el-input-number v-model="drafts[sku.specId].basePrice" :min="0" :precision="4" :controls="false" placeholder="本次销售价" data-test="publication-price" />
           </el-form-item>
           <el-form-item v-if="template?.legacyPhone && hasVersion" label="版本">
-            <el-input v-model="drafts[sku.internalSkuId].version" maxlength="50" />
+            <el-input v-model="drafts[sku.specId].version" maxlength="50" />
           </el-form-item>
           <el-form-item v-if="template?.legacyCombo" label="套餐名称" required>
-            <el-input v-model="drafts[sku.internalSkuId].comboName" maxlength="128" />
+            <el-input v-model="drafts[sku.specId].comboName" maxlength="128" />
           </el-form-item>
           <el-form-item v-if="mold" label="开模状态" required>
-            <el-select v-model="drafts[sku.internalSkuId].moldStatus" placeholder="选择状态">
+            <el-select v-model="drafts[sku.specId].moldStatus" placeholder="选择状态">
               <el-option label="已开模" value="1" /><el-option label="未开模" value="2" />
             </el-select>
           </el-form-item>
           <el-form-item v-for="field in extraFields" :key="field.id" :label="field.name" :required="field.required">
-            <el-select v-if="field.type === 'SELECT'" :model-value="drafts[sku.internalSkuId].specValues[field.id]" filterable clearable
-              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)">
+            <el-select v-if="field.type === 'SELECT'" :model-value="drafts[sku.specId].specValues[field.id]" filterable clearable
+              @update:model-value="setSpec(sku.specId, field.id, $event)">
               <el-option v-for="entry in fieldOptions(field)" :key="entry.id" :label="entry.name" :value="entry.id" />
             </el-select>
             <el-input-number v-else-if="field.type === 'NUMBER'" :controls="false"
-              :model-value="drafts[sku.internalSkuId].specValues[field.id] ? Number(drafts[sku.internalSkuId].specValues[field.id]) : undefined"
-              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)" />
-            <el-input v-else :model-value="drafts[sku.internalSkuId].specValues[field.id]" maxlength="500"
-              @update:model-value="setSpec(sku.internalSkuId, field.id, $event)" />
+              :model-value="drafts[sku.specId].specValues[field.id] ? Number(drafts[sku.specId].specValues[field.id]) : undefined"
+              @update:model-value="setSpec(sku.specId, field.id, $event)" />
+            <el-input v-else :model-value="drafts[sku.specId].specValues[field.id]" maxlength="500"
+              @update:model-value="setSpec(sku.specId, field.id, $event)" />
           </el-form-item>
         </div>
       </section>

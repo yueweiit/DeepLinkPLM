@@ -92,11 +92,16 @@ class CrmCatalogService {
         var result = new LinkedHashMap<String,Object>();
         result.put("enabled", crm.ready());
         var saved = store.product(context);
-        String productId = saved == null ? "" : saved.crmProductId();
+        var scope = store.pairingScope(context);
+        if (scope == null) scope = new CrmCatalogStore.PairingScope("", List.of());
+        String productId = scope.primaryCrmProductId().isBlank()
+                ? saved == null ? "" : saved.crmProductId() : scope.primaryCrmProductId();
         if (productId.isEmpty() && crm.ready()) {
             productId = remote(() -> crm.result(context)).path("productId").asText("");
         }
         result.put("crmProductId", productId);
+        result.put("primaryCrmProductId", productId);
+        result.put("relatedCrmProductIds", scope.relatedCrmProductIds());
         result.putAll(pairingStatusFor(context, 0));
         return result;
     }
@@ -122,7 +127,8 @@ class CrmCatalogService {
     Map<String,Object> previewPairing(long context, CrmSkuPairing.Preview input) {
         var line = pairingProduct(context);
         var ids = checkedPairingIds(input.skuIds());
-        var crmProduct = pairingTarget(context, input.crmProductId());
+        var crmProduct = pairingTarget(context, input.primaryId());
+        var relatedProducts = checkedRelatedCrmIds(crmProduct, input.relatedCrmProductIds());
         var available = data.pairingSkus(line);
         var writable = writablePairingIds(ids);
         var sources = ids.stream().filter(writable::contains).map(available::get).filter(Objects::nonNull)
@@ -131,7 +137,8 @@ class CrmCatalogService {
         JsonNode groups = json.createArrayNode();
         if (!sources.isEmpty()) {
             var response = remote(() -> crm.previewPairing(Map.of("externalProductId", Long.toString(context),
-                    "crmProductId", crmProduct, "sources", sources)));
+                    "crmProductId", crmProduct, "primaryCrmProductId", crmProduct,
+                    "relatedCrmProductIds", relatedProducts, "sources", sources)));
             groups = response.path("groups");
             if (!groups.isArray() || groups.size() != sources.size()) throw invalid("CRM 配对预览不完整，请重新预览");
         }
@@ -147,14 +154,20 @@ class CrmCatalogService {
         var ids = checkedPairingIds(input.selections().stream().map(CrmSkuPairing.Selection::skuId).toList());
         if (!pairingScopeContains(ids)) throw new BusinessException(40103, "部分 SKU 不在可维护范围内");
         var available = data.pairingSkus(line);
+        String primaryProductId = pairingTarget(context, input.primaryId());
+        var relatedProductIds = checkedRelatedCrmIds(primaryProductId, input.relatedCrmProductIds());
         var payload = json.createObjectNode().put("externalProductId", Long.toString(context))
-                .put("crmProductId", pairingTarget(context, input.crmProductId())).put("batchId", input.batchId());
+                .put("crmProductId", primaryProductId).put("batchId", input.batchId());
+        if (input.primaryCrmProductId() != null || input.relatedCrmProductIds() != null) {
+            payload.put("primaryCrmProductId", primaryProductId);
+            payload.set("relatedCrmProductIds", json.valueToTree(relatedProductIds));
+        }
         var rows = payload.putArray("selections");
         var used = new HashSet<String>();
         for (var selection : input.selections()) {
             var sku = available.get(selection.skuId());
             if (sku == null) throw invalid("PLM 成品资料已变化，请重新预览");
-            var aliases = selection.sampleSkuIds() == null ? List.<String>of() : selection.sampleSkuIds();
+            var aliases = selection.relatedIds();
             if (aliases.size() > 100 || selection.fingerprint() == null || !selection.fingerprint().matches("[0-9a-f]{64}")) {
                 throw invalid("请重新预览并选择有效的 SKU 配对");
             }
@@ -164,6 +177,7 @@ class CrmCatalogService {
             var row = rows.addObject().put("primarySkuId", primary).put("fingerprint", selection.fingerprint());
             row.set("source", json.valueToTree(CrmSkuPairing.Source.of(sku)));
             row.set("sampleSkuIds", json.valueToTree(sampleIds));
+            row.set("relatedSkuIds", json.valueToTree(sampleIds));
         }
         return Map.of("jobId", store.enqueue(context, input.batchId(), CrmSkuPairing.ACTION, payload, access.actorId()));
     }
@@ -201,6 +215,16 @@ class CrmCatalogService {
     private String checkedCrmId(String input) {
         if (input == null || input.isBlank() || input.strip().length() > 32) throw invalid("请选择有效的 CRM 商品或 SKU");
         return input.strip();
+    }
+
+    private List<String> checkedRelatedCrmIds(String primary, List<String> input) {
+        if (input == null) return List.of();
+        if (input.size() > 49) throw invalid("请选择不超过 49 个附加 CRM 商品");
+        var related = input.stream().map(this::checkedCrmId).sorted().toList();
+        if (related.contains(primary) || new HashSet<>(related).size() != related.size()) {
+            throw invalid("CRM 商品范围存在重复，请重新选择");
+        }
+        return related;
     }
 
     Map<String,Object> skuCandidates(long context, String seriesId) {
@@ -313,7 +337,8 @@ class CrmCatalogService {
         var payload = store.retryPayload(line.id(),jobId);
         if (CrmSkuPairing.ACTION.equals(payload.path("taskAction").asText())) {
             pairingProduct(context);
-            checkedPairingIds(CrmSkuPairing.skuIds(payload));
+            var pairingIds = checkedPairingIds(CrmSkuPairing.skuIds(payload));
+            if (!pairingScopeContains(pairingIds)) throw new BusinessException(40103, "部分 SKU 不在可维护范围内");
         }
         if (payload.path("createProduct").asBoolean() ||
                 Set.of("PUBLISH","UNPUBLISH").contains(payload.path("taskAction").asText())) {

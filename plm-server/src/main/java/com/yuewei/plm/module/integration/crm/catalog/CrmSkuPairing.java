@@ -23,9 +23,30 @@ final class CrmSkuPairing {
         }
     }
 
-    record Preview(String crmProductId, List<Long> skuIds) {}
-    record Selection(Long skuId, String primarySkuId, List<String> sampleSkuIds, String fingerprint) {}
-    record Submission(String crmProductId, String batchId, List<Selection> selections) {}
+    record Preview(String crmProductId, List<Long> skuIds, String primaryCrmProductId,
+                   List<String> relatedCrmProductIds) {
+        Preview(String crmProductId, List<Long> skuIds) {
+            this(crmProductId, skuIds, crmProductId, List.of());
+        }
+        String primaryId() { return primaryCrmProductId == null || primaryCrmProductId.isBlank() ? crmProductId : primaryCrmProductId; }
+    }
+    record Selection(Long skuId, String primarySkuId, List<String> sampleSkuIds, String fingerprint,
+                     List<String> relatedSkuIds) {
+        Selection(Long skuId, String primarySkuId, List<String> sampleSkuIds, String fingerprint) {
+            this(skuId, primarySkuId, sampleSkuIds, fingerprint, sampleSkuIds);
+        }
+        List<String> relatedIds() {
+            return relatedSkuIds == null ? sampleSkuIds == null ? List.of() : sampleSkuIds : relatedSkuIds;
+        }
+    }
+    record Submission(String crmProductId, String batchId, List<Selection> selections,
+                      String primaryCrmProductId, List<String> relatedCrmProductIds) {
+        Submission(String crmProductId, String batchId, List<Selection> selections) {
+            this(crmProductId, batchId, selections, crmProductId, List.of());
+        }
+        String primaryId() { return primaryCrmProductId == null || primaryCrmProductId.isBlank() ? crmProductId : primaryCrmProductId; }
+    }
+    record Receipt(String externalSkuId, String primarySkuId, String itemCode, List<String> relatedSkuIds) {}
 
     static List<Long> skuIds(JsonNode request) {
         var ids = new ArrayList<Long>();
@@ -33,24 +54,29 @@ final class CrmSkuPairing {
         return ids;
     }
 
-    static List<CrmCatalogReceipt> verifiedReceipts(JsonNode request, JsonNode result) {
+    static List<Receipt> verifiedReceipts(JsonNode request, JsonNode result) {
         if (!"CONFIRMED".equals(result.path("state").asText()) || !result.path("mappings").isArray()) {
             throw invalidReceipt();
         }
         for (String field : List.of("externalProductId", "crmProductId", "batchId")) {
             if (!required(request, field).equals(required(result, field))) throw invalidReceipt();
         }
+        if (request.hasNonNull("primaryCrmProductId") && !request.path("primaryCrmProductId").equals(result.path("primaryCrmProductId"))) throw invalidReceipt();
+        if (request.hasNonNull("relatedCrmProductIds") && !request.path("relatedCrmProductIds").equals(result.path("relatedCrmProductIds"))) throw invalidReceipt();
         var remaining = new HashMap<String, JsonNode>();
         request.path("selections").forEach(row -> remaining.put(row.path("source").path("externalSkuId").asText(), row));
-        var receipts = new ArrayList<CrmCatalogReceipt>();
+        var receipts = new ArrayList<Receipt>();
         for (JsonNode row : result.path("mappings")) {
             String external = required(row, "externalSkuId");
             var selection = remaining.remove(external);
             if (selection == null || !row.path("itemCode").equals(selection.path("source").path("itemCode"))
                     || !row.path("primarySkuId").equals(selection.path("primarySkuId"))
                     || !aliases(row).equals(aliases(selection))) throw invalidReceipt();
-            receipts.add(new CrmCatalogReceipt(external, required(row, "primarySkuId"), required(row, "itemCode"),
-                    null, null, false));
+            String primarySkuId = required(row, "primarySkuId");
+            var related = aliases(row);
+            related.removeIf(value -> primarySkuId.equals(value.asText()));
+            receipts.add(new Receipt(external, primarySkuId, required(row, "itemCode"),
+                    related.stream().map(JsonNode::asText).sorted().toList()));
         }
         if (!remaining.isEmpty()) throw invalidReceipt();
         return receipts;
@@ -58,9 +84,10 @@ final class CrmSkuPairing {
 
     private static HashSet<JsonNode> aliases(JsonNode row) {
         var values = new HashSet<JsonNode>();
-        if (!row.path("sampleSkuIds").isArray()) throw invalidReceipt();
-        row.path("sampleSkuIds").forEach(values::add);
-        if (values.size() != row.path("sampleSkuIds").size()) throw invalidReceipt();
+        JsonNode related = row.path("relatedSkuIds").isArray() ? row.path("relatedSkuIds") : row.path("sampleSkuIds");
+        if (!related.isArray()) throw invalidReceipt();
+        related.forEach(values::add);
+        if (values.size() != related.size()) throw invalidReceipt();
         return values;
     }
 

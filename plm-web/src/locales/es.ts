@@ -1196,4 +1196,5 @@ export default {
   '请选择需要更正的收样批次': 'Seleccione los lotes de recepción que desea corregir',
   '请选择正确的系统保管人': 'Seleccione al responsable correcto entre los usuarios del sistema',
   '请填写更正原因': 'Indique el motivo de la corrección',
+  'PLM SKU 在 CRM 确认配对后已变化，回执已保存为待核对，请重新预览并确认当前资料。': 'El SKU de PLM cambió después de que CRM confirmó la asociación. El comprobante se guardó para revisión. Vuelva a previsualizar y confirme los datos actuales.',
 } as Record<string, string>

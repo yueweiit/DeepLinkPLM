@@ -11,6 +11,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.yuewei.plm.module.integration.crm.catalog.CrmCatalogData.invalid;
@@ -23,6 +26,7 @@ class CrmCatalogStore {
 
     record Job(long id, long productId, String action, ObjectNode payload, String step, int attempts, UUID token) {}
     record ProductLink(String crmProductId, String seriesId, JsonNode catalog) {}
+    record PairingScope(String primaryCrmProductId, List<String> relatedCrmProductIds) {}
     record PendingModel(long productId, long phoneId, long revision) {}
     record Style(long id, String externalId, String segment) {}
 
@@ -42,6 +46,23 @@ class CrmCatalogStore {
                   and plm_crm_catalog_product.crm_series_id=excluded.crm_series_id
                 """, id, crmProduct, series, write(catalog));
         if (saved != 1) throw invalid("CRM 商品身份已变化，请核对已有商品绑定");
+    }
+
+    PairingScope pairingScope(long product) {
+        var rows = jdbc.queryForList("""
+                select crm_product_id,scope_kind,mapping_status
+                from plm_crm_catalog_product_scope where product_id=? and mapping_status='ACTIVE'
+                order by case when scope_kind='PRIMARY' then 0 else 1 end,crm_product_id
+                """, product);
+        String primary = "";
+        var related = new java.util.ArrayList<String>();
+        for (var row : rows) {
+            String id = Objects.toString(row.get("crm_product_id"), "");
+            String kind = Objects.toString(row.get("scope_kind"), "");
+            if ("PRIMARY".equals(kind) && "ACTIVE".equals(Objects.toString(row.get("mapping_status"), ""))) primary = id;
+            else if ("RELATED".equals(kind) && "ACTIVE".equals(Objects.toString(row.get("mapping_status"), ""))) related.add(id);
+        }
+        return new PairingScope(primary, List.copyOf(related));
     }
 
     void lockProduct(long productId) {
@@ -132,22 +153,185 @@ class CrmCatalogStore {
     }
 
     @Transactional
-    void completePairing(Job job, JsonNode result, List<CrmCatalogReceipt> receipts) {
+    void withPairingSkuLock(Runnable lockSnapshot, Runnable operation) {
+        lockSnapshot.run();
+        operation.run();
+    }
+
+    @Transactional
+    void completePairing(Job job, JsonNode result, List<CrmSkuPairing.Receipt> receipts,
+                         boolean snapshotMatches) {
         int updated = jdbc.update("""
                 update plm_crm_catalog_job set state='done',step='complete',result=?::jsonb,error_message=null,
                     lease_token=null,lease_until=null,updated_at=now() where job_id=? and state='running' and lease_token=?
                 """, write(result), job.id(), job.token());
         if (updated != 1) throw invalid("配对任务已由其他执行器接管");
-        rememberProduct(job.productId(), CrmCatalogReceipt.required(result, "crmProductId"),
+        String primaryProductId = CrmCatalogReceipt.required(result, "crmProductId");
+        rememberProduct(job.productId(), primaryProductId,
                 CrmCatalogReceipt.required(result, "productSeriesId"), json.createObjectNode());
+        confirmPairingScope(job.productId(), primaryProductId, "PRIMARY");
+        result.path("relatedCrmProductIds").forEach(related -> confirmPairingScope(job.productId(), related.asText(), "RELATED"));
         for (var row : receipts) {
             long skuId = Long.parseLong(row.externalSkuId());
             ordinary(job.productId(), skuId);
             int saved = jdbc.update("""
                     update plm_crm_catalog_sku set crm_sku_id=?,crm_item_code=?,paired_item_code=?
                     where product_id=? and external_sku_id=? and local_sku_id=?
-                    """, row.crmSkuId(), row.itemCode(), row.itemCode(), job.productId(), row.externalSkuId(), skuId);
+                    """, row.primarySkuId(), row.itemCode(), row.itemCode(), job.productId(), row.externalSkuId(), skuId);
             if (saved != 1) throw invalid("PLM 的成品绑定已变化，请核对 " + row.itemCode());
+            var retainedRelated = new HashSet<>(row.relatedSkuIds());
+            var existingRelated = jdbc.queryForList("""
+                    select crm_sku_id from plm_crm_catalog_sku_pairing
+                    where product_id=? and external_sku_id=? and role='RELATED' and mapping_status='ACTIVE'
+                    """, String.class, job.productId(), row.externalSkuId());
+            for (String previous : existingRelated) {
+                if (!retainedRelated.contains(previous)) {
+                    jdbc.update("""
+                            update plm_crm_catalog_sku_pairing
+                            set mapping_status='REVIEW_REQUIRED',mapping_reason='本次确认未保留该附加 CRM SKU',updated_at=now()
+                            where product_id=? and external_sku_id=? and crm_sku_id=? and role='RELATED' and mapping_status='ACTIVE'
+                            """, job.productId(), row.externalSkuId(), previous);
+                }
+            }
+            reviewOtherPrimaryPairings(job.productId(), row.externalSkuId(), row.primarySkuId());
+            reviewRelatedPairingBeforePromotion(job.productId(), row.externalSkuId(), row.primarySkuId());
+            promoteRelatedPairing(job.productId(), row.externalSkuId(), row.primarySkuId());
+            confirmSkuPairing(job.productId(), row.externalSkuId(), row.primarySkuId(), "PRIMARY");
+            for (String related : row.relatedSkuIds()) {
+                demoteReviewedPrimaryPairing(job.productId(), row.externalSkuId(), related);
+                confirmSkuPairing(job.productId(), row.externalSkuId(), related, "RELATED");
+            }
+            if (!snapshotMatches) {
+                markPairingForReview(job.productId(), row.externalSkuId(), row.primarySkuId());
+                for (String related : row.relatedSkuIds()) {
+                    markPairingForReview(job.productId(), row.externalSkuId(), related);
+                }
+            }
+        }
+    }
+
+    private void markPairingForReview(long product, String externalSkuId, String crmSkuId) {
+        jdbc.update("""
+                update plm_crm_catalog_sku_pairing
+                set mapping_status='REVIEW_REQUIRED',
+                    mapping_reason='PLM SKU 在 CRM 确认配对后已变化，需重新核对',
+                    updated_at=now()
+                where product_id=? and external_sku_id=? and crm_sku_id=? and mapping_status='ACTIVE'
+                """, product, externalSkuId, crmSkuId);
+    }
+
+    private void reviewOtherPrimaryPairings(long product, String externalSkuId, String primarySkuId) {
+        jdbc.update("""
+                update plm_crm_catalog_sku_pairing
+                set mapping_status='REVIEW_REQUIRED',
+                    mapping_reason='主 CRM SKU 已更正，旧主绑定待核对',
+                    updated_at=now()
+                where product_id=? and external_sku_id=? and role='PRIMARY'
+                  and crm_sku_id<>? and mapping_status='ACTIVE'
+                """, product, externalSkuId, primarySkuId);
+    }
+
+    private void reviewRelatedPairingBeforePromotion(long product, String externalSkuId, String primarySkuId) {
+        jdbc.update("""
+                update plm_crm_catalog_sku_pairing
+                set mapping_status='REVIEW_REQUIRED',
+                    mapping_reason='附加 CRM SKU 已调整为主绑定，旧附加关系待核对',
+                    updated_at=now()
+                where product_id=? and external_sku_id=? and crm_sku_id=?
+                  and role='RELATED' and mapping_status='ACTIVE'
+                """, product, externalSkuId, primarySkuId);
+    }
+
+    private void promoteRelatedPairing(long product, String externalSkuId, String primarySkuId) {
+        jdbc.update("""
+                update plm_crm_catalog_sku_pairing
+                set role='PRIMARY',mapping_status='ACTIVE',mapping_reason=null,updated_at=now()
+                where product_id=? and external_sku_id=? and crm_sku_id=?
+                  and role='RELATED' and mapping_status='REVIEW_REQUIRED'
+                """, product, externalSkuId, primarySkuId);
+    }
+
+    private void demoteReviewedPrimaryPairing(long product, String externalSkuId, String relatedSkuId) {
+        jdbc.update("""
+                update plm_crm_catalog_sku_pairing
+                set role='RELATED',mapping_status='ACTIVE',mapping_reason=null,updated_at=now()
+                where product_id=? and external_sku_id=? and crm_sku_id=?
+                  and role='PRIMARY' and mapping_status='REVIEW_REQUIRED'
+                """, product, externalSkuId, relatedSkuId);
+    }
+
+    void rememberScope(long product, String crmProduct, String role) {
+        if (crmProduct == null || crmProduct.isBlank()) throw invalid("CRM 商品配对范围不完整");
+        jdbc.update("""
+                insert into plm_crm_catalog_product_scope(product_id,crm_product_id,scope_kind)
+                values(?,?,?) on conflict(product_id,crm_product_id) do nothing
+                """, product, crmProduct, role);
+        var current = jdbc.queryForList("""
+                select scope_kind,mapping_status from plm_crm_catalog_product_scope
+                where product_id=? and crm_product_id=? for update
+                """, product, crmProduct);
+        if (current.size() != 1 || !role.equals(current.get(0).get("scope_kind"))
+                || !"ACTIVE".equals(current.get(0).get("mapping_status"))) {
+            throw invalid("CRM 商品配对范围已暂停、排除或发生变化");
+        }
+    }
+
+    private void confirmPairingScope(long product, String crmProduct, String role) {
+        if (crmProduct == null || crmProduct.isBlank()) throw invalid("CRM 商品配对范围不完整");
+        jdbc.update("""
+                insert into plm_crm_catalog_product_scope(product_id,crm_product_id,scope_kind)
+                values(?,?,?) on conflict(product_id,crm_product_id) do nothing
+                """, product, crmProduct, role);
+        var current = jdbc.queryForList("""
+                select scope_kind,mapping_status from plm_crm_catalog_product_scope
+                where product_id=? and crm_product_id=? for update
+                """, product, crmProduct);
+        if (current.size() != 1) throw invalid("CRM 商品配对范围已变化，请重新核对");
+        String currentRole = Objects.toString(current.get(0).get("scope_kind"), "");
+        String status = Objects.toString(current.get(0).get("mapping_status"), "");
+        if (role.equals(currentRole) && "ACTIVE".equals(status)) return;
+        boolean explicitlyReviewedRelatedScope = "RELATED".equals(role) && "REVIEW_REQUIRED".equals(status)
+                && Set.of("PRIMARY", "RELATED").contains(currentRole);
+        if (!explicitlyReviewedRelatedScope) throw invalid("CRM 商品配对范围已暂停、排除或发生变化");
+        int updated = jdbc.update("""
+                update plm_crm_catalog_product_scope
+                set scope_kind='RELATED',mapping_status='ACTIVE',mapping_reason=null,updated_at=now()
+                where product_id=? and crm_product_id=? and scope_kind=? and mapping_status='REVIEW_REQUIRED'
+                """, product, crmProduct, currentRole);
+        if (updated != 1) throw invalid("CRM 商品配对范围已变化，请重新核对");
+    }
+
+    void rememberSkuPairing(long product, String externalSkuId, String crmSkuId, String role) {
+        jdbc.update("""
+                insert into plm_crm_catalog_sku_pairing(product_id,external_sku_id,crm_sku_id,role)
+                values(?,?,?,?) on conflict(product_id,external_sku_id,crm_sku_id) do nothing
+                """, product, externalSkuId, crmSkuId, role);
+        var current = jdbc.queryForList("""
+                select role,mapping_status from plm_crm_catalog_sku_pairing
+                where product_id=? and external_sku_id=? and crm_sku_id=? for update
+                """, product, externalSkuId, crmSkuId);
+        if (current.size() != 1 || !role.equals(current.get(0).get("role"))
+                || !"ACTIVE".equals(current.get(0).get("mapping_status"))) {
+            throw invalid("CRM SKU 配对已暂停、排除或发生变化");
+        }
+    }
+
+    void confirmSkuPairing(long product, String externalSkuId, String crmSkuId, String role) {
+        jdbc.update("""
+                insert into plm_crm_catalog_sku_pairing(product_id,external_sku_id,crm_sku_id,role)
+                values(?,?,?,?)
+                on conflict(product_id,external_sku_id,crm_sku_id) do update
+                set mapping_status='ACTIVE',mapping_reason=null,updated_at=now()
+                where plm_crm_catalog_sku_pairing.role=excluded.role
+                  and plm_crm_catalog_sku_pairing.mapping_status in ('SUSPENDED','REVIEW_REQUIRED','EXCLUDED')
+                """, product, externalSkuId, crmSkuId, role);
+        var current = jdbc.queryForList("""
+                select role,mapping_status from plm_crm_catalog_sku_pairing
+                where product_id=? and external_sku_id=? and crm_sku_id=? for update
+                """, product, externalSkuId, crmSkuId);
+        if (current.size() != 1 || !role.equals(current.get(0).get("role"))
+                || !"ACTIVE".equals(current.get(0).get("mapping_status"))) {
+            throw invalid("CRM SKU 配对已暂停、排除或发生变化");
         }
     }
 
@@ -330,10 +514,18 @@ class CrmCatalogStore {
     List<Map<String,Object>> receipts(long product) {
         return jdbc.queryForList("""
                 select external_sku_id as "externalSkuId",local_sku_id as "localSkuId",finished_mapping_id as "mappingId",
-                    crm_sku_id as "crmSkuId",crm_item_code as "itemCode",mold_status as "moldStatus"
-                from plm_crm_catalog_sku where product_id=? and crm_sku_id is not null
+                    crm_sku_id as "crmSkuId",crm_item_code as "itemCode",mold_status as "moldStatus",
+                    coalesce((select jsonb_agg(pair.crm_sku_id order by pair.crm_sku_id)
+                              from plm_crm_catalog_sku_pairing pair
+                              where pair.product_id=sku.product_id and pair.external_sku_id=sku.external_sku_id
+                                and pair.role='RELATED' and pair.mapping_status='ACTIVE'),'[]'::jsonb)::text as "relatedCrmSkuIds"
+                from plm_crm_catalog_sku sku where product_id=? and crm_sku_id is not null
                 order by style_id nulls first,local_sku_id,external_sku_id
-                """, product);
+                """, product).stream().map(row -> {
+            Object raw = row.get("relatedCrmSkuIds");
+            if (raw instanceof String text) row.put("relatedCrmSkuIds", json.convertValue(read(text), List.class));
+            return row;
+        }).toList();
     }
 
     List<Map<String,Object>> latest(long product) {

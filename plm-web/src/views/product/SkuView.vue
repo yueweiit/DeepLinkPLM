@@ -32,6 +32,9 @@ import type {
 import type { ProductSummary } from '@/types/product'
 import { formatAmount, formatDate } from '@/utils/format'
 import { toInProgressProjectRoute } from '@/utils/projectRoute'
+import CrmSkuPairingDialog from '@/views/project/components/CrmSkuPairingDialog.vue'
+import { CRM_PAIRING_LIMIT } from '@/api/modules/crmCatalogSync'
+import { useUserStore } from '@/stores/user'
 
 interface SkuDisplayRow extends FoundationProductRef {
   productSpecificCode?: string | null
@@ -56,6 +59,7 @@ type SkuPageStage = 'product-home' | 'sku-list'
 type SkuDetailSectionKey = 'basic' | 'cost' | 'bom' | 'process' | 'project_flow' | 'production_docs'
 
 const router = useRouter()
+const user = useUserStore()
 const loading = ref(false)
 const rows = ref<SkuDisplayRow[]>([])
 const pageStage = ref<SkuPageStage>('product-home')
@@ -74,6 +78,7 @@ const sampleUploadLoading = ref(false)
 const sampleDeleteLoading = ref<number | null>(null)
 const createSkuVisible = ref(false)
 const deleteLoading = ref(false)
+const pairingVisible = ref(false)
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -141,6 +146,9 @@ const currentSkuRows = computed(() => {
     return belongsToProduct && keywordMatched
   })
 })
+
+const canPairCrmSkus = computed(() => user.hasPermission('product:write'))
+const pairingRows = computed(() => currentSkuRows.value.filter(row => selectedSkuIds.value.includes(row.productId)))
 
 const detailBomItems = computed<ProductBomItemRow[]>(() => {
   if (!detailPresentation.value || !detailBomVersion.value) return []
@@ -458,6 +466,9 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
 
         <div class="sku-list-panel__actions">
           <ProductionStatusFilter v-model="productionFilter" @change="loadData"/><el-button v-if="productionPermissions.canMaintain" size="small" :disabled="!selectedSkuIds.length||selectedSkuIds.length>100" @click="editProductionBatch">{{ uiText("批量维护 (") }}{{selectedSkuIds.length}})</el-button>
+          <el-button v-if="canPairCrmSkus" size="small" :disabled="!pairingRows.length || pairingRows.length > CRM_PAIRING_LIMIT" @click="pairingVisible = true">
+            {{ uiText('批量配对 CRM SKU') }}<template v-if="pairingRows.length"> ({{ pairingRows.length }})</template>
+          </el-button>
           <el-input
             v-model="keyword"
             clearable
@@ -475,6 +486,8 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
       </div>
 
       <ProductProductionList :rows="currentSkuRows" sku selectable @selection-change="handleSkuSelectionChange($event as SkuDisplayRow[])" @detail="openSkuDetail" @changed="loadData"><template #image="{row}"><div v-if="getSkuSampleImageUrl(row)" class="sku-image-cell"><el-image :src="getSkuSampleImageUrl(row)" fit="cover" style="width:40px;height:40px"/><el-button size="small" link @click="openPreview(getSkuSampleImageUrl(row))">{{ uiText("查看示例图 (") }}{{getSampleImageCount(row)}})</el-button></div></template></ProductProductionList>
+      <CrmSkuPairingDialog v-if="canPairCrmSkus && activeProduct" :key="activeProduct.productId" v-model="pairingVisible"
+        :context-id="activeProduct.productId" :product-name="activeProduct.productName" :skus="pairingRows as unknown as ProductSummary[]" />
     </section>
 
     <el-dialog v-model="detailVisible" :title='uiText("SKU 详情")' width="1080px" destroy-on-close>

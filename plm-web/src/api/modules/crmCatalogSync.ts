@@ -32,7 +32,8 @@ export interface CrmSyncJob {
 }
 export interface CrmSyncStatus {
   jobs: CrmSyncJob[]
-  receipts: { externalSkuId: string; localSkuId?: number; mappingId?: number; crmSkuId: string; itemCode: string; moldStatus?: '1' | '2' | null }[]
+  receipts: { externalSkuId: string; localSkuId?: number; mappingId?: number; crmSkuId: string; itemCode: string;
+    moldStatus?: '1' | '2' | null; relatedCrmSkuIds?: string[] }[]
   modelSync: { phoneId: number; name: string; state: string; error?: string }[]
   link: { crmProductId: string; seriesId: string; catalog: Record<string, unknown> } | null
 }
@@ -97,9 +98,13 @@ export interface CrmPairingCandidate extends Omit<CrmPairingSku, 'externalSkuId'
   specs: string
   status: string
   phoneStatus: string
-  bindings: { externalId: string; status: string; use: 'PRIMARY' | 'SAMPLE_ONLY' }[]
+  productIds: string[]
+  productNames: string[]
+  bindings: { externalId: string; status: string; use: 'PRIMARY' | 'RELATED' }[]
   selectable: boolean
   sampleGroup: number
+  reviewRequired: boolean
+  reviewReason: string
 }
 export interface CrmPairingGroup {
   source: CrmPairingSku
@@ -111,11 +116,14 @@ export interface CrmPairingGroup {
 export interface CrmPairingSelection {
   skuId: number
   primarySkuId: string
-  sampleSkuIds: string[]
+  sampleSkuIds?: string[]
+  relatedSkuIds: string[]
   fingerprint: string
 }
 export interface CrmPairingInput {
   crmProductId: string
+  primaryCrmProductId: string
+  relatedCrmProductIds: string[]
   batchId: string
   selections: CrmPairingSelection[]
 }
@@ -126,7 +134,11 @@ export interface CrmPairingJob {
   error?: string | null
   result?: {
     crmProductId: string
-    mappings: { externalSkuId: string; itemCode: string; primarySkuId: string; sampleSkuIds: string[] }[]
+    primaryCrmProductId?: string
+    relatedCrmProductIds?: string[]
+    reconciliationStatus?: 'REVIEW_REQUIRED'
+    reconciliationReason?: string
+    mappings: { externalSkuId: string; itemCode: string; primarySkuId: string; sampleSkuIds: string[]; relatedSkuIds?: string[] }[]
   } | null
 }
 export interface CrmPairingStatus {
@@ -136,6 +148,8 @@ export interface CrmPairingStatus {
 export interface CrmPairingOptions extends CrmPairingStatus {
   enabled: boolean
   crmProductId: string
+  primaryCrmProductId?: string
+  relatedCrmProductIds?: string[]
 }
 export interface CrmSyncInput {
   requestId: string
@@ -171,10 +185,12 @@ const pairing = (id: number) => base(id) + '/sku-pairing'
 export async function getCrmPairingOptions(id: number): Promise<CrmPairingOptions> {
   return unwrapResponse(await request.get(pairing(id), { suppressErrorToast: true }))
 }
-export async function previewCrmPairing(id: number, crmProductId: string, skuIds: number[]): Promise<{
+export async function previewCrmPairing(id: number, primaryCrmProductId: string, relatedCrmProductIds: string[], skuIds: number[]): Promise<{
   groups: CrmPairingGroup[]; unavailableSkuIds: number[]
 }> {
-  return unwrapResponse(await request.post(pairing(id) + '/preview', { crmProductId, skuIds }, { suppressErrorToast: true }))
+  return unwrapResponse(await request.post(pairing(id) + '/preview', {
+    crmProductId: primaryCrmProductId, primaryCrmProductId, relatedCrmProductIds, skuIds
+  }, { suppressErrorToast: true }))
 }
 export async function confirmCrmPairing(id: number, input: CrmPairingInput): Promise<{ jobId: number }> {
   return unwrapResponse(await request.post(pairing(id), input, { suppressErrorToast: true }))

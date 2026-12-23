@@ -30,6 +30,7 @@ class CrmCatalogData {
                    String referencePhoneCode, String colorCode, List<Long> skuIds,
                    List<Long> phoneIds, List<Long> moldSetIds, String structure) {}
     record Mold(long id, String name, boolean arrived) {}
+    private record PairingReferences(Long modelId, Long codeItemId, Long brandId) {}
 
     long productId(long contextId) {
         return jdbc.query("""
@@ -64,6 +65,41 @@ class CrmCatalogData {
         var counts = ordinary.stream().collect(Collectors.groupingBy(Sku::itemCode, Collectors.counting()));
         return ordinary.stream().filter(sku -> counts.get(sku.itemCode()) == 1)
                 .collect(Collectors.toMap(Sku::id, Function.identity()));
+    }
+
+    Map<Long, Sku> lockPairingSkus(Product line, List<Long> skuIds) {
+        var ids = skuIds.stream().distinct().sorted().toList();
+        if (ids.isEmpty()) return Map.of();
+        String slots = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        var args = new ArrayList<Object>();
+        args.add(line.id());
+        args.addAll(ids);
+
+        jdbc.queryForList("select product_id from plm_product where product_id=? for update", Long.class, line.id());
+        jdbc.queryForList("""
+                select s.product_id
+                from plm_product s join plm_product p on p.product_id=s.parent_product_id
+                where (case when p.product_type='product_line' then p.product_id else p.parent_product_id end)=?
+                  and s.product_id in (
+                """ + slots + ") order by s.product_id for update of s,p", Long.class, args.toArray());
+
+        var references = jdbc.query("""
+                select m.id,m.code_item_id,m.brand_id
+                from plm_product s join plm_product p on p.product_id=s.parent_product_id
+                join plm_phone_model_member m on m.id=coalesce(s.phone_model_member_id,p.phone_model_member_id)
+                where (case when p.product_type='product_line' then p.product_id else p.parent_product_id end)=?
+                  and s.product_id in (
+                """ + slots + ") order by m.id for update of m",
+                (rs, row) -> new PairingReferences(rs.getObject(1, Long.class),
+                        rs.getObject(2, Long.class), rs.getObject(3, Long.class)), args.toArray());
+        references.stream().map(PairingReferences::brandId).filter(Objects::nonNull).distinct().sorted()
+                .forEach(id -> jdbc.queryForList("select id from plm_phone_brand where id=? for update", Long.class, id));
+        references.stream().map(PairingReferences::codeItemId).filter(Objects::nonNull).distinct().sorted()
+                .forEach(id -> jdbc.queryForList("select code_item_id from plm_code_item where code_item_id=? for update", Long.class, id));
+
+        var available = pairingSkus(product(line.id()));
+        return ids.stream().filter(available::containsKey)
+                .collect(Collectors.toMap(Function.identity(), available::get));
     }
 
     Set<Long> writablePairingIds(List<Long> skuIds, String scope) {

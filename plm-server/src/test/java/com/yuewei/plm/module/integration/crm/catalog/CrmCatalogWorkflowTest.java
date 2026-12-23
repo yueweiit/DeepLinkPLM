@@ -35,6 +35,11 @@ class CrmCatalogWorkflowTest {
 
     @BeforeEach void setup() {
         when(data.product(35)).thenReturn(product);
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(0).run();
+            invocation.<Runnable>getArgument(1).run();
+            return null;
+        }).when(store).withPairingSkuLock(any(), any());
         when(data.ordinaryMolds(eq(35L),any())).thenReturn(List.of());
         when(writes.claim(anyString(), any(), eq(false))).thenReturn(lease);
         when(externalSync.claim(any())).thenAnswer(invocation -> Map.of(
@@ -107,6 +112,96 @@ class CrmCatalogWorkflowTest {
         assertThat(sent.at("/skus/0/moldStatus").asText()).isEqualTo("2");
         verify(store).receipt(35,new CrmCatalogReceipt("230","crm-230","NBA4030112201",null,"2",true));
         verify(store).complete(job,result,true);
+    }
+
+    @Test void pairingReceiptKeepsThePrimarySkuOutOfRelatedBindings() {
+        ObjectNode request = (ObjectNode) read("""
+                {"externalProductId":"35","crmProductId":"product-main","batchId":"pair-batch-01",
+                 "relatedCrmProductIds":["product-print"],"selections":[
+                   {"source":{"externalSkuId":"230","itemCode":"NBA4030112201"},"primarySkuId":"crm-main","relatedSkuIds":["crm-main","crm-print"]}
+                 ]}
+                """);
+        ObjectNode result = (ObjectNode) read("""
+                {"state":"CONFIRMED","externalProductId":"35","crmProductId":"product-main","batchId":"pair-batch-01",
+                 "relatedCrmProductIds":["product-print"],"mappings":[
+                   {"externalSkuId":"230","itemCode":"NBA4030112201","primarySkuId":"crm-main",
+                    "sampleSkuIds":["crm-main","crm-print"],"relatedSkuIds":["crm-main","crm-print"]}
+                 ]}
+                """);
+
+        var receipts = CrmSkuPairing.verifiedReceipts(request, result);
+
+        assertThat(receipts).singleElement().satisfies(receipt -> {
+            assertThat(receipt.primarySkuId()).isEqualTo("crm-main");
+            assertThat(receipt.relatedSkuIds()).containsExactly("crm-print");
+        });
+    }
+
+    @Test void confirmedPairingReceiptIsSavedForReviewAfterThePlmSkuChanges() {
+        var submittedSku = sku(230,22,"1122","01");
+        var changedSku = sku(230,22,"1122","02");
+        var job = job(CrmSkuPairing.ACTION, pairingPayload(submittedSku).toString());
+        when(crm.pairingResult(35,"pair-batch-01")).thenReturn(confirmedPairing(submittedSku));
+        when(data.lockPairingSkus(product,List.of(230L))).thenReturn(Map.of(changedSku.id(),changedSku));
+
+        workflow.run(job);
+
+        verify(store).completePairing(eq(job), argThat(result -> "REVIEW_REQUIRED".equals(
+                result.path("reconciliationStatus").asText())), anyList(), eq(false));
+        verify(crm,never()).confirmPairing(any());
+    }
+
+    @Test void confirmedPairingReceiptCompletesWhenThePlmSkuMatchesItsSubmittedSnapshot() {
+        var submittedSku = sku(230,22,"1122","01");
+        var job = job(CrmSkuPairing.ACTION, pairingPayload(submittedSku).toString());
+        when(crm.pairingResult(35,"pair-batch-01")).thenReturn(confirmedPairing(submittedSku));
+        when(data.pairingSkus(product)).thenReturn(Map.of(submittedSku.id(),submittedSku));
+        when(data.lockPairingSkus(product,List.of(230L))).thenReturn(Map.of(230L,submittedSku));
+
+        workflow.run(job);
+
+        verify(store).completePairing(eq(job), any(JsonNode.class), argThat(receipts -> receipts.size() == 1
+                && "crm-main".equals(receipts.get(0).primarySkuId())
+                && receipts.get(0).relatedSkuIds().equals(List.of("crm-print"))), eq(true));
+    }
+
+    @Test void changedDisplayNamesDoNotPutAConfirmedPhysicalPairingIntoReview() {
+        var submittedSku = sku(230,22,"1122","01");
+        var renamedSku = new CrmCatalogData.Sku(submittedSku.id(),submittedSku.parentId(),submittedSku.name(),
+                submittedSku.itemCode(),submittedSku.seriesCode(),submittedSku.phoneId(),submittedSku.phoneCode(),
+                "Different phone name",submittedSku.brandName(),submittedSku.colorCode(),"Different color name");
+        var job = job(CrmSkuPairing.ACTION, pairingPayload(submittedSku).toString());
+        when(crm.pairingResult(35,"pair-batch-01")).thenReturn(confirmedPairing(submittedSku));
+        when(data.lockPairingSkus(product,List.of(230L))).thenReturn(Map.of(renamedSku.id(),renamedSku));
+
+        workflow.run(job);
+
+        verify(store).completePairing(eq(job), argThat(result -> result.path("reconciliationStatus").isMissingNode()),
+                anyList(), eq(true));
+    }
+
+    @Test void pairingLocksThePlmSkuBeforeConfirmingTheCrmBinding() {
+        var submittedSku = sku(230,22,"1122","01");
+        var job = job(CrmSkuPairing.ACTION, pairingPayload(submittedSku).toString());
+        when(crm.pairingResult(35,"pair-batch-01")).thenReturn(json.createObjectNode().put("state","NOT_FOUND"));
+        when(crm.confirmPairing(any())).thenReturn(confirmedPairing(submittedSku));
+        when(data.pairingSkus(product)).thenReturn(Map.of(230L,submittedSku));
+        when(data.lockPairingSkus(product,List.of(230L))).thenReturn(Map.of(230L,submittedSku));
+
+        workflow.run(job);
+
+        var ordered = inOrder(data, crm, store);
+        ordered.verify(data).lockPairingSkus(product,List.of(230L));
+        ordered.verify(data).lockPairingSkus(product,List.of(230L));
+        ordered.verify(crm).confirmPairing(any());
+        ordered.verify(store).completePairing(eq(job), any(JsonNode.class), anyList(), eq(true));
+    }
+
+    @Test void anExplicitEmptyRelatedSkuListDoesNotReuseLegacySampleSkuIds() {
+        var selection = new CrmSkuPairing.Selection(230L, "crm-main", List.of("crm-old"),
+                "a".repeat(64), List.of());
+
+        assertThat(selection.relatedIds()).isEmpty();
     }
 
     @Test void missingCrmTranslationStopsCreationAndRetryReadsTheUpdatedColor() {
@@ -610,6 +705,29 @@ class CrmCatalogWorkflowTest {
     private CrmCatalogData.Sku sku(long id,long phone,String code,String color) {
         return new CrmCatalogData.Sku(id,99,"亮甲 2.0","NBA4030"+code+color,"NBA4030",phone,code,"手机 "+code,
                 "Apple",color,"01".equals(color)?"黑色":"透明");
+    }
+
+    private ObjectNode pairingPayload(CrmCatalogData.Sku sku) {
+        var payload = (ObjectNode) read("""
+                {"externalProductId":"35","crmProductId":"product-main","primaryCrmProductId":"product-main",
+                 "relatedCrmProductIds":["product-print"],"batchId":"pair-batch-01","selections":[
+                   {"source":{},"primarySkuId":"crm-main","relatedSkuIds":["crm-print"],"fingerprint":"pair-fingerprint"}
+                 ]}
+                """);
+        ((ObjectNode) payload.path("selections").get(0)).set("source",json.valueToTree(CrmSkuPairing.Source.of(sku)));
+        return payload;
+    }
+
+    private ObjectNode confirmedPairing(CrmCatalogData.Sku sku) {
+        var result = (ObjectNode) read("""
+                {"state":"CONFIRMED","externalProductId":"35","crmProductId":"product-main",
+                 "primaryCrmProductId":"product-main","relatedCrmProductIds":["product-print"],
+                 "batchId":"pair-batch-01","mappings":[
+                   {"externalSkuId":"230","itemCode":"%s","primarySkuId":"crm-main",
+                    "relatedSkuIds":["crm-print"],"sampleSkuIds":["crm-print"]}
+                 ]}
+                """.formatted(sku.itemCode()));
+        return result;
     }
 
     private CrmCatalogService newProductService() {

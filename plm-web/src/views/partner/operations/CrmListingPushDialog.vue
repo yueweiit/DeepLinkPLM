@@ -20,6 +20,8 @@ const syncLabels:Record<CrmListingSyncStatus,string>={not_submitted:'未提交',
 const listingLabels:Record<string,string>={not_listed:'未上架',listing:'上架中',listed:'已上架',listing_failed:'上架失败',off_shelf:'已下架'}
 const running=(option:CrmListingPushOptions)=>['pending','processing'].includes(option.sync.status)
 const canConfigure=(option:CrmListingPushOptions)=>option.canSubmit&&!option.reasons.length&&!running(option)
+const skuForResult=(option:CrmListingPushOptions, result:{specId?:number;internalSkuId?:number})=>option.skus.find(sku=>
+ result.specId?sku.specId===result.specId:sku.internalSkuId===result.internalSkuId)
 let generation=0,requestId='',requestBody='',retryRequestId='',retryTaskId=0
 async function load(){
  const serial=++generation;loading.value=true;error.value='';options.value=[];formReady.value=false;publications.value={};targets.value={}
@@ -45,7 +47,7 @@ async function submit(){
  if(!canSubmit.value)return
  const items=options.value.map(o=>{
    const publication=publications.value[o.listingId]!
-   return {listingId:o.listingId,snapshotVersion:o.snapshotVersion,internalSkuIds:Object.keys(publication.skus).map(Number).sort((a,b)=>a-b),publication}
+   return {listingId:o.listingId,snapshotVersion:o.snapshotVersion,specIds:Object.keys(publication.skus).map(Number).sort((a,b)=>a-b),publication}
  })
  const body=JSON.stringify(items);if(body!==requestBody){requestId=newRequestId();requestBody=body}
  saving.value=true;error.value=''
@@ -73,7 +75,19 @@ async function retry(option:CrmListingPushOptions){
     <CrmListingPublicationForm v-if="!readonly && formReady && canConfigure(option)"
       :option="option" :dictionaries="dictionaries" :linked="targets[option.listingId]" :saving="saving"
       @change="publications[option.listingId]=$event" />
-    <div v-if="readonly" class="crm-sync-rows"><div v-for="sku in option.sync.skus" :key="sku.internalSkuId" class="crm-sync-row"><span>{{option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.skuCode||sku.internalSkuId}}<small v-if="sku.status==='synced'&&option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode&&!option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode?.startsWith('PS-')">CRM 货号 {{option.skus.find(s=>s.internalSkuId===sku.internalSkuId)?.crmItemCode}}</small></span><span>{{sku.status==='synced'?'已同步 CRM':sku.status==='failed'?'推送失败':'等待推送'}}</span><span>{{listingLabels[sku.listingStatus]||'未上架'}}</span><small v-if="sku.errorMessage" class="crm-error">{{sku.errorMessage}}</small></div></div>
+    <div v-if="readonly" class="crm-sync-rows">
+      <div v-for="sku in option.sync.skus" :key="sku.specId||sku.internalSkuId" class="crm-sync-row">
+        <span>
+          {{skuForResult(option,sku)?.skuCode||skuForResult(option,sku)?.specName||sku.specId||sku.internalSkuId}}
+          <small v-if="sku.status==='synced'&&skuForResult(option,sku)?.crmItemCode&&!skuForResult(option,sku)?.crmItemCode?.startsWith('PS-')">
+            CRM 货号 {{skuForResult(option,sku)?.crmItemCode}}
+          </small>
+        </span>
+        <span>{{sku.status==='synced'?'已同步 CRM':sku.status==='failed'?'推送失败':'等待推送'}}</span>
+        <span>{{listingLabels[sku.listingStatus]||'未上架'}}</span>
+        <small v-if="sku.errorMessage" class="crm-error">{{sku.errorMessage}}</small>
+      </div>
+    </div>
     <el-button v-if="readonly&&['failed','partial'].includes(option.sync.status)" :icon="Refresh" :disabled="!option.canSubmit||saving" @click="retry(option)">重试失败项</el-button>
    </section>
   </div>

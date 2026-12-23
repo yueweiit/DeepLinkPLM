@@ -80,16 +80,17 @@ public class CrmProductListingWorker {
             }
             for(var sku:maps(snapshot.get("skus"))) {
                 long skuId=number(sku.get("internalSkuId"));
-                if(Boolean.TRUE.equals(jdbc.queryForObject("select status='synced' or (status='failed' and error_code='CRM_REJECTED') from plm_crm_listing_sku where task_id=? and internal_sku_id=?",Boolean.class,id,skuId)))continue;
+                long specId=number(sku.get("specId"));
+                if(alreadyProcessed(id,specId,skuId))continue;
                 if(!sourcesUnchanged(task,snapshot)) { sourceChanged(id,token);return; }
                 if(!renew(id,token))return;
                 try {
                     var receipt=client.upsertSku(delivery,crmId,sku);
-                    skuResult(id,token,skuId,number(sku.get("specId")),"synced",externalId(receipt.crmSkuId()),receipt.itemCode(),receipt.listed(),"","");
+                    skuResult(id,token,skuId,specId,"synced",externalId(receipt.crmSkuId()),receipt.itemCode(),receipt.listed(),"","");
                 } catch(RuntimeException e) {
                     boolean transientFailure=!(e instanceof CrmProductListingClient.DeliveryException d)||d.retryable();retry|=transientFailure;
                     String errorCode=e instanceof ReceiptWritebackException?"LOCAL_RECEIPT_CONFLICT":transientFailure?"CRM_UNAVAILABLE":"CRM_REJECTED";
-                    skuResult(id,token,skuId,number(sku.get("specId")),"failed",null,"",false,errorCode,deliveryMessage(e));
+                    skuResult(id,token,skuId,specId,"failed",null,"",false,errorCode,deliveryMessage(e));
                 }
             }
             finish(id,token,retry);
@@ -127,11 +128,16 @@ public class CrmProductListingWorker {
     private boolean sourcesUnchanged(Map<String,Object> task,Map<String,Object> snapshot) {
         if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record l join plm_partner_record p on p.record_id=l.parent_record_id where l.record_id=? and l.deleted_flag=0 and (l.status='not_connected' or (? and l.status='listed')) and p.deleted_flag=0 and p.status<>'inactive' and l.version=? and p.version=?)",Boolean.class,number(task.get("listing_id")),snapshot.containsKey("publication"),number(snapshot.get("listingVersion")),number(snapshot.get("productVersion")))))return false;
         for(var sku:maps(snapshot.get("skus"))) {
-            if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active' and master_data_version=?)",Boolean.class,number(sku.get("internalSkuId")),number(sku.get("masterDataVersion")))))return false;
-            if(!jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",number(sku.get("internalSkuId"))).isEmpty())return false;
+            long skuId=number(sku.get("internalSkuId")),specId=number(sku.get("specId"));
+            if(specId<=0||!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where spec_id=? and record_id=? and deleted_flag=0 and coalesce(data->>'internalSkuId','0')=?)",Boolean.class,specId,number(map(snapshot.get("product")).get("productId")),Long.toString(skuId))))return false;
+            if(skuId>0) {
+                if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active' and master_data_version=?)",Boolean.class,skuId,number(sku.get("masterDataVersion")))))return false;
+                if(!jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",skuId).isEmpty())return false;
+            }
             long phoneId=number(sku.get("phoneModelId"));
             if(phoneId>0&&!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0 and c.code_value=?)",Boolean.class,phoneId,text(sku.get("phoneModelCode")))))return false;
-            if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where spec_id=? and record_id=? and deleted_flag=0 and data->>'internalSkuId'=?)",Boolean.class,number(sku.get("specId")),number(map(snapshot.get("product")).get("productId")),text(sku.get("internalSkuId")))))return false;
+            long supplierColorId=number(sku.get("supplierColorId")),standardColorId=number(sku.get("standardColorId"));
+            if(supplierColorId>0&&standardColorId>0&&!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_supplier_color sc join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end where sc.color_id=? and sc.supplier_code=? and sc.status='active' and (sc.data->>'standardColorId')=? and ci.code_type='color' and ci.deleted_flag=0 and ci.code_value=? and ci.code_name_zh=?)",Boolean.class,supplierColorId,text(sku.get("supplierCode")),Long.toString(standardColorId),text(sku.get("colorCode")),text(sku.get("colorNameEs")))))return false;
             var evidence=map(sku.get("evidence"));
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record where record_id=? and kind='inspection' and status='signed' and deleted_flag=0 and data->>'basisHash'=? and jsonb_exists(data,'referenceSample'))",Boolean.class,number(evidence.get("inspectionId")),text(evidence.get("inspectionHash")))))return false;
             String catalogKey=text(evidence.get("catalogSpecKey"));
@@ -151,20 +157,21 @@ public class CrmProductListingWorker {
         long id = delivery.taskId();
         String productId = externalId(receipt.crmProductId());
         boolean listed = skus.stream().allMatch(sku -> {
-            var acknowledged = receipt.skus().get(number(sku.get("internalSkuId")));
+            var acknowledged = receipt.skus().get(specIdentity(sku));
             return acknowledged != null && acknowledged.listed();
         });
         tx.executeWithoutResult(transaction -> {
             if(jdbc.update("update plm_crm_listing_task set crm_product_id=?,updated_at=now() where task_id=? and lease_token=?::uuid and status='processing'",productId,id,token)!=1)return;
             var publishedSkus = new LinkedHashMap<String,Object>();
             for(var sku : skus) {
-                long skuId = number(sku.get("internalSkuId"));
-                var remote = receipt.skus().get(skuId);
+                long skuId = number(sku.get("internalSkuId")),specId=number(sku.get("specId"));
+                long identity=specIdentity(sku);
+                var remote = receipt.skus().get(identity);
                 if(remote==null) continue;
-                skuResult(id,token,skuId,number(sku.get("specId")),"synced",externalId(remote.crmSkuId()),remote.itemCode(),listed,"","");
-                publishedSkus.put(Long.toString(skuId),Map.of("phoneModelId",number(sku.get("phoneModelId")),
+                skuResult(id,token,skuId,specId,"synced",externalId(remote.crmSkuId()),remote.itemCode(),listed,"","");
+                publishedSkus.put(Long.toString(identity),Map.of("phoneModelId",number(sku.get("phoneModelId")),
                         "modelName",text(sku.get("phoneModelName")),"phoneModelCode",text(sku.get("phoneModelCode")),
-                        "color",text(sku.get("color"))));
+                        "color",text(sku.get("color")),"itemCode",remote.itemCode()));
             }
             if(!listed) {
                 fail(id,token,true,"CRM_PUBLICATION_PENDING","CRM 已接收，等待商城确认发布");
@@ -186,17 +193,24 @@ public class CrmProductListingWorker {
     private static String deliveryMessage(RuntimeException failure) {
         return failure instanceof CrmProductListingClient.DeliveryException ? failure.getMessage() : "CRM 未确认接收，请核对或重试";
     }
+    private boolean alreadyProcessed(long taskId,long specId,long skuId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_crm_listing_sku where task_id=? and (spec_id=? or (spec_id is null and internal_sku_id=?)) and (status='synced' or (status='failed' and error_code='CRM_REJECTED')))",Boolean.class,taskId,specId,skuId));
+    }
+    private static long specIdentity(Map<String,Object> sku) {
+        long specId=number(sku.get("specId"));
+        return specId>0?specId:number(sku.get("internalSkuId"));
+    }
     private void skuResult(long id,String token,long sku,long specId,String status,String remote,String itemCode,boolean listed,String code,String message) {
         tx.executeWithoutResult(transaction -> saveSkuResult(id,token,sku,specId,status,remote,itemCode,listed,code,message));
     }
     private void saveSkuResult(long id,String token,long sku,long specId,String status,String remote,String itemCode,boolean listed,String code,String message) {
-        jdbc.update("update plm_crm_listing_sku set status=?,crm_sku_id=coalesce(?,crm_sku_id),listing_status=case when ? then 'listed' else listing_status end,error_code=?,error_message=?,updated_at=now() where task_id=? and internal_sku_id=? and exists(select 1 from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')",status,remote,listed,code,message,id,sku,id,token);
+        jdbc.update("update plm_crm_listing_sku set status=?,crm_sku_id=coalesce(?,crm_sku_id),listing_status=case when ? then 'listed' else listing_status end,error_code=?,error_message=?,updated_at=now() where task_id=? and (spec_id=? or (spec_id is null and internal_sku_id=?)) and exists(select 1 from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')",status,remote,listed,code,message,id,specId,sku,id,token);
         if("synced".equals(status)&&itemCode!=null&&!itemCode.isBlank()) {
             boolean occupied=Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where code=? and spec_id<>? and deleted_flag=0)",Boolean.class,itemCode,specId));
             if(occupied)throw new ReceiptWritebackException("CRM 返回货号已被其他合作规格占用："+itemCode);
             int saved=jdbc.update("""
                     update plm_partner_spec set code=?,data=jsonb_set(coalesce(data,'{}'::jsonb),'{code}',to_jsonb(?::text),true)
-                    where spec_id=? and deleted_flag=0 and data->>'internalSkuId'=?
+                    where spec_id=? and deleted_flag=0 and coalesce(data->>'internalSkuId','0')=?
                       and record_id=(select product_id from plm_crm_listing_task where task_id=? and lease_token=?::uuid and status='processing')
                     """,itemCode,itemCode,specId,Long.toString(sku),id,token);
             if(saved!=1)throw new ReceiptWritebackException("CRM 货号已确认，但 PLM 合作规格关联已变化，请核对规格记录");

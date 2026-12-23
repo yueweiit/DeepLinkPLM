@@ -52,7 +52,7 @@ public class PartnerCrmListingSnapshotFactory {
         if(photos.isEmpty()) reasons.add("缺少有效商品图片");
         var candidates=new ArrayList<Map<String,Object>>();
         var links=maps(listing.containsKey("pairs")?listing.get("pairs"):basis.get("specs"));
-        var seen=new HashSet<Long>();
+        var seenSpecs=new HashSet<Long>();var seenSkus=new HashSet<Long>();
         for(var link:links) {
             long specId=number(link.get("specId"));
             var spec=maps(product.get("specs")).stream().filter(s->number(s.get("id"))==specId).findFirst().orElse(Map.of());
@@ -66,31 +66,44 @@ public class PartnerCrmListingSnapshotFactory {
             long skuId=number(spec.get("internalSkuId")); option.put("internalSkuId",skuId);
             String reason="";
             try {
-                require(skuId>0,"经营规格尚未关联正式 SKU，请先维护合作产品规格");
-                require(Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where spec_id=? and record_id=? and deleted_flag=0 and data->>'internalSkuId'=?)",Boolean.class,specId,number(product.get("id")),Long.toString(skuId))),"经营规格已删除或关联已变化");
-                access.requireProduct(skuId);
-                var rows=jdbc.queryForList("select product_id as \"internalSkuId\",product_code as \"skuCode\",product_name as \"skuName\",phone_model_member_id as \"phoneModelId\",phone_model_code as \"phoneModelCode\",color,color_code as \"colorCode\",master_data_version as \"masterDataVersion\" from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active'"+(lock?" for share":""),skuId);
-                require(rows.size()==1,"正式 SKU 不存在、已删除或停用");option.putAll(rows.get(0));
-                var ancestors=jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",skuId);
-                require(ancestors.isEmpty(),"正式 SKU 所属产品已删除或停用");
-                require(!text(option.get("skuCode")).isEmpty(),"正式 SKU 编码缺失");
-                long phone=number(option.get("phoneModelId"));
-                var specPhones = phoneIds(spec.get("phoneModelIds"));
-                require(phone>0?specPhones.contains(phone):specPhones.isEmpty(),"正式 SKU 手机型号与经营规格不一致");
-                if(number(link.get("phoneModelId"))>0) require(phone==number(link.get("phoneModelId")),"正式 SKU 不属于本次选择的手机型号");
-                if(phone>0) {
-                    var phones=jdbc.queryForList("select m.model_name as name,c.code_value as code from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0",phone);
-                    require(phones.size()==1&&!text(phones.get(0).get("code")).isEmpty()&&text(phones.get(0).get("code")).equals(text(option.get("phoneModelCode"))),"手机型号编码缺失、不一致或型号已停用");
-                    option.put("phoneModelName",phones.get(0).get("name"));
-                    require(!text(option.get("colorCode")).isEmpty()&&!text(option.get("color")).isEmpty(),"正式 SKU 颜色或颜色编码缺失");
-                } else require(text(option.get("phoneModelCode")).isEmpty(),"正式 SKU 已有手机编码但缺少对应型号");
+                require(specId>0&&specsExist(specId,number(product.get("id")),skuId),"经营规格已删除或关联已变化");
+                require(seenSpecs.add(specId),"同一合作规格在本次上架范围重复");
+                long selectedPhone=number(link.get("phoneModelId"));
+                long phone=selectedPhone>0?selectedPhone:phoneIds(spec.get("phoneModelIds")).stream().findFirst().orElse(0L);
+                var specPhones=phoneIds(spec.get("phoneModelIds"));
+                require(phone>0&&specPhones.contains(phone),"合作规格未关联本次选择的手机型号");
+                var phones=jdbc.queryForList("select m.model_name as name,c.code_value as code from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0",phone);
+                require(phones.size()==1&&text(phones.get(0).get("code")).matches("[0-9]{4}"),"手机型号编码缺失或型号已停用");
+                option.put("phoneModelId",phone);option.put("phoneModelName",phones.get(0).get("name"));option.put("phoneModelCode",phones.get(0).get("code"));
+                long linkedColorId=number(link.get("colorId"));
+                long colorId=linkedColorId>0?linkedColorId:number(spec.get("colorId"));
+                var colors=jdbc.queryForList("select sc.name,sc.data->>'standardColorId' as \"standardColorId\",ci.code_value as \"colorCode\",ci.code_name_zh as \"colorNameEs\" from plm_supplier_color sc left join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end and ci.code_type='color' and ci.deleted_flag=0 where sc.color_id=? and sc.supplier_code=? and sc.status='active'"+(lock?" for share of sc":""),colorId,supplierCode);
+                require(colorId>0&&colors.size()==1,"合作规格未关联有效的供应商颜色");
+                require(number(colors.get(0).get("standardColorId"))>0&&text(colors.get(0).get("colorCode")).matches("[0-9]{2}"),"供应商颜色尚未关联有效的 PLM 标准颜色编码");
+                String color=text(spec.get("colorName"));
+                if(color.isEmpty())color=text(link.get("colorName"));
+                if(color.isEmpty())color=text(colors.get(0).get("name"));
+                option.put("supplierColorId",colorId);option.put("standardColorId",number(colors.get(0).get("standardColorId")));
+                option.put("color",color);option.put("colorCode",colors.get(0).get("colorCode"));option.put("colorNameEs",text(colors.get(0).get("colorNameEs")));
+                option.put("skuName",text(spec.getOrDefault("name",link.get("specName"))));
+                if(skuId>0) {
+                    access.requireProduct(skuId);
+                    var rows=jdbc.queryForList("select product_id as \"internalSkuId\",product_code as \"skuCode\",product_name as \"skuName\",phone_model_member_id as \"phoneModelId\",phone_model_code as \"phoneModelCode\",color,color_code as \"colorCode\",master_data_version as \"masterDataVersion\" from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active'"+(lock?" for share":""),skuId);
+                    require(rows.size()==1,"关联的正式 SKU 不存在、已删除或停用");
+                    var formal=rows.get(0);
+                    require(number(formal.get("phoneModelId"))==phone&&text(formal.get("phoneModelCode")).equals(text(phones.get(0).get("code")))&&text(formal.get("colorCode")).equals(text(colors.get(0).get("colorCode"))),"关联的正式 SKU 与合作规格机型或颜色不一致");
+                    var ancestors=jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",skuId);
+                    require(ancestors.isEmpty(),"关联的正式 SKU 所属产品已删除或停用");
+                    option.putAll(formal);
+                    option.put("phoneModelId",phone);option.put("phoneModelName",phones.get(0).get("name"));option.put("phoneModelCode",phones.get(0).get("code"));
+                    option.put("color",color);option.put("colorCode",colors.get(0).get("colorCode"));option.put("colorNameEs",text(colors.get(0).get("colorNameEs")));
+                    require(seenSkus.add(skuId),"同一正式 SKU 被多个经营规格关联，请先核实");
+                }
                 listings.validateCrmPushEvidence(listing,link,spec);
-                require(seen.add(skuId),"同一正式 SKU 被多个经营规格关联，请先核实");
             } catch(BusinessException e) { reason=e.getCode()==40103?"正式 SKU 或依据未获授权":e.getMessage(); }
             option.put("eligible",reason.isEmpty()); option.put("reason",reason); candidates.add(option);
         }
         if(candidates.isEmpty()) reasons.add("没有本次已确认的经营规格");
-        for(var candidate:candidates)if(number(candidate.get("internalSkuId"))>0&&candidates.stream().filter(s->number(s.get("internalSkuId"))==number(candidate.get("internalSkuId"))).count()>1){candidate.put("eligible",false);candidate.put("reason","同一正式 SKU 被多个经营规格关联，请先核实");}
         var data=new LinkedHashMap<String,Object>();
         data.put("listingId",listingId);data.put("listingVersion",listing.get("version"));data.put("productVersion",product.get("version"));
         var productSummary=new LinkedHashMap<String,Object>();productSummary.put("productId",product.get("id"));productSummary.put("productCode",text(product.get("code")));
@@ -98,8 +111,17 @@ public class PartnerCrmListingSnapshotFactory {
         productSummary.put("supplierCode",supplierCode);productSummary.put("supplierName",supplierName);productSummary.put("supplierShortCode",supplierShortCode);
         productSummary.put("supplierStyleNumber",supplierStyleNumber>0?String.format(Locale.ROOT,"%03d",supplierStyleNumber):"");
         productSummary.put("introduction",text(basis.get("introduction")));productSummary.put("photos",photos);data.put("product",productSummary);
-        data.put("skus",candidates);data.put("reasons",reasons);data.put("snapshotVersion",CrmListingDigest.of(json,data));
-        data.put("publishedSkuIds",phoneIds(new ArrayList<>(map(listing.get("publishedSkus")).keySet())));
+        data.put("skus",candidates);data.put("reasons",reasons);
+        var digestData=new LinkedHashMap<String,Object>(data);var stableSkus=new ArrayList<Map<String,Object>>();
+        for(var candidate:candidates){var stable=new LinkedHashMap<>(candidate);stable.remove("crmItemCode");stableSkus.add(stable);}
+        digestData.put("skus",stableSkus);data.put("snapshotVersion",CrmListingDigest.of(json,digestData));
+        var published=map(listing.get("publishedSkus"));var publishedSpecIds=new ArrayList<Long>();
+        for(var candidate:candidates)if(published.containsKey(Long.toString(number(candidate.get("specId"))))||number(candidate.get("internalSkuId"))>0&&published.containsKey(Long.toString(number(candidate.get("internalSkuId")))))publishedSpecIds.add(number(candidate.get("specId")));
+        data.put("publishedSpecIds",publishedSpecIds);
         return data;
+    }
+
+    private boolean specsExist(long specId,long productId,long skuId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_spec where spec_id=? and record_id=? and deleted_flag=0 and coalesce(data->>'internalSkuId','0')=?)",Boolean.class,specId,productId,Long.toString(skuId)));
     }
 }

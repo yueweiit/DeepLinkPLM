@@ -112,7 +112,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             var existingSkuIds = new HashSet<String>();
             var selectedCodes = new HashSet<String>();
             for (var sku : skus) {
-                var input = publication.skus().get(number(sku.get("internalSkuId")));
+                var input = publication.skus().get(localSkuKey(sku));
                 String partnerCode = expectedPartnerCode(input);
                 String code = partnerCode.isBlank() ? text(sku.get("skuCode")) : partnerCode;
                 if (!selectedCodes.add(code.toUpperCase(Locale.ROOT))) {
@@ -328,7 +328,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         String itemCode = text(sku.get("skuCode"));
         if (input == null) throw new DeliveryException(false, "请确认 SKU " + itemCode + " 的上架规格");
         if (moldRequired && input.moldStatus() == null) throw new DeliveryException(false, "请为 SKU " + itemCode + " 填写开模状态");
-        var row = json.createObjectNode().put("externalSkuId", "partner-" + number(sku.get("internalSkuId")))
+        var row = json.createObjectNode().put("externalSkuId", externalSkuId(sku))
                 .put("status", "ACTIVE").put("productName", text(sku.get("skuName")));
         boolean generatedPartnerCode=input.codeGroupValues()!=null&&!input.codeGroupValues().isEmpty();
         row.put("itemCode",generatedPartnerCode?"":itemCode);
@@ -420,11 +420,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         String productId = productId(receipt, externalId, expected);
         var acknowledgements = new LinkedHashMap<Long,SkuReceipt>();
         for (var sku : selected) {
-            long id = number(sku.get("internalSkuId"));
+            long id = localSkuKey(sku);
             var input=publication==null?null:publication.skus().get(id);
             String expectedCode=expectedPartnerCode(input);
             if(expectedCode.isBlank())expectedCode=text(sku.get("skuCode"));
-            var accepted = skuReceipt(receipt, "partner-" + id, expectedCode);
+            var accepted = skuReceipt(receipt, externalSkuId(sku), expectedCode);
             if (accepted == null) throw new DeliveryException(true, "CRM 暂未返回全部 SKU 的上架回执");
             acknowledgements.put(id, accepted);
         }
@@ -487,7 +487,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
     @Override
     public SkuReceipt upsertSku(Delivery delivery, String crmProductId, Map<String, Object> sku) {
         String externalProductId = externalProductId(delivery);
-        String externalSkuId = "partner-" + number(sku.get("internalSkuId"));
+        String externalSkuId = externalSkuId(sku);
         String itemCode = text(sku.get("skuCode"));
         try {
             var prior = crm.result(externalProductId);
@@ -616,6 +616,19 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
 
     private static String externalProductId(long productId) {
         return "partner-" + productId;
+    }
+
+    private static String externalSkuId(Map<String,Object> sku) {
+        long internalSkuId=number(sku.get("internalSkuId"));
+        if(internalSkuId>0)return "partner-"+internalSkuId;
+        long specId=number(sku.get("specId"));
+        if(specId>0)return "partner-spec-"+specId;
+        throw new DeliveryException(false,"合作规格缺少稳定的 CRM SKU 身份");
+    }
+
+    private static long localSkuKey(Map<String,Object> sku) {
+        long specId=number(sku.get("specId"));
+        return specId>0?specId:number(sku.get("internalSkuId"));
     }
 
     private static DeliveryException transportFailure(CrmCatalogClient.Failure failure, String rejection) {
