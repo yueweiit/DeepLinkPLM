@@ -3,6 +3,9 @@ package com.yuewei.plm.module.moldapplication;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.module.integration.crm.catalog.CrmCatalogService;
+import com.yuewei.plm.module.notification.DingTalkRobotNotificationClient;
+import com.yuewei.plm.module.notification.SystemNotificationService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +22,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -35,6 +40,9 @@ public class MoldApprovalDispatchWorker {
     private final MoldApprovalDispatchProperties properties;
     private final MoldApplicationService applications;
     private final MoldApprovalWorkflowService workflows;
+    private final CrmCatalogService crmCatalog;
+    private final MoldDingTalkClient dingTalk;
+    private final SystemNotificationService notifications;
     private final AtomicBoolean running=new AtomicBoolean();
     private final ExecutorService executor=Executors.newSingleThreadExecutor(task->{var thread=new Thread(task,"plm-mold-approval-dispatch");thread.setDaemon(true);return thread;});
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -62,6 +70,10 @@ public class MoldApprovalDispatchWorker {
             jdbc.update("update plm_mold_approval_action_outbox set status='completed',last_error=null,retry_requested=false,updated_at=now() where action_event_id=?",id);
             return;
         }
+        if("CRM_MARK_MOLDED".equals(action)){
+            dispatchCrmMoldStatus(row,payload);
+            return;
+        }
         String requestId="mold-approval-action-"+id;
         if(!"running".equals(row.get("status"))){
             var body=json.createObjectNode().put("requestId",requestId).put("actionCode",action).put("retryRequested",Boolean.TRUE.equals(row.get("retry_requested")));
@@ -75,26 +87,74 @@ public class MoldApprovalDispatchWorker {
 
     private void dispatchNotifications(){
         var rows=jdbc.queryForList("""
-                select notification_id,instance_id,event_type,channel,target,title,message,status,attempt_count,retry_requested
+                select notification_id,instance_id,event_type,channel,target,title,message,status,attempt_count,retry_requested,
+                       sender_version,group_id,mention_user_ids
                   from plm_mold_approval_notification
-                 where channel<>'plm' and status in ('queued','running','failed') and next_attempt_at<=now()
+                 where record_kind='event' and channel in ('dingtalk_personal','dingtalk_group')
+                   and status in ('queued','running','failed') and next_attempt_at<=now()
                  order by next_attempt_at,notification_id limit 30
                 """);
-        for(var row:rows)try{dispatchNotification(row);}catch(Exception failure){failNotification(row.get("notification_id"),failure.getMessage());}
+        for(var row:rows)try{dispatchNotification(row);}catch(MoldDingTalkClient.RemoteFailure failure){
+            if(failure.uncertain)reviewNotification(row.get("notification_id"),failure.getMessage());
+            else failNotification(row.get("notification_id"),failure.getMessage());
+        }catch(DingTalkRobotNotificationClient.DeliveryFailure failure){
+            if(failure.uncertain())reviewNotification(row.get("notification_id"),failure.getMessage());
+            else failNotification(row.get("notification_id"),failure.getMessage());
+        }catch(Exception failure){failNotification(row.get("notification_id"),failure.getMessage());}
     }
 
     private void dispatchNotification(Map<String,Object> row)throws Exception{
-        long id=number(row.get("notification_id"));String requestId="mold-approval-notification-"+id;
-        if(!"running".equals(row.get("status"))){
-            var body=json.createObjectNode().put("requestId",requestId).put("channel",Objects.toString(row.get("channel"),""))
-                    .put("target",Objects.toString(row.get("target"),"")).put("title",Objects.toString(row.get("title"),""))
-                    .put("message",Objects.toString(row.get("message"),"")).put("retryRequested",Boolean.TRUE.equals(row.get("retry_requested")));
-            call("POST","/plm/approval-notifications",body);
-            jdbc.update("update plm_mold_approval_notification set status='running',attempt_count=attempt_count+1,retry_requested=false,last_error=null,next_attempt_at=now()+interval '15 seconds',updated_at=now() where notification_id=?",id);
+        long id=number(row.get("notification_id"));
+        if("running".equals(row.get("status"))){
+            reviewNotification(id,"上次发送中断，PLM 无法确认钉钉是否已接收，请核对后手动重试");
             return;
         }
-        JsonNode status=call("GET","/plm/approval-delivery-status?kind=notification&requestId="+encode(requestId),null);
-        finishDelivery("plm_mold_approval_notification",id,status,number(row.get("instance_id")),"notification");
+        int claimed=jdbc.update("update plm_mold_approval_notification set status='running',attempt_count=attempt_count+1,retry_requested=false,last_error=null,next_attempt_at=now()+interval '2 minutes',updated_at=now() where notification_id=? and status in ('queued','failed') and next_attempt_at<=now()",id);
+        if(claimed!=1)return;
+        if(number(row.get("sender_version")) >= 2) notifications.sendQueuedNotification(row);
+        else {
+            String channel=Objects.toString(row.get("channel"),"");
+            String target=Objects.toString(row.get("target"),"");
+            String title=Objects.toString(row.get("title"),"");
+            String message=Objects.toString(row.get("message"),"");
+            if("dingtalk_personal".equals(channel))dingTalk.sendWorkNotification(target,title,message);
+            else if("dingtalk_group".equals(channel))dingTalk.sendRobotNotification(target,title,message);
+            else throw new IllegalStateException("开模审批通知渠道无效");
+        }
+        jdbc.update("update plm_mold_approval_notification set status='sent',last_error=null,retry_requested=false,updated_at=now() where notification_id=? and status='running'",id);
+    }
+
+    private void dispatchCrmMoldStatus(Map<String,Object> row,JsonNode payload){
+        long id=number(row.get("action_event_id"));long instanceId=number(row.get("instance_id"));
+        JsonNode event=payload.path("connectorEvent");long productId=number(event.path("productLineId").asText());
+        var codes=new LinkedHashSet<String>();
+        for(JsonNode value:event.path("finishedProductCodes")){String code=value.asText("").trim();if(!code.isBlank())codes.add(code);}
+        if(productId<=0||codes.isEmpty()&&number(event.path("phoneModelId").asText())<=0){
+            reviewAction(id,instanceId,"CRM 标记已开模缺少本次申请的产品线或可核验成品编码，未猜测目标 SKU");
+            return;
+        }
+        boolean running="running".equals(row.get("status"));
+        boolean retryRequested=Boolean.TRUE.equals(row.get("retry_requested"));
+        if(!running){
+            int claimed=jdbc.update("update plm_mold_approval_action_outbox set status='running',attempt_count=attempt_count+1,retry_requested=false,last_error=null,next_attempt_at=now()+interval '15 seconds',updated_at=now() where action_event_id=? and status in ('pending','retry')",id);
+            if(claimed!=1)return;
+        }
+        try{
+            String requestId="plm-approval-molded-"+id;
+            long jobId=crmCatalog.enqueueApprovalMoldStatusFromPlm(productId,requestId,new ArrayList<>(codes),number(event.path("phoneModelId").asText()),retryRequested);
+            Map<String,Object> status=crmCatalog.approvalMoldStatusJobFromPlm(productId,jobId);
+            String state=Objects.toString(status.get("state"),"pending");
+            if("done".equals(state)){
+                jdbc.update("update plm_mold_approval_action_outbox set status='completed',last_error=null,retry_requested=false,updated_at=now() where action_event_id=?",id);
+            }else if("failed".equals(state)){
+                reviewAction(id,instanceId,Objects.toString(status.get("errorMessage"),"PLM CRM 已开模状态同步失败，请核对后重试"));
+            }else{
+                jdbc.update("update plm_mold_approval_action_outbox set status='running',last_error=null,next_attempt_at=now()+interval '15 seconds',updated_at=now() where action_event_id=?",id);
+            }
+        }catch(RuntimeException failure){
+            if(running)failAction(id,instanceId,failure.getMessage());
+            else failClaimedAction(id,instanceId,failure.getMessage(),retryRequested);
+        }
     }
 
     private void finishDelivery(String table,long id,JsonNode delivery,long instanceId,String kind){
@@ -134,10 +194,26 @@ public class MoldApprovalDispatchWorker {
         if(review)workflows.enqueueSyncError(number(instanceId),number(id),"开模审批外部动作等待处理："+clip(reason));
     }
 
+    private void failClaimedAction(Object id,Object instanceId,String reason,boolean retryRequested){
+        int count=jdbc.queryForObject("select attempt_count from plm_mold_approval_action_outbox where action_event_id=?",Integer.class,id);
+        boolean review=count>=8;String status=review?"pending_review":"retry";long delay=Math.min(300,5L<<Math.min(count,6));
+        jdbc.update("update plm_mold_approval_action_outbox set status=?,last_error=?,retry_requested=?,next_attempt_at=now()+(? * interval '1 second'),updated_at=now() where action_event_id=?",status,clip(reason),retryRequested,delay,id);
+        if(review)workflows.enqueueSyncError(number(instanceId),number(id),"开模审批外部动作等待处理："+clip(reason));
+    }
+
+    private void reviewAction(Object id,Object instanceId,String reason){
+        jdbc.update("update plm_mold_approval_action_outbox set status='pending_review',last_error=?,retry_requested=false,updated_at=now() where action_event_id=?",clip(reason),id);
+        workflows.enqueueSyncError(number(instanceId),number(id),"开模审批外部动作待核对："+clip(reason));
+    }
+
     private void failNotification(Object id,String reason){
         int count=jdbc.queryForObject("select attempt_count from plm_mold_approval_notification where notification_id=?",Integer.class,id);
         boolean review=count>=8;String status=review?"pending_review":"queued";long delay=Math.min(300,5L<<Math.min(count,6));
-        jdbc.update("update plm_mold_approval_notification set status=?,attempt_count=attempt_count+1,last_error=?,retry_requested=false,next_attempt_at=now()+(? * interval '1 second'),updated_at=now() where notification_id=?",status,clip(reason),delay,id);
+        jdbc.update("update plm_mold_approval_notification set status=?,last_error=?,retry_requested=false,next_attempt_at=now()+(? * interval '1 second'),updated_at=now() where notification_id=?",status,clip(reason),delay,id);
+    }
+
+    private void reviewNotification(Object id,String reason){
+        jdbc.update("update plm_mold_approval_notification set status='pending_review',last_error=?,retry_requested=false,updated_at=now() where notification_id=?",clip(reason),id);
     }
 
     private JsonNode read(Object value){try{return json.readTree(Objects.toString(value,"null"));}catch(Exception failure){return json.createObjectNode();}}

@@ -8,6 +8,8 @@
 
 ## CRM 对接
 
+- [开模审批、CRM 状态和钉钉通知链路](mold-approval-integrations.md)
+
 - [实物排程与手机型号接口 v3.1](crm/PLM-CRM-实物排程与手机型号最终接口文档-v3.0.md)
 - [实施与测试报告](crm/PLM-CRM-实物排程与手机型号实施与测试报告-v3.0.md)
 - [原始代码改造方案](crm/PLM-CRM-实物排程与手机型号代码改造方案-v3.0.md)

@@ -17,7 +17,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class EightStepClientContractTest {
     final ProductDevelopmentService service=mock(ProductDevelopmentService.class);
     final MockMvc mvc=MockMvcBuilders.standaloneSetup(new ProductDevelopmentController(mock(DocumentReferenceBrowser.class),service,
-        mock(ProductResearchBusinessService.class),mock(com.yuewei.plm.service.ProductService.class)))
+        mock(ProductResearchBusinessService.class),mock(com.yuewei.plm.service.ProductService.class),
+        mock(ResearchFlowTemplateService.class)))
         .setControllerAdvice(new GlobalExceptionHandler()).build();
     final String workflow="{\"action\":\"launch_draft\",\"version\":1,\"data\":{\"stage\":2}}";
 

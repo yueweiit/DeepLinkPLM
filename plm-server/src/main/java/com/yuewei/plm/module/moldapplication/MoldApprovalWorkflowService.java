@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.yuewei.plm.common.exception.BusinessException;
 import com.yuewei.plm.module.pilot.PilotAccessService;
+import com.yuewei.plm.module.notification.SystemNotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -26,6 +27,7 @@ public class MoldApprovalWorkflowService {
     private final ObjectMapper json;
     private final PilotAccessService access;
     private final MoldApplicationService moldApplications;
+    private final SystemNotificationService notifications;
 
     public List<Map<String,Object>> list(String sourceType, String status) {
         access.requirePermission("approval:view");
@@ -36,7 +38,7 @@ public class MoldApprovalWorkflowService {
         if (status != null && !status.isBlank()) { sql.append(" and status=?"); args.add(status); }
         sql.append(" order by source_type,workflow_name,version_no desc");
         var rows=jdbc.queryForList(sql.toString(), args.toArray());
-        for(var row:rows){row.put("nodes",readJson(row.get("nodes")));row.put("notificationSettings",readJson(row.get("notificationSettings")));}
+        for(var row:rows){row.put("nodes",readJson(row.get("nodes")));row.put("notificationSettings",visibleNotificationSettings(readJson(row.get("notificationSettings"))));}
         return rows;
     }
 
@@ -112,7 +114,7 @@ public class MoldApprovalWorkflowService {
         if (rows.isEmpty()) throw invalid("开模审批流程不存在");
         var row = rows.get(0);
         row.put("nodes", readJson(row.get("nodes")));
-        row.put("notificationSettings", readJson(row.get("notificationSettings")));
+        row.put("notificationSettings", visibleNotificationSettings(readJson(row.get("notificationSettings"))));
         return row;
     }
 
@@ -154,7 +156,7 @@ public class MoldApprovalWorkflowService {
         createStepTasks(instanceId, steps.get(0));
         jdbc.update("update plm_mold_application set status='submitted',remote_status='RUNNING',remote_result=null,approval_granted=false,updated_at=now(),updated_by=? where application_id=?", actor.username(), applicationId);
         event(instanceId, null, "submitted", Map.of("sourceType", sourceType, "workflowVersion", template.get("version_no")), actor.userId());
-        enqueueNotifications(instanceId, "task_assigned", "submit", "开模申请待审批", "新的开模申请已分派给你", applicantId(app), currentAssignees(instanceId), readJson(template.get("notification_settings")));
+        notifications.enqueueMoldApproval(instanceId, sourceType, "task_assigned", "submit", "开模申请待审批", "新的开模申请已分派给你", applicantId(app), currentAssignees(instanceId));
         return instance(instanceId);
     }
 
@@ -169,11 +171,12 @@ public class MoldApprovalWorkflowService {
         if (!Set.of("approve","reject").contains(decision)) throw invalid("审批决定无效");
         if (comment != null && comment.length()>2000) throw invalid("审批意见不能超过2000字");
         var actor = access.actor();
-        var rows = jdbc.queryForList("select t.task_id,t.instance_id,t.step_no,t.node_code,t.node_name,t.status,i.application_id,i.workflow_snapshot,i.status as instance_status from plm_mold_approval_task t join plm_mold_approval_instance i on i.instance_id=t.instance_id where t.task_id=? and t.approver_user_id=? for update of t,i", taskId, actor.userId());
+        var rows = jdbc.queryForList("select t.task_id,t.instance_id,t.step_no,t.node_code,t.node_name,t.status,i.application_id,i.source_type,i.workflow_snapshot,i.status as instance_status from plm_mold_approval_task t join plm_mold_approval_instance i on i.instance_id=t.instance_id where t.task_id=? and t.approver_user_id=? for update of t,i", taskId, actor.userId());
         if (rows.size()!=1) throw invalid("审批任务不存在或未分派给当前用户");
         var task=rows.get(0);
         if (!"pending".equals(task.get("status")) || !"in_progress".equals(task.get("instance_status"))) throw invalid("此审批任务已处理");
         long instanceId=((Number)task.get("instance_id")).longValue();
+        String sourceType=Objects.toString(task.get("source_type"), "model");
         int step=((Number)task.get("step_no")).intValue();
         boolean approved="approve".equals(decision);
         jdbc.update("update plm_mold_approval_task set status=?,decision_comment=?,decided_at=now() where task_id=?",approved?"approved":"rejected",comment,taskId);
@@ -185,8 +188,8 @@ public class MoldApprovalWorkflowService {
             jdbc.update("update plm_mold_approval_task set status='skipped' where instance_id=? and status='pending'",instanceId);
             jdbc.update("update plm_mold_approval_instance set status='rejected',finished_at=now() where instance_id=?",instanceId);
             jdbc.update("update plm_mold_application set status='draft',remote_status=null,remote_result='reject',approval_granted=false,updated_at=now(),updated_by=? where application_id=?",actor.username(),task.get("application_id"));
-            enqueueNotifications(instanceId,"node_result","step-"+step+"-reject","开模申请节点已驳回","节点“"+task.get("node_name")+"”已驳回"+(comment==null||comment.isBlank()?"":"："+comment),applicant,stepAssignees(instanceId,step),snapshot.path("notificationSettings"));
-            enqueueNotifications(instanceId,"final_result","rejected-"+step,"开模申请已退回修改","申请已退回，请修改后重新提交",applicant,List.of(applicant),snapshot.path("notificationSettings"));
+            notifications.enqueueMoldApproval(instanceId,sourceType,"node_result","step-"+step+"-reject","开模申请节点已驳回","节点“"+task.get("node_name")+"”已驳回"+(comment==null||comment.isBlank()?"":"："+comment),applicant,stepAssignees(instanceId,step));
+            notifications.enqueueMoldApproval(instanceId,sourceType,"final_result","rejected-"+step,"开模申请已退回修改","申请已退回，请修改后重新提交",applicant,List.of(applicant));
             return instance(instanceId);
         }
         boolean all="ALL".equalsIgnoreCase(node.path("approvalMode").asText("ANY"));
@@ -194,16 +197,16 @@ public class MoldApprovalWorkflowService {
         int pending=jdbc.queryForObject("select count(*) from plm_mold_approval_task where instance_id=? and step_no=? and status='pending'",Integer.class,instanceId,step);
         if (pending>0) return instance(instanceId);
         enqueueActions(instanceId, ((Number)task.get("application_id")).longValue(), step, node, true, taskId, actor.userId());
-        enqueueNotifications(instanceId,"node_result","step-"+step+"-approve","开模申请节点已通过","节点“"+task.get("node_name")+"”已通过",applicant,stepAssignees(instanceId,step),snapshot.path("notificationSettings"));
+        notifications.enqueueMoldApproval(instanceId,sourceType,"node_result","step-"+step+"-approve","开模申请节点已通过","节点“"+task.get("node_name")+"”已通过",applicant,stepAssignees(instanceId,step));
         ArrayNode nodes=(ArrayNode)snapshot.path("nodes");
         if (step<nodes.size()) {
             int next=step+1;
             jdbc.update("update plm_mold_approval_instance set current_step=? where instance_id=?",next,instanceId);
             createStepTasks(instanceId,nodes.get(next-1));
-            enqueueNotifications(instanceId,"task_assigned","step-"+next,"开模申请待审批","新的开模申请已分派给你",applicant,resolvedIds(nodes.get(next-1)),snapshot.path("notificationSettings"));
+            notifications.enqueueMoldApproval(instanceId,sourceType,"task_assigned","step-"+next,"开模申请待审批","新的开模申请已分派给你",applicant,resolvedIds(nodes.get(next-1)));
         } else {
             jdbc.update("update plm_mold_approval_instance set status='approved',finished_at=now() where instance_id=?",instanceId);
-            enqueueNotifications(instanceId,"final_result","approved","开模申请已通过","系统内开模申请已审批通过",applicant,stepAssignees(instanceId,step),snapshot.path("notificationSettings"));
+            notifications.enqueueMoldApproval(instanceId,sourceType,"final_result","approved","开模申请已通过","系统内开模申请已审批通过",applicant,stepAssignees(instanceId,step));
             moldApplications.grantInternalApproval(((Number)task.get("application_id")).longValue(),instanceId,taskId);
         }
         return instance(instanceId);
@@ -219,19 +222,13 @@ public class MoldApprovalWorkflowService {
 
     public Map<String,Object> myNotifications() {
         access.requirePermission("approval:view");
-        return Map.of("items", jdbc.queryForList("""
-                select notification_id as \"notificationId\",instance_id as \"instanceId\",event_type as \"eventType\",
-                       title,message,status,created_at as \"createdAt\"
-                  from plm_mold_approval_notification
-                 where channel='plm' and recipient_user_id=?
-                 order by notification_id desc limit 100
-                """, access.actorId()));
+        return notifications.moldApprovalInbox();
     }
 
     @Transactional
     public void retryNotification(long notificationId) {
         access.requirePermission("approval:write");
-        int changed = jdbc.update("update plm_mold_approval_notification set status='queued',attempt_count=0,last_error=null,retry_requested=true,next_attempt_at=now(),updated_at=now() where notification_id=? and channel<>'plm' and status in ('failed','pending_review')", notificationId);
+        int changed = jdbc.update("update plm_mold_approval_notification set status='queued',attempt_count=0,last_error=null,retry_requested=true,next_attempt_at=now(),updated_at=now() where notification_id=? and record_kind='event' and channel<>'plm' and status in ('failed','pending_review')", notificationId);
         if (changed != 1) throw invalid("当前通知不处于可重试状态");
     }
 
@@ -247,7 +244,9 @@ public class MoldApprovalWorkflowService {
         var rows=jdbc.queryForList("select i.instance_id as \"instanceId\",i.application_id as \"applicationId\",i.source_type as \"sourceType\",i.workflow_id as \"workflowId\",i.workflow_version as \"workflowVersion\",i.status,i.current_step as \"currentStep\",i.workflow_snapshot as \"workflowSnapshot\",i.submitted_by as \"submittedBy\",i.submitted_at as \"submittedAt\",i.finished_at as \"finishedAt\",a.title,a.model,a.tipo,coalesce(u.display_name,u.username) as \"applicantName\" from plm_mold_approval_instance i join plm_mold_application a on a.application_id=i.application_id join sys_user u on u.user_id=a.applicant_id where i.instance_id=? and i.deleted_flag=0",id);
         if(rows.isEmpty())throw invalid("系统审批实例不存在");
         var value=rows.get(0);value.put("tasks",jdbc.queryForList("select task_id as \"taskId\",step_no as \"stepNo\",node_code as \"nodeCode\",node_name as \"nodeName\",approver_user_id as \"approverUserId\",coalesce(u.display_name,u.username) as \"approverName\",status,decision_comment as comment,decided_at as \"decidedAt\" from plm_mold_approval_task t join sys_user u on u.user_id=t.approver_user_id where instance_id=? order by step_no,task_id",id));
-        value.put("workflowSnapshot",readJson(value.get("workflowSnapshot")));
+        JsonNode snapshot=readJson(value.get("workflowSnapshot"));
+        if(snapshot.isObject())((ObjectNode)snapshot).set("notificationSettings",visibleNotificationSettings(snapshot.path("notificationSettings")));
+        value.put("workflowSnapshot",snapshot);
         value.put("actions",jdbc.queryForList("select action_event_id as \"actionEventId\",step_no as \"stepNo\",action_code as \"actionCode\",status,last_error as \"lastError\",attempt_count as \"attemptCount\",updated_at as \"updatedAt\" from plm_mold_approval_action_outbox where instance_id=? order by action_event_id",id));
         value.put("notifications",jdbc.queryForList("select notification_id as \"notificationId\",event_type as \"eventType\",channel,recipient_user_id as \"recipientUserId\",status,last_error as \"lastError\",created_at as \"createdAt\" from plm_mold_approval_notification where instance_id=? order by notification_id",id));
         value.put("events",jdbc.queryForList("select event_id as \"eventId\",task_id as \"taskId\",event_type as \"eventType\",event_data as data,actor_user_id as \"actorUserId\",created_at as \"createdAt\" from plm_mold_approval_event where instance_id=? order by event_id",id));
@@ -348,33 +347,23 @@ public class MoldApprovalWorkflowService {
             jdbc.update("insert into plm_mold_approval_action_outbox(action_key,instance_id,application_id,step_no,action_code,payload) values(?,?,?,?,?,?::jsonb) on conflict(action_key) do nothing",key,instance,application,step,action,write(payload));
         }
     }
-    private void enqueueNotifications(long instance,String event,String eventKey,String title,String message,long applicant,List<Long> approvers,JsonNode settings){
-        JsonNode config=settings.path(event);
-        if(config.path("plmApprover").asBoolean(false))for(Long user:approvers)addNotification(instance,event,eventKey,"plm",user,"",title,message,true);
-        if(config.path("plmApplicant").asBoolean(false))addNotification(instance,event,eventKey,"plm",applicant,"",title,message,true);
-        if(config.path("dingtalkPersonalApprover").asBoolean(false))for(Long user:approvers)addNotification(instance,event,eventKey,"dingtalk_personal",user,"",title,message,true);
-        if(config.path("dingtalkPersonalApplicant").asBoolean(false))addNotification(instance,event,eventKey,"dingtalk_personal",applicant,"",title,message,true);
-        String group=config.path("groupTarget").asText("");addNotification(instance,event,eventKey,"dingtalk_group",null,group,title,message,config.path("dingtalkGroup").asBoolean(false)&&!group.isBlank());
-    }
-    private void addNotification(long instance,String event,String eventKey,String channel,Long user,String target,String title,String message,boolean enabled){
-        if("dingtalk_personal".equals(channel)&&user!=null){
-            var ids=jdbc.queryForList("select dingtalk_user_id from plm_pilot_account where user_id=? and nullif(btrim(dingtalk_user_id),'') is not null",String.class,user);
-            if(!ids.isEmpty())target=ids.get(0);
-        }
-        String dedupe=instance+":"+event+":"+eventKey+":"+channel+":"+Objects.toString(user,"group");
-        jdbc.update("insert into plm_mold_approval_notification(instance_id,event_type,channel,recipient_user_id,target,title,message,status,dedupe_key) values(?,?,?,?,?,?,?,?,?) on conflict do nothing",instance,event,channel,user,target,title,message,enabled?("plm".equals(channel)?"sent":"queued"):"disabled",dedupe);
-    }
-
     @Transactional
     public void enqueueSyncError(long instanceId,long actionEventId,String message){
-        var rows=jdbc.queryForList("select i.application_id,i.workflow_snapshot,a.applicant_id from plm_mold_approval_instance i join plm_mold_application a on a.application_id=i.application_id where i.instance_id=? and i.deleted_flag=0",instanceId);
+        var rows=jdbc.queryForList("select i.application_id,i.source_type,i.workflow_snapshot,a.applicant_id from plm_mold_approval_instance i join plm_mold_application a on a.application_id=i.application_id where i.instance_id=? and i.deleted_flag=0",instanceId);
         if(rows.size()!=1)return;
-        var row=rows.get(0);JsonNode snapshot=readJson(row.get("workflow_snapshot"));long applicant=((Number)row.get("applicant_id")).longValue();
+        var row=rows.get(0);long applicant=((Number)row.get("applicant_id")).longValue();
         var current=currentAssignees(instanceId);if(current.isEmpty())current=List.of(applicant);
-        enqueueNotifications(instanceId,"sync_error","action-"+actionEventId,"开模审批外部同步异常",message,applicant,current,snapshot.path("notificationSettings"));
+        notifications.enqueueMoldApproval(instanceId,Objects.toString(row.get("source_type"),"model"),"sync_error","action-"+actionEventId,"开模审批外部同步异常",message,applicant,current);
     }
     private void event(long instance,Long task,String type,Object data,long actor){jdbc.update("insert into plm_mold_approval_event(instance_id,task_id,event_type,event_data,actor_user_id) values(?,?,?,?::jsonb,?)",instance,task,type,write(data),actor);}
     private JsonNode readJson(Object value){try{return json.readTree(Objects.toString(value,"null"));}catch(Exception e){return json.createObjectNode();}}
+    private JsonNode visibleNotificationSettings(JsonNode value){
+        JsonNode visible=value==null?json.createObjectNode():value.deepCopy();
+        if(!access.hasPermission("approval:write")&&visible.isObject())visible.fields().forEachRemaining(entry->{
+            if(entry.getValue().isObject()&&entry.getValue().has("groupTarget"))((ObjectNode)entry.getValue()).put("groupTarget","");
+        });
+        return visible;
+    }
     private String write(Object value){try{return json.writeValueAsString(value);}catch(Exception e){throw new IllegalStateException("无法编码审批快照",e);}}
     private static BusinessException invalid(String message){return new BusinessException(40001,message);}
 }

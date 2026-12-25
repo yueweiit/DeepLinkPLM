@@ -152,7 +152,6 @@ public class PartnerCatalogTemplateService {
             }
             fields.add(field);
         }
-        require(roles.containsAll(Set.of("BRAND","MODEL","COLOR")),"合作模板必须分别定义品牌、型号和颜色字段角色");
         definition.put("fields",fields);
         return definition;
     }

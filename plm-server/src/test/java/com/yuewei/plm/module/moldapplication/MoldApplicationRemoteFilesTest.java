@@ -1,6 +1,7 @@
 package com.yuewei.plm.module.moldapplication;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yuewei.plm.module.integration.dingtalk.config.DingTalkIntegrationProperties;
 import com.yuewei.plm.module.integration.dingtalk.service.DingTalkAccessTokenService;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -20,7 +21,8 @@ class MoldApplicationRemoteFilesTest {
         assertThat(MoldApplicationMedia.archivedContentType(new byte[]{1,2},"application/octet-stream")).isEqualTo("application/octet-stream");
     }
     @Test void downloadAuthorizationIsBoundToTheOriginalInstanceAndFileAndDoesNotSubmitAnything()throws Exception {
-        var json=new ObjectMapper();var client=spy(new MoldDingTalkClient(mock(DingTalkAccessTokenService.class),json));
+        var json=new ObjectMapper();
+        var client=spy(new MoldDingTalkClient(mock(DingTalkAccessTokenService.class),json,new DingTalkIntegrationProperties()));
         doReturn(json.readTree("{\"success\":true,\"result\":{\"fileId\":\"file-original\",\"downloadUri\":\"http://lippi-space-zjk.oss-cn-zhangjiakou.aliyuncs.com/a?Signature=private\"}}")).when(client).modern(anyString(),any());
         assertThat(client.approvalFileDownloadUrl("instance-original","file-original")).contains("oss-cn-zhangjiakou.aliyuncs.com");
         verify(client).modern("/v1.0/workflow/processInstances/spaces/files/urls/download",Map.of("processInstanceId","instance-original","fileId","file-original"));verify(client,never()).submit(anyMap());

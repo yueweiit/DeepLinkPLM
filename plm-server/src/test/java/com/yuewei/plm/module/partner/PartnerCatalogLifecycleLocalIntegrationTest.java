@@ -3,6 +3,7 @@ package com.yuewei.plm.module.partner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.common.security.CurrentUser;
 import com.yuewei.plm.module.attachment.service.*;
+import com.yuewei.plm.module.integration.crm.productlisting.PartnerCatalogTemplateService;
 import com.yuewei.plm.module.moldreference.PhoneModelReferenceService;
 import com.yuewei.plm.module.operationlog.service.OperationLogService;
 import com.yuewei.plm.module.pilot.PilotAccessService;
@@ -39,8 +40,21 @@ class PartnerCatalogLifecycleLocalIntegrationTest {
    create table plm_attachment(attachment_id bigserial primary key,file_name text,version_no text,content_type text,file_size bigint,checksum text,created_at timestamp default clock_timestamp(),deleted_flag int default 0);
    create table plm_partner_file(record_id bigint,attachment_id bigint,purpose text default 'material',unique(record_id,attachment_id));
    create table plm_partner_spec(spec_id bigserial primary key,record_id bigint,code text,name text,site text,website_sku text,data jsonb default '{}',deleted_flag int default 0);
+   create table plm_partner_inspection_scope(scope_id bigserial primary key,inspection_id bigint not null references plm_partner_record(record_id),
+       sample_record_id bigint not null references plm_partner_record(record_id),sample_version bigint not null,catalog_style_id bigint not null,
+       phone_model_id bigint not null,color_id bigint not null,catalog_spec_key varchar(255) not null,quality_basis varchar(64) not null,
+       received_qty numeric(18,4) not null check (received_qty > 0),created_by bigint,created_at timestamptz not null default now(),
+       unique(inspection_id,sample_record_id));
    create table plm_supplier_profile(supplier_id bigserial,supplier_code text primary key,supplier_name text,supplier_type text default 'company',status text default 'active',needs_review boolean default false,version bigint default 0,short_code text,data jsonb default '{}',deleted_flag int default 0);
    insert into plm_supplier_profile(supplier_code,supplier_name,short_code) values('QA-XD','QA熊大','XD');
+   create table plm_code_item(code_item_id bigint primary key,code_type text,code_value text,status text,deleted_flag int default 0);
+   insert into plm_code_item(code_item_id,code_type,code_value,status) values(1,'color','01','enabled'),(2,'color','02','enabled');
+   create table plm_supplier_color(color_id bigint primary key,supplier_code text,name text,code text,supplier_color_code text default '',
+       style_key text default '',config_key text default '',status text default 'active',version bigint default 1,data jsonb default '{}');
+   insert into plm_supplier_color(color_id,supplier_code,name,code,data) values
+       (5,'QA-XD','黑色','QA-BLACK','{"standardColorId":1,"nameEn":"Black","nameEs":"Negro"}'),
+       (7,'QA-XD','蓝色','QA-BLUE','{"standardColorId":2,"nameEn":"Blue","nameEs":"Azul"}'),
+       (9,'OTHER','其他供方红色','QA-OTHER','{}');
    insert into plm_attachment(attachment_id,file_name,version_no,content_type,file_size,checksum) values(1,'QA原款图片.png','V1','image/png',100,'qa-image');
    select setval(pg_get_serial_sequence('plm_attachment','attachment_id'),1,true);
    """);
@@ -49,7 +63,22 @@ class PartnerCatalogLifecycleLocalIntegrationTest {
   snapshot=values("sourceKind","catalog","catalogStyleId",23L,"catalogStyleCode","CP-000023","catalogStyleLabel","XD-CP-000023","name","QA支架款","supplierCode","QA-XD","selectionId",900L,"selectionRowId","00000000-0000-0000-0000-000000000090","selectionVersion",3L,"selectionRowVersion",4L,"material","TPU+PC","configuration","支架","phones",List.of(Map.of("phoneModelId",18L,"displayName","iPhone18 Pro Max","phoneModelCode","0185")),"selectedPairs",List.of(Map.of("phoneModelId",18L,"colorId",5L,"colorName","黑色")),"refs",List.of(Map.of("id",1L,"name","QA原款图片.png","version","V1")));
   when(styles.listingSnapshot(eq(900L),anyString(),nullable(PartnerCatalogPhoneResolver.ResolutionScope.class)))
       .thenAnswer(c->new LinkedHashMap<>(snapshot));
-  when(styles.selectedSnapshot(eq(900L),anyString())).thenAnswer(c->new LinkedHashMap<>(snapshot));when(styles.selectedSnapshot(eq(900L),anyString(),eq(false),nullable(PartnerCatalogPhoneResolver.ResolutionScope.class))).thenAnswer(c->new LinkedHashMap<>(snapshot));when(styles.selectedSnapshot(eq(900L),anyString(),eq(true),nullable(PartnerCatalogPhoneResolver.ResolutionScope.class))).thenAnswer(c->new LinkedHashMap<>(snapshot));samples=new PartnerSampleService(store,products,materials);ReflectionTestUtils.setField(samples,"catalogStyles",styles);ReflectionTestUtils.setField(samples,"selections",mock(PartnerSelectionService.class));ReflectionTestUtils.setField(samples,"suppliers",profiles);operations=new PartnerOperationsService(store,permissions,mock(PartnerQueryService.class),profiles,products);listings=new PartnerListingService(store,permissions,operations);ReflectionTestUtils.setField(listings,"catalogStyles",styles);ReflectionTestUtils.setField(listings,"products",products);ReflectionTestUtils.setField(listings,"materials",materials);
+  when(styles.selectedSnapshot(eq(900L),anyString())).thenAnswer(c->new LinkedHashMap<>(snapshot));
+  when(styles.selectedSnapshot(eq(900L),anyString(),eq(false),nullable(PartnerCatalogPhoneResolver.ResolutionScope.class))).thenAnswer(c->new LinkedHashMap<>(snapshot));
+  when(styles.selectedSnapshot(eq(900L),anyString(),eq(true),nullable(PartnerCatalogPhoneResolver.ResolutionScope.class))).thenAnswer(c->new LinkedHashMap<>(snapshot));
+  samples=new PartnerSampleService(store,products,materials);
+  ReflectionTestUtils.setField(samples,"catalogStyles",styles);
+  ReflectionTestUtils.setField(samples,"selections",mock(PartnerSelectionService.class));
+  ReflectionTestUtils.setField(samples,"suppliers",profiles);
+  operations=new PartnerOperationsService(store,permissions,mock(PartnerQueryService.class),profiles,products);
+  var templates=mock(PartnerCatalogTemplateService.class);
+  var template=Map.<String,Object>of("id","qa-catalog-template","revision",1);
+  when(templates.list("QA-XD")).thenReturn(List.of(template));
+  when(templates.findActive("QA-XD","",0)).thenReturn(template);
+  listings=new PartnerListingService(store,permissions,operations,templates);
+  ReflectionTestUtils.setField(listings,"catalogStyles",styles);
+  ReflectionTestUtils.setField(listings,"products",products);
+  ReflectionTestUtils.setField(listings,"materials",materials);
  }
  @AfterEach void cleanup(){if(admin!=null&&schema!=null)admin.execute("drop schema "+schema+" cascade");}
  private long count(String kind){return jdbc.queryForObject("select count(*) from plm_partner_record where kind=?",Long.class,kind);}
@@ -57,7 +86,7 @@ class PartnerCatalogLifecycleLocalIntegrationTest {
  private Map<String,Object> receive(){return tx.execute(s->samples.create(receipt()));}
  private static final String ROW_A="00000000-0000-0000-0000-000000000090",ROW_B="00000000-0000-0000-0000-000000000091";
  private void batchSource(boolean lateColor){
-  jdbc.execute("delete from plm_partner_selection_row; create table plm_supplier_color(color_id bigint primary key,supplier_code text,name text,code text,supplier_color_code text default '',style_key text default '',config_key text default '',status text default 'active',version bigint default 1); insert into plm_supplier_color(color_id,supplier_code,name,code) values(5,'QA-XD','黑色','QA-BLACK'),(7,'QA-XD','蓝色','QA-BLUE'),(9,'OTHER','其他供方红色','QA-OTHER')");
+  jdbc.execute("delete from plm_partner_selection_row");
   jdbc.update("insert into plm_partner_record(record_id,kind,code,name,version,data) values(900,'selection','SL-000900','QA已选样',3,?::jsonb) on conflict(record_id) do update set data=excluded.data,version=excluded.version",encode(store.json,values("name","QA已选样","purpose","my_selection","version",3L)));
   jdbc.update("insert into plm_partner_file values(900,1,'material')");
   var actual=spy(new PartnerCatalogStyles(store));for(String rid:List.of(ROW_A,ROW_B)){
@@ -79,7 +108,12 @@ class PartnerCatalogLifecycleLocalIntegrationTest {
  @Test void lateColorListingUsesOnlyReceivedPairsAndStillRequiresTheExistingSignedQualityGate(){batchSource(true);ReflectionTestUtils.setField(listings,"catalogStyles",ReflectionTestUtils.getField(samples,"catalogStyles"));assertTrue(maps(listings.catalogOptions(900L,ROW_A).get("pairs")).isEmpty());var request=batchRequest();request.put("rows",List.of(maps(request.get("rows")).get(0)));var saved=tx.execute(s->samples.receiveSelection(900L,request));var options=listings.catalogOptions(900L,ROW_A);var pairs=maps(options.get("pairs"));assertEquals(1,pairs.size());assertEquals(5L,number(pairs.get(0).get("colorId")));assertEquals(false,pairs.get(0).get("eligible"));assertFalse(pairs.stream().anyMatch(p->number(p.get("colorId"))==7L));assertThrows(RuntimeException.class,()->tx.execute(s->listings.confirmCatalog(confirmRequest())));assertEquals(0L,count("product"));assertEquals(0L,count("listing"));long sid=number(maps(saved.get("batches")).get(0).get("id"));var sample=samples.detail(sid);var qc=tx.execute(s->operations.create("inspection",values("parentId",sid,"name","QA晚定色质检","requestId","QA-late-qc-create")));var scope=new LinkedHashMap<>(maps(sample.get("qualityScope")).get(0));scope.put("checkedQty",2L);long qid=number(qc.get("id"));var confirmed=tx.execute(s->operations.action("inspection",qid,"confirm",values("version",1L,"requestId","QA-late-qc-confirm","date","2026-10-22","factory","QA工厂","checks","QA实际规格检查","result","pass","onsite",true,"scope",List.of(scope),"refs",List.of())));assertEquals(false,maps(listings.catalogOptions(900L,ROW_A).get("pairs")).get(0).get("eligible"));long file=jdbc.queryForObject("insert into plm_attachment(file_name,version_no,content_type,checksum) values('QA签名.png','V1','image/png','qa-sign') returning attachment_id",Long.class);jdbc.update("insert into plm_partner_file values(?,?,'factory_signature')",qid,file);var signed=tx.execute(s->operations.action("inspection",qid,"sign",values("version",confirmed.get("version"),"requestId","QA-late-sign","basisHash",confirmed.get("basisHash"),"reviewed",true,"signatureFileId",file,"representativeName","QA工厂代表","representativePosition","QA岗位")));tx.execute(s->operations.action("inspection",qid,"reference",values("version",signed.get("version"),"requestId","QA-late-reference","location","QA公司柜","custodian","QA国内工程","reason","QA对照样品","date","2026-10-22")));assertEquals(true,maps(listings.catalogOptions(900L,ROW_A).get("pairs")).get(0).get("eligible"));assertEquals(0L,count("product"));var unreceived=confirmRequest();unreceived.put("selectedPairs",List.of(Map.of("phoneModelId",18L,"colorId",7L)));assertThrows(RuntimeException.class,()->tx.execute(s->listings.confirmCatalog(unreceived)));var listing=tx.execute(s->listings.confirmCatalog(confirmRequest()));assertEquals("not_connected",listing.get("status"));assertEquals(1L,count("product"));}
  @Test void concurrentBulkRetryCreatesOnlyTheOriginalTwoBatches() throws Exception {batchSource(true);var pool=Executors.newFixedThreadPool(2);var start=new CountDownLatch(1);try{Callable<Map<String,Object>> receive=()->{start.await();return tx.execute(s->samples.receiveSelection(900L,batchRequest()));};var one=pool.submit(receive);var two=pool.submit(receive);start.countDown();assertEquals(signature(store.json,one.get(15,TimeUnit.SECONDS)),signature(store.json,two.get(15,TimeUnit.SECONDS)));assertEquals(2L,count("sample"));assertEquals(1L,jdbc.queryForObject("select count(*) from plm_partner_event where action='sample_receipts'",Long.class));}finally{pool.shutdownNow();}}
  @Test void severalActualModelsAndColorsOfOneStyleDoNotExpandIntoCartesianReceipts(){batchSource(true);jdbc.update("update plm_partner_selection_row set data=jsonb_set(jsonb_set(data,'{confirmationSnapshot,row,phoneModelIds}','[18,12]'::jsonb),'{confirmationSnapshot,row,phones}',?::jsonb) where row_id=?::uuid",encode(store.json,List.of(values("phoneModelId",18L,"displayName","iPhone18 Pro Max"),values("phoneModelId",12L,"displayName","iPhone12"))),ROW_A);var request=batchRequest();request.put("rows",List.of(values("clientRowId","a","rowId",ROW_A,"rowVersion",4L,"phoneModelId",18L,"colorId",5L,"qty",2L),values("clientRowId","b","rowId",ROW_A,"rowVersion",4L,"phoneModelId",18L,"colorId",7L,"qty",1L),values("clientRowId","c","rowId",ROW_A,"rowVersion",4L,"phoneModelId",12L,"colorId",7L,"qty",3L)));var saved=tx.execute(s->samples.receiveSelection(900L,request));assertEquals(3,maps(saved.get("batches")).size());assertEquals(3L,count("sample"));assertEquals(0L,jdbc.queryForObject("select count(*) from plm_partner_record where kind='sample' and data->>'phoneModelId'='12' and data->>'colorId'='5'",Long.class));assertEquals(0L,count("product"));}
- private Map<String,Object> confirmRequest(){return values("selectionId",900L,"selectionRowId",snapshot.get("selectionRowId"),"selectionVersion",3L,"selectionRowVersion",4L,"selectedPairs",List.of(Map.of("phoneModelId",18L,"colorId",5L)),"productLinkMode","create","name","QA经营款","introduction","QA实际选定的经营规格","requestId","QA-listing");}
+ private Map<String,Object> confirmRequest(){
+  return values("selectionId",900L,"selectionRowId",snapshot.get("selectionRowId"),"selectionVersion",3L,"selectionRowVersion",4L,
+      "selectedPairs",List.of(Map.of("phoneModelId",18L,"colorId",5L)),"productLinkMode","create",
+      "name","QA经营款","nameEn","QA product","nameEs","Producto QA","introduction","QA实际选定的经营规格",
+      "descriptionEn","Confirmed QA specification","descriptionEs","Especificación QA confirmada","requestId","QA-listing");
+ }
  private Map<String,Object> signedInspection(){
   return signedInspection("QA公司样品柜");
  }
@@ -126,7 +160,26 @@ class PartnerCatalogLifecycleLocalIntegrationTest {
  @Test void realLegacyListedProductKeepsItsStateAndIsNotLostFromTheThirdDirectory(){long id=tx.execute(s->store.create("product","QA历史真实上架商品"));tx.executeWithoutResult(s->store.save(id,values("name","QA历史真实上架商品","status","draft","listing","listed","specs",List.of())));assertEquals(1L,listings.catalogPage(Map.of("status","listed")).get("totalElements"));assertEquals(0L,listings.catalogPage(Map.of("status","pending")).get("totalElements"));assertEquals("listed",store.load(id,"product",false).get("listing"));}
  @Test void anotherConfigurationCannotReuseAnOldSignedPass(){signedInspection();snapshot.put("configuration","QA实质不同结构");var option=maps(listings.catalogOptions(900L,text(snapshot.get("selectionRowId"))).get("pairs")).get(0);assertEquals(false,option.get("eligible"));assertThrows(RuntimeException.class,()->tx.execute(s->listings.confirmCatalog(confirmRequest())));assertEquals(0L,count("product"));}
  @Test void salesListingCreatesItsArchiveWithoutGrantingOrdinaryEngineeringProductWrites(){signedInspection();doThrow(new IllegalStateException("QA sales has no ordinary product write")).when(access).requirePermission("partner:write");assertThrows(RuntimeException.class,()->tx.execute(s->store.create("product","QA不允许普通建档")));var listing=tx.execute(s->listings.confirmCatalog(confirmRequest()));assertEquals("not_connected",listing.get("status"));assertEquals(1L,count("product"));}
- @Test void associatingANewSupplierStyleToAnOldListedPPDoesNotClaimTheNewStyleIsListed(){signedInspection();long pid=tx.execute(s->store.create("product","QA历史真实上架商品"));tx.executeWithoutResult(s->store.save(pid,values("name","QA历史真实上架商品","status","draft","listing","listed","specs",List.of())));var request=confirmRequest();request.put("productLinkMode","existing");request.put("existingProductId",pid);request.put("existingProductVersion",1L);request.put("specLinks",List.of(Map.of("phoneModelId",18L,"colorId",5L,"createNew",true)));var listing=tx.execute(s->listings.confirmCatalog(request));assertEquals(pid,number(listing.get("productId")));assertEquals(1L,count("product"));assertEquals(1L,jdbc.queryForObject("select count(*) from plm_partner_spec",Long.class));assertEquals("listed",store.load(pid,"product",false).get("listing"));assertEquals(1L,listings.catalogPage(Map.of("status","listed")).get("totalElements"));assertEquals(1L,listings.catalogPage(Map.of("status","pending")).get("totalElements"));}
+ @Test void associatingANewSupplierStyleToAnOldListedPPDoesNotClaimTheNewStyleIsListed(){
+  signedInspection();
+  long pid=tx.execute(s->store.create("product","QA历史真实上架商品"));
+  tx.executeWithoutResult(s->store.save(pid,values(
+      "name","QA历史真实上架商品","nameEn","Listed QA product","nameEs","Producto QA publicado",
+      "descriptionZh","QA历史上架资料","descriptionEn","Existing QA listing","descriptionEs","Publicación QA existente",
+      "status","draft","listing","listed","specs",List.of())));
+  var request=confirmRequest();
+  request.put("productLinkMode","existing");
+  request.put("existingProductId",pid);
+  request.put("existingProductVersion",1L);
+  request.put("specLinks",List.of(Map.of("phoneModelId",18L,"colorId",5L,"createNew",true)));
+  var listing=tx.execute(s->listings.confirmCatalog(request));
+  assertEquals(pid,number(listing.get("productId")));
+  assertEquals(1L,count("product"));
+  assertEquals(1L,jdbc.queryForObject("select count(*) from plm_partner_spec",Long.class));
+  assertEquals("listed",store.load(pid,"product",false).get("listing"));
+  assertEquals(1L,listings.catalogPage(Map.of("status","listed")).get("totalElements"));
+  assertEquals(1L,listings.catalogPage(Map.of("status","pending")).get("totalElements"));
+ }
  @Test void pendingCatalogueSearchMatchesFrozenPhoneNameDisplayAndLeadingZeroCodeNotWiderArchive(){snapshot.put("phones",List.of(Map.of("phoneModelId",18L,"modelName","QA-NAME-18","displayName","QA-DISPLAY-18","phoneModelCode","0185")));signedInspection();var listing=tx.execute(s->listings.confirmCatalog(confirmRequest()));long pid=number(listing.get("productId"));var archive=store.load(pid,"product",false);var allSpecs=new ArrayList<>(maps(archive.get("specs")));allSpecs.add(Map.of("name","QA未选规格","phones",List.of(Map.of("displayName","QA-UNSELECTED-PHONE","phoneModelCode","0007"))));archive.put("specs",allSpecs);archive.put("notes","QA-PRIVATE-COST-NOT-SEARCHABLE");tx.executeWithoutResult(s->store.save(pid,archive));
   for(String keyword:List.of("QA-NAME-18","QA-DISPLAY-18","0185")){var result=listings.catalogPage(Map.of("status","pending","keyword",keyword,"page","1","size","1"));assertEquals(1L,result.get("totalElements"),keyword);assertEquals(pid,number(maps(result.get("content")).get(0).get("productId")));}for(String keyword:List.of("00185","QA-UNSELECTED-PHONE","0007","QA-PRIVATE-COST-NOT-SEARCHABLE","' OR true --"))assertEquals(0L,listings.catalogPage(Map.of("status","pending","keyword",keyword)).get("totalElements"),keyword);
  }

@@ -23,6 +23,7 @@ const menuGroups: MenuGroup[] = [
     items: [
       { path: '/dashboard', title: '首页总览', icon: 'Odometer', permission: 'dashboard:view' },
       { path: '/my-tasks', title: '我的待办', icon: 'Checked', permission: 'pilot:tasks' },
+      { path: '/notifications', title: '系统通知', icon: 'Bell', permission: '' },
       { path: '/samples', title: '样品管理', icon: 'Box', permission: 'partner:view' },
       { path: '/projects', title: '项目中心', icon: 'Management', permission: 'project:view' }
     ]
@@ -39,7 +40,7 @@ const menuGroups: MenuGroup[] = [
     ]
   },
   { title: '新品研发', items: [{path:'/product-research',title:'新品项目',icon:'EditPen',permission:'project:view'}, {path:'/research-samples',title:'样品管理',icon:'Box',permission:'partner:view'}, ...RESEARCH_BUSINESS] },
-  { title: '合作产品', items: [{ path: '/partner-products', title: '供应商产品目录', icon: 'Goods', permission: 'partner:view' }, { path: '/partner-selections', title: '选品目录', icon: 'Grid', permission: 'partner:view' }, {path:'/partner-samples',title:'样品管理',icon:'Box',permission:'partner:view'}, { path: '/partner-listings', title: '上架产品目录', icon: 'Shop', permission: 'partner:view' }, { path: '/partner-fulfilments', title: '委外与交付', icon: 'Van', permission: 'partner:view' }] },
+  { title: '合作产品', items: [{ path: '/partner-products', title: '供应商产品目录', icon: 'Goods', permission: 'partner:view' }, { path: '/partner-selections', title: '选品目录', icon: 'Grid', permission: 'partner:view' }, {path:'/partner-samples',title:'样品管理',icon:'Box',permission:'partner:view'}, { path: '/partner-listings', title: '上架产品目录', icon: 'Shop', permission: 'partner:view' }, { path: '/partner-catalog-templates', title: '合作规格模板', icon: 'SetUp', permission: 'partner:view' }, { path: '/partner-fulfilments', title: '委外与交付', icon: 'Van', permission: 'partner:view' }] },
   { title: '工程资料', items: [
     { path: '/files', title: '图纸与 3D 文件', icon: 'FolderOpened', permission: 'file:read' },
     { path: '/bom', title: 'BOM 管理', icon: 'List', permission: 'bom:view' },
@@ -74,6 +75,7 @@ const menuGroups: MenuGroup[] = [
     items: [
       { path: '/system/users', title: '组织账号', icon: 'Avatar', permission: 'pilot:admin' },
       { path: '/system/roles', title: '角色权限', icon: 'Key', permission: 'pilot:admin' },
+      { path: '/system/notifications', title: '通知设置', icon: 'Bell', permission: 'pilot:admin' },
       { path: '/system/operation-log', title: '系统日志', icon: 'Tickets', permission: 'admin:log' },
       { path: '/approval-tasks', title: '研发时间线模板', icon: 'Checked', permission: 'approval:view' },
       { path: '/approval-center/mold-workflows', title: '审批中心', icon: 'Checked', permission: 'approval:view' },
@@ -95,7 +97,7 @@ const visibleMenus = computed(() =>
         && (item.path !== '/bom-templates' || userStore.canConfigureBomTemplates)
         && (!RESEARCH_BUSINESS.some(entry=>entry.path===item.path) || userStore.hasPermission('project:view'))
         && (item.path !== '/market-watch' || appStore.phoneWatchEnabled || appStore.moldApplicationEnabled)
-        && (item.path !== '/mold-applications' || appStore.moldApplicationEnabled)
+        && (!['/mold-application-create', '/mold-applications'].includes(item.path) || appStore.moldApplicationEnabled)
         && (item.path !== '/my-tasks' || external.value || userStore.hasPermission('schedule:read') || userStore.hasPermission('partner:view')))
         .map(item => item.path === '/my-tasks' && external.value ? { ...item, path: '/pilot/tasks' } : item)
     }))

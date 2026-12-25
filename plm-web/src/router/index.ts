@@ -400,6 +400,22 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'system/notifications',
+        name: 'SystemNotifications',
+        component: () => import('@/views/system/SystemNotificationSettingsView.vue'),
+        meta: {
+          title: '通知设置',
+          permission: 'pilot:admin',
+          breadcrumb: ['系统管理', '通知设置']
+        } satisfies RouteMetaConfig
+      },
+      {
+        path: 'notifications',
+        name: 'NotificationInbox',
+        component: () => import('@/views/system/SystemNotificationInboxView.vue'),
+        meta: { title: '系统通知', breadcrumb: ['工作台', '系统通知'] } satisfies RouteMetaConfig
+      },
+      {
         path: 'system/fields',
         name: 'SystemFields',
         component: () => import('@/views/system/SystemFieldManagementView.vue'),

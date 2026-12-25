@@ -60,10 +60,25 @@ public class CrmCatalogService {
     }
 
     public long enqueueApprovalMoldStatusFromConnector(long productId,String requestId,List<String> skuCodes,boolean retryRequested) {
-        if(requestId==null||requestId.isBlank()||requestId.length()>128)throw invalid("连接器开模状态请求编号无效");
+        return enqueueApprovalMoldStatus(productId,requestId,skuCodes,null,retryRequested);
+    }
+
+    /** Queue the same PLM CRM status task directly from a PLM approval action. */
+    public long enqueueApprovalMoldStatusFromPlm(long productId,String requestId,List<String> skuCodes,Long phoneModelId,boolean retryRequested) {
+        return enqueueApprovalMoldStatus(productId,requestId,skuCodes,phoneModelId,retryRequested);
+    }
+
+    private long enqueueApprovalMoldStatus(long productId,String requestId,List<String> skuCodes,Long phoneModelId,boolean retryRequested) {
+        if(requestId==null||requestId.isBlank()||requestId.length()>128)throw invalid("开模状态请求编号无效");
         if(!crm.ready())throw invalid("CRM 同步接口尚未配置");
         var targets=new LinkedHashSet<String>();
         if(skuCodes!=null)for(String value:skuCodes){String code=Objects.toString(value,"").trim();if(!code.isBlank())targets.add(code);}
+        if(targets.isEmpty()&&phoneModelId!=null&&phoneModelId>0){
+            var line=data.product(productId);
+            if(line.id()!=productId)throw invalid("开模状态动作必须对应 PLM 产品线");
+            data.skus(line,null,phoneModelId,"").stream().map(CrmCatalogData.Sku::itemCode)
+                    .filter(code->code!=null&&!code.isBlank()).forEach(targets::add);
+        }
         if(targets.isEmpty()||targets.size()>500||targets.stream().anyMatch(code->code.length()>128))throw invalid("CRM 已开模状态缺少有效的 PLM 成品编码");
         var line=data.product(productId);
         if(line.id()!=productId)throw invalid("开模状态事件必须对应 PLM 产品线");
@@ -78,6 +93,10 @@ public class CrmCatalogService {
         var row=store.approvalJobStatus(productId,jobId);
         if(row==null)throw invalid("CRM 开模状态同步记录不存在");
         return row;
+    }
+
+    public Map<String,Object> approvalMoldStatusJobFromPlm(long productId,long jobId) {
+        return approvalMoldStatusJobFromConnector(productId,jobId);
     }
 
     Map<String,Object> options(long context) {

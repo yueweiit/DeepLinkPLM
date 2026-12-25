@@ -24,7 +24,17 @@ async function start(permissions = ['*'], path = '/molds', roleCode = '') {
   useUserStore().profile = {userId:1,userName:'测试',roleName:'测试',department:'测试',roleCode}
   const router: Router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/model-samples','/research-samples','/partner-samples','/partner-selections','/partner-products','/partner-listings','/partner-sales','/partner-fulfilments','/partner-operations/:kind/:id','/samples','/customers','/product-research-costs','/product-research-promotions','/product-research-presales','/product-research','/mold-applications','/molds','/mold-share-mappings','/files','/projects','/market-data','/production-totals','/mold-delivery-tasks','/dashboard','/my-tasks','/pilot/tasks','/mold-schedules','/development-budgets','/development-expenses','/production-orders','/orders','/market-watch','/bom','/processes','/inventories','/suppliers','/phone-model-codes','/code-center','/reports','/system/users','/system/roles','/system/operation-log','/approval-tasks','/system/assignments','/system/fields','/system/integrations','/system/trials','/system/import'].map(path => ({
+    routes: [
+      '/model-samples', '/research-samples', '/partner-samples', '/partner-selections', '/partner-products', '/partner-listings',
+      '/partner-catalog-templates', '/partner-sales', '/partner-fulfilments', '/partner-operations/:kind/:id', '/samples', '/customers',
+      '/product-research-costs', '/product-research-promotions', '/product-research-presales', '/product-research',
+      '/mold-application-create', '/mold-applications', '/molds', '/mold-share-mappings', '/files', '/projects', '/market-data',
+      '/production-totals', '/mold-delivery-tasks', '/dashboard', '/my-tasks', '/pilot/tasks', '/notifications',
+      '/mold-schedules', '/development-budgets', '/development-expenses', '/production-orders', '/orders', '/market-watch',
+      '/bom', '/processes', '/inventories', '/suppliers', '/phone-model-codes', '/code-center', '/reports',
+      '/system/users', '/system/roles', '/system/notifications', '/system/operation-log', '/approval-tasks', '/system/assignments',
+      '/system/fields', '/system/integrations', '/system/trials', '/system/import'
+    ].map(path => ({
       path, component: { template: '<div />' }
     }))
   })
@@ -52,7 +62,7 @@ describe('mold ledger navigation', () => {
     expect(useUserStore().permissions).toEqual(['*'])
   })
 
-  it('keeps the three catalogue entries ordered and highlights listing evidence under the listed catalogue',async()=>{const {wrapper,router}=await start(['*'],'/partner-listings');const group=wrapper.get('.sidebar__group.is-active-group');expect(group.findAll('.sidebar__item').map(item=>item.text())).toEqual(['供应商产品目录','选品目录','样品管理','上架产品目录','委外与交付']);await router.push('/partner-operations/listing/88');await flushPromises();expect(wrapper.findAll('.sidebar__item.is-active').map(item=>item.text())).toEqual(['上架产品目录'])})
+  it('keeps partner catalog entries ordered and highlights listing evidence under the listed catalogue',async()=>{const {wrapper,router}=await start(['*'],'/partner-listings');const group=wrapper.get('.sidebar__group.is-active-group');expect(group.findAll('.sidebar__item').map(item=>item.text())).toEqual(['供应商产品目录','选品目录','样品管理','上架产品目录','合作规格模板','委外与交付']);await router.push('/partner-catalog-templates');await flushPromises();expect(wrapper.findAll('.sidebar__item.is-active').map(item=>item.text())).toEqual(['合作规格模板']);await router.push('/partner-operations/listing/88');await flushPromises();expect(wrapper.findAll('.sidebar__item.is-active').map(item=>item.text())).toEqual(['上架产品目录'])})
   it('opens partner products independently and keeps samples under workbench',async()=>{const {wrapper,router}=await start(['*'],'/partner-products');expect(wrapper.get('.sidebar__group.is-active-group .sidebar__group-label').text()).toBe('合作产品');expect(wrapper.get('.sidebar__item.is-active').text()).toBe('供应商产品目录');await router.push('/samples?id=11');await flushPromises();expect(wrapper.get('.sidebar__group.is-active-group .sidebar__group-label').text()).toBe('工作台');expect(wrapper.get('.sidebar__item.is-active').text()).toBe('样品管理')})
 
   it('keeps model and new product research as parallel groups and highlights the detail URL', async () => {
@@ -120,13 +130,13 @@ describe('mold ledger navigation', () => {
     const {wrapper}=await start(['*'],'/projects')
     const active=wrapper.get('.sidebar__group.is-active-group')
     expect(active.get('.sidebar__group-label').text()).toBe('工作台')
-    expect(active.findAll('.sidebar__item').map(i=>i.text())).toEqual(['首页总览','我的待办','样品管理','项目中心'])
+    expect(active.findAll('.sidebar__item').map(i=>i.text())).toEqual(['首页总览','我的待办','系统通知','样品管理','项目中心'])
     expect(active.get('.sidebar__item.is-active').text()).toBe('项目中心')
   })
   it('replaces only the customer-sales menu with supplier execution and retains deep-link highlighting',async()=>{
     const {wrapper,router}=await start(['partner:view'],'/partner-fulfilments')
     expect(wrapper.get('.sidebar__group.is-active-group .sidebar__group-label').text()).toBe('合作产品')
-    expect(wrapper.findAll('.sidebar__group.is-active-group .sidebar__item').map(i=>i.text())).toEqual(['供应商产品目录','选品目录','样品管理','上架产品目录','委外与交付'])
+    expect(wrapper.findAll('.sidebar__group.is-active-group .sidebar__item').map(i=>i.text())).toEqual(['供应商产品目录','选品目录','样品管理','上架产品目录','合作规格模板','委外与交付'])
     await router.push('/partner-selections?id=19');await flushPromises()
     expect(wrapper.get('.sidebar__group.is-active-group .sidebar__group-label').text()).toBe('合作产品')
     expect(wrapper.get('.sidebar__item.is-active').text()).toBe('选品目录')
@@ -187,17 +197,33 @@ describe('mold ledger navigation', () => {
     expect(wrapper.get('.sidebar__item.is-active').text()).toBe('产品平台与型号')
   })
   it('shows mold applications only when both the feature and collaboration visibility are granted',async()=>{
-    vi.mocked(getMoldApplicationConfig).mockResolvedValue({enabled:true});
-    const {wrapper:shown,router}=await start(['collaboration:view'],'/market-data');expect(shown.text()).toContain('开模申请');await shown.findAll('.sidebar__item').find(b=>b.text()==='开模申请')!.trigger('click');await flushPromises();expect(router.currentRoute.value.path).toBe('/market-watch');expect(shown.findAll('.sidebar__item').map(b=>b.text()).slice(0,3)).toEqual(['开模申请','开模申请进度','累计产量']);await shown.findAll('.sidebar__item').find(b=>b.text()==='开模申请进度')!.trigger('click');await flushPromises();expect(router.currentRoute.value.path).toBe('/mold-applications');shown.unmount();
-    const {wrapper:hidden}=await start(['product:view'],'/files');expect(hidden.text()).not.toContain('开模申请');hidden.unmount();
-    vi.mocked(getMoldApplicationConfig).mockResolvedValue({enabled:false});const {wrapper:disabled}=await start(['collaboration:view'],'/market-data');expect(disabled.text()).not.toContain('开模申请');
+    vi.mocked(getMoldApplicationConfig).mockResolvedValue({enabled:true})
+    const {wrapper:shown,router}=await start(['collaboration:view'],'/production-totals')
+    const model=shown.get('.sidebar__group.is-active-group')
+    const items=model.findAll('.sidebar__item')
+    expect(items.map(item=>item.text())).toEqual(['手机市场观察','开模申请','开模申请进度','累计产量'])
+    await items.find(item=>item.text()==='开模申请')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/mold-application-create')
+    await model.findAll('.sidebar__item').find(item=>item.text()==='开模申请进度')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/mold-applications')
+    shown.unmount()
+
+    const {wrapper:hidden}=await start(['product:view'],'/files')
+    expect(hidden.findAll('.sidebar__group-label').map(label=>label.text())).not.toContain('型号研发')
+    hidden.unmount()
+
+    vi.mocked(getMoldApplicationConfig).mockResolvedValue({enabled:false})
+    const {wrapper:disabled}=await start(['collaboration:view'],'/production-totals')
+    expect(disabled.get('.sidebar__group.is-active-group').findAll('.sidebar__item').map(item=>item.text())).toEqual(['累计产量'])
   })
   it('shows Mexico arrival accounts the shared samples item under workbench without domestic menus',async()=>{
     vi.mocked(getMoldApplicationConfig).mockClear()
     const permissions=['pilot:tasks','task:arrival','task:acceptance','file:read']
     const {wrapper,router}=await start(permissions,'/pilot/tasks','mexico')
     const workbench=wrapper.findAll('.sidebar__group').find(group=>group.get('.sidebar__group-label').text()==='工作台')!
-    expect(workbench.findAll('.sidebar__item').map(item=>item.text())).toEqual(['我的待办','样品管理'])
+    expect(workbench.findAll('.sidebar__item').map(item=>item.text())).toEqual(['我的待办','系统通知','样品管理'])
     await workbench.findAll('.sidebar__item').find(item=>item.text()==='样品管理')!.trigger('click');await flushPromises()
     expect(router.currentRoute.value.path).toBe('/samples');expect(wrapper.get('.sidebar__item.is-active').text()).toBe('样品管理')
     for(const text of ['合作产品','供应商产品目录','选品目录','项目中心','成本报价','新品研发','型号研发'])expect(wrapper.text()).not.toContain(text)

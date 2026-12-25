@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yuewei.plm.infrastructure.http.SafeHttpTransport;
 import com.yuewei.plm.module.integration.dingtalk.service.DingTalkAccessTokenService;
+import com.yuewei.plm.module.integration.dingtalk.config.DingTalkIntegrationProperties;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
@@ -15,8 +16,9 @@ import org.springframework.stereotype.Component;
 public class MoldDingTalkClient {
     private final DingTalkAccessTokenService tokens;
     private final ObjectMapper json;
+    private final DingTalkIntegrationProperties properties;
     private final HttpClient http=SafeHttpTransport.client();
-    public MoldDingTalkClient(DingTalkAccessTokenService tokens,ObjectMapper json){this.tokens=tokens;this.json=json;}
+    public MoldDingTalkClient(DingTalkAccessTokenService tokens,ObjectMapper json,DingTalkIntegrationProperties properties){this.tokens=tokens;this.json=json;this.properties=properties;}
     public static class RemoteFailure extends RuntimeException {
         public final boolean uncertain;
         public RemoteFailure(boolean uncertain,String message){super(message);this.uncertain=uncertain;}
@@ -64,6 +66,46 @@ public class MoldDingTalkClient {
     public JsonNode legacyWrite(String path,Object payload){return call("https://oapi.dingtalk.com"+path,payload,true,true);}
     public JsonNode modern(String path,Object payload){return call("https://api.dingtalk.com"+path,payload,false,false);}
     public JsonNode modernWrite(String path,Object payload){return call("https://api.dingtalk.com"+path,payload,false,true);}
+    public void sendWorkNotification(String userId,String title,String message) {
+        String recipient=Objects.toString(userId,"").trim();
+        if(recipient.isBlank())throw new RemoteFailure(false,"审批人未绑定钉钉用户，无法发送个人工作通知");
+        long agentId;
+        try{agentId=Long.parseLong(Objects.toString(properties.getAgentId(),"").trim());}
+        catch(NumberFormatException invalid){throw new RemoteFailure(false,"PLM 钉钉应用未配置有效的 AgentId");}
+        var result=legacyWrite("/topapi/message/corpconversation/asyncsend_v2",Map.of(
+                "agent_id",agentId,"userid_list",recipient,"to_all_user",false,
+                "msg",Map.of("msgtype","markdown","markdown",Map.of(
+                        "title",Objects.toString(title,"PLM 开模审批通知"),
+                        "text",Objects.toString(message,"")))));
+        if(result.path("task_id").asText("").isBlank())throw new RemoteFailure(true,"钉钉未返回个人工作通知任务编号，请核对发送结果");
+    }
+    public void sendRobotNotification(String webhook,String title,String message) {
+        URI endpoint;
+        try{endpoint=URI.create(Objects.toString(webhook,"").trim());}
+        catch(IllegalArgumentException invalid){throw new RemoteFailure(false,"钉钉群机器人地址无效");}
+        if(!"https".equalsIgnoreCase(endpoint.getScheme())||!"oapi.dingtalk.com".equalsIgnoreCase(endpoint.getHost())
+                ||!"/robot/send".equals(endpoint.getPath())||endpoint.getRawQuery()==null
+                ||!endpoint.getRawQuery().matches("(?s).*\\baccess_token=[^&\\s]+.*")
+                ||endpoint.getUserInfo()!=null||endpoint.getFragment()!=null)
+            throw new RemoteFailure(false,"钉钉群机器人地址必须是官方 HTTPS 机器人地址");
+        try {
+            byte[] body=json.writeValueAsBytes(Map.of("msgtype","markdown","markdown",Map.of(
+                    "title",Objects.toString(title,"PLM 开模审批通知"),"text",Objects.toString(message,""))));
+            var request=HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(10))
+                    .header("Content-Type","application/json").header("Accept","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+            var response=http.send(request,SafeHttpTransport.boundedBody(1024*1024));
+            JsonNode result;
+            try{result=json.readTree(response.body());}
+            catch(Exception invalid){int status=response.statusCode();throw new RemoteFailure(status>=500||status>=200&&status<300,"钉钉群机器人返回无效响应");}
+            if(response.statusCode()<200||response.statusCode()>=300)
+                throw new RemoteFailure(response.statusCode()>=500,
+                        "钉钉群机器人请求失败（HTTP "+response.statusCode()+"）");
+            if(result.path("errcode").asInt(-1)!=0)
+                throw new RemoteFailure(false,result.path("errmsg").asText("钉钉群机器人拒绝通知"));
+        }catch(RemoteFailure failure){throw failure;}
+        catch(Exception failure){if(failure instanceof InterruptedException)Thread.currentThread().interrupt();throw new RemoteFailure(true,"钉钉群通知未确认，请核对发送结果后重试");}
+    }
     public String approvalFileDownloadUrl(String instanceId,String fileId) {
         var response=modern("/v1.0/workflow/processInstances/spaces/files/urls/download",Map.of("processInstanceId",instanceId,"fileId",fileId));
         var result=response.path("result");String address=MoldApplicationForms.text(result.path("downloadUri"));

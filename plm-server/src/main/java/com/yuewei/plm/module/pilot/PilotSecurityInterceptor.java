@@ -214,6 +214,14 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   if(read&&path.equals("/api/v1/file-center/photo-albums")){access.requireDomesticView();access.requirePermission("file:read");return true;}
   if(path.startsWith("/api/v1/file-center/documents")||Set.of("/api/v1/file-center/reference-options","/api/v1/file-center/reference-options/page","/api/v1/file-center/reference-options/phones").contains(path)||path.equals("/api/v1/file-center/project-nodes")){access.requireDomesticView();access.requirePermission(read?"file:read":"documents:write");return true;}
   if(path.startsWith("/api/v1/pilot/tasks")){access.requirePermission("pilot:tasks");return true;}
+  if(path.equals("/api/v1/notifications")||path.matches("/api/v1/notifications/[0-9]+/read"))return true;
+  if(path.equals("/api/v1/system/notifications/settings")
+      ||path.equals("/api/v1/system/notifications/dingtalk/test-private")
+      ||path.matches("/api/v1/system/notifications/dingtalk/groups/[0-9]+/test")
+      ||path.equals("/api/v1/system/notifications/deliveries")
+      ||path.matches("/api/v1/system/notifications/deliveries/[0-9]+/retry")){
+   access.requireAdministrator();return true;
+  }
   if(path.startsWith("/api/v1/pilot/")||path.startsWith("/api/v1/system/")){access.requireAdministrator();return true;}
   if(access.isExternal()){
    for(var rule:OBJECTS){var m=rule.path().matcher(path);if(m.matches()&&rule.type().equals("file")&&read){access.requireFile(Long.parseLong(m.group(1)));return true;}}

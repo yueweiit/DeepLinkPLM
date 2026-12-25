@@ -20,6 +20,7 @@ import com.yuewei.plm.module.collaboration.MoldScheduleSheetController;
 import com.yuewei.plm.module.collaboration.MoldScheduleSheetSync;
 import com.yuewei.plm.module.project.development.ProductDevelopmentController;
 import com.yuewei.plm.module.project.development.ProductDevelopmentService;
+import com.yuewei.plm.module.project.development.ResearchFlowTemplateService;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.*;
@@ -490,7 +491,7 @@ class RolePermissionPostgresTest {
             access.requireProduct(call.getArgument(0));
             return Map.of("ready",true);
         });
-        var mvc=api(new ProductDevelopmentController(null,development,null,null));
+        var mvc=api(new ProductDevelopmentController(null,development,null,null,mock(ResearchFlowTemplateService.class)));
         login(3);
         String draft="""
             {"profile":{"productName":"项目十","targetCost":15.50},"plan":{}}
@@ -516,7 +517,7 @@ class RolePermissionPostgresTest {
                 "targetCost",16,"workflow",Map.of("profileDraft",Map.of("targetCost",17,"currency","CNY","costUnit","每件"),
                     "engineeringBasis",Map.of("quoteAmount",99)));
         });
-        var mvc=api(new ProductDevelopmentController(null,development,null,null));
+        var mvc=api(new ProductDevelopmentController(null,development,null,null,mock(ResearchFlowTemplateService.class)));
         login(3);
         mvc.perform(get("/api/v1/product-research/10"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.targetCost").value(16))

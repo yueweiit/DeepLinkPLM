@@ -54,7 +54,10 @@ logging:
     com.yuewei.plm: ${LOG_LEVEL:info}
 
 app:
+  notifications:
+    encryption-key: ${APP_NOTIFICATION_ENCRYPTION_KEY:}
   mold-approval:
+    # Used for configured ERP and CRM SKU actions. PLM approval notifications use the PLM DingTalk integration below.
     connector-url: ${PLM_APPROVAL_CONNECTOR_URL:}
   security:
     enabled: ${APP_SECURITY_ENABLED:true}

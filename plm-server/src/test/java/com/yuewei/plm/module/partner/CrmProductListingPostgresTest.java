@@ -49,30 +49,43 @@ class CrmProductListingPostgresTest {
           create table plm_partner_event(record_id bigint,action text,data jsonb,request_id text,created_by text,actor_id bigint,unique(record_id,request_id));
           create table plm_attachment(attachment_id bigint primary key,version_no text,checksum text,content_type text,deleted_flag int default 0,storage_key text);
           create table plm_partner_file(record_id bigint,attachment_id bigint,purpose text);
-          create table plm_phone_brand(id bigint primary key,status text);
-          create table plm_code_item(code_item_id bigint primary key,code_value text,deleted_flag int default 0);
+          create table plm_phone_brand(id bigint primary key,status text,name text,source_snapshot jsonb default '{}');
+          create table plm_code_item(code_item_id bigint primary key,code_value text,code_type text,code_name text,code_name_zh text,deleted_flag int default 0);
           create table plm_phone_model_member(id bigint primary key,brand_id bigint,model_name text,code_item_id bigint,status text);
+          create table plm_supplier_color(color_id bigint primary key,supplier_code text,name text,status text,data jsonb);
           insert into plm_attachment values(81,'V1','image-hash','image/png',0,'partner/photo.png');
           insert into plm_partner_file values(88,81,'photo');
-          insert into plm_phone_brand values(1,'enabled');
-          insert into plm_code_item values(1,'0185',0);
+          insert into plm_phone_brand(id,status,name) values(1,'enabled','QA');
+          insert into plm_code_item(code_item_id,code_value,code_type,code_name,code_name_zh)
+              values(1,'0185','phone_model','QA Phone','真实手机'),(2,'01','color','Negro','黑色'),(3,'02','color','Azul','蓝色');
           insert into plm_phone_model_member values(18,1,'真实手机',1,'enabled');
+          insert into plm_supplier_color values
+              (5,'S','黑色','active','{"standardColorId":2,"nameEn":"Black","nameEs":"Negro"}'),
+              (6,'S','蓝色','active','{"standardColorId":3,"nameEn":"Blue","nameEs":"Azul"}');
           insert into plm_product(product_id,product_code,product_name,phone_model_member_id,phone_model_code,color,color_code) values(101,'NBA4030018501','真实 SKU',18,'0185','黑色','01'),(102,'NBA4030018502','第二 SKU',18,'0185','蓝色','02');
           insert into plm_partner_record(record_id,kind,code,name,status) values(71,'product','PP-71','商品','draft'),(88,'listing','LS-88','商品','not_connected'),(89,'listing','LS-89','第二条','not_connected'),(99,'inspection','QC-99','质检','signed');
           update plm_partner_record set parent_record_id=71,supplier_code='S' where kind='listing';
           update plm_partner_record set data='{"basisHash":"qc-hash","referenceSample":{},"resultSnapshot":{"scope":[]}}' where record_id=99;
           """);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V20261112_1100__crm_partner_listing_push.sql"),
-                new ClassPathResource("db/migration/V20261215_1010__crm_partner_listing_photo_tokens.sql")).execute(ds);
-        var specs=List.of(Map.of("id",1L,"name","第一规格","internalSkuId",101L,"phoneModelIds",List.of(18)),Map.of("id",2L,"name","第二规格","internalSkuId",102L,"phoneModelIds",List.of(18)));
+                new ClassPathResource("db/migration/V20261215_1010__crm_partner_listing_photo_tokens.sql"),
+                new ClassPathResource("db/migration/V20261223_1010__crm_partner_listing_by_spec.sql"),
+                new ClassPathResource("db/migration/V20261224_1000__partner_dynamic_catalog.sql")).execute(ds);
+        jdbc.update("insert into plm_partner_catalog_template(template_id,supplier_code,revision,name_zh) values('template-1','S',1,'QA 合作规格模板')");
+        var specs=List.of(
+                Map.of("id",1L,"name","第一规格","internalSkuId",101L,"phoneModelIds",List.of(18),"colorId",5L),
+                Map.of("id",2L,"name","第二规格","internalSkuId",102L,"phoneModelIds",List.of(18),"colorId",6L));
         jdbc.update("update plm_partner_record set data=?::jsonb where record_id=71",encode(json,Map.of("specs",specs)));
         for(var spec:specs)jdbc.update("insert into plm_partner_spec(spec_id,record_id,code,data,deleted_flag) values(?,71,null,?::jsonb,0)",spec.get("id"),encode(json,spec));
         var evidence=List.of(Map.of("specId",1,"inspectionId",99,"inspectionHash","qc-hash"),Map.of("specId",2,"inspectionId",99,"inspectionHash","qc-hash"));
-        var basis=Map.of("name","商品","introduction","真实介绍","photos",List.of(Map.of("id",81,"version","V1")),"specs",evidence);
+        var basis=Map.of("name","商品","introduction","真实介绍",
+                "nameEn","Product","nameEs","Producto","descriptionEn","Product description","descriptionEs","Descripción del producto",
+                "photos",List.of(Map.of("id",81,"version","V1")),"specs",evidence);
         jdbc.update("update plm_partner_record set data=?::jsonb where kind='listing'",encode(json,Map.of("productId",71,"basis",basis,"basisHash",PartnerQualityRules.digest(json,basis),"supplierCode","S","catalogStyleId",1)));
         access=mock(PilotAccessService.class);when(access.actorId()).thenReturn(14L);when(access.actor()).thenReturn(new CurrentUser(14L,"qa","QA",false));when(access.hasPermission(anyString())).thenReturn(true);
         audit=mock(OperationLogService.class);store=new PartnerStore(jdbc,json,access,audit);listings=mock(PartnerListingService.class);
-        factory=new PartnerCrmListingSnapshotFactory(store,listings,jdbc,json,access);
+        var templates=new PartnerCatalogTemplateService(jdbc,json,access);
+        factory=new PartnerCrmListingSnapshotFactory(store,listings,jdbc,json,access,templates);
         catalogProperties = new CrmCatalogProperties();
         catalogProperties.setEnabled(true);
         config = new CrmProductListingProperties();
@@ -135,13 +148,17 @@ class CrmProductListingPostgresTest {
     @Test void listingSnapshotCarriesTheSupplierAndStableStyleNumberForPartnerCodeGroups() {
         var snapshot=app.options(88);
         assertThat(map(snapshot.get("product"))).containsEntry("supplierShortCode","XD").containsEntry("supplierStyleNumber","001");
-        assertThat(maps(snapshot.get("skus"))).hasSize(2).allSatisfy(sku->assertThat(sku)
-                .containsEntry("supplierShortCode","XD").containsEntry("supplierStyleNumber","001"));
+        var skus=maps(snapshot.get("skus"));
+        assertThat(skus).hasSize(2).allSatisfy(sku->assertThat(sku)
+                .containsEntry("supplierShortCode","XD").containsEntry("supplierStyleNumber","001").containsEntry("eligible",true));
+        assertThat(skus).extracting(sku->sku.get("itemCode")).containsExactly("XD001018501","XD001018502");
     }
     @Test void staleVersionAndForeignSkuAreRejectedBeforeCreatingTasks() {
         var stale=Map.<String,Object>of("listingId",88,"snapshotVersion",version,"internalSkuIds",List.of(101L));jdbc.update("update plm_product set master_data_version=2 where product_id=101");
         assertThatThrownBy(()->tx.execute(s->app.submit("request-123",List.of(stale)))).hasMessageContaining("已变化");
-        assertThatThrownBy(()->tx.execute(s->app.submit("request-123",List.of(item(88,List.of(999L)))))).hasMessageContaining("不属于");assertThat(jdbc.queryForObject("select count(*) from plm_crm_listing_task",Long.class)).isZero();
+        var foreignSpec=Map.<String,Object>of("listingId",88,"snapshotVersion",text(app.options(88).get("snapshotVersion")),"specIds",List.of(999L));
+        assertThatThrownBy(()->tx.execute(s->app.submit("request-123",List.of(foreignSpec)))).hasMessageContaining("不属于");
+        assertThat(jdbc.queryForObject("select count(*) from plm_crm_listing_task",Long.class)).isZero();
     }
     @Test void unmappedInactiveDeletedOrMismatchedSkuCannotBeSelected() {
         for(String sql:List.of("update plm_product set master_data_status='inactive' where product_id=101","update plm_product set deleted_flag=1 where product_id=101","update plm_product set phone_model_code='9999' where product_id=101")) {
@@ -194,36 +211,36 @@ class CrmProductListingPostgresTest {
     @Test void publishesOnlyTheSelectedSkuAfterTheShopReceiptAndCanAppendAnotherSku() {
         var publication = new CrmListingPublication(null,"template-1",1,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
                 new CrmListingPublication.Sales(false,false,List.of("NO_PRINT")),
-                Map.of(101L,new CrmListingPublication.Sku(new BigDecimal("55.25"),null,null,null,Map.of("length","12"))));
+                Map.of(1L,new CrmListingPublication.Sku(new BigDecimal("55.25"),null,null,null,Map.of("length","12"))));
         var selected = new LinkedHashMap<>(item(88,List.of(101L)));
         selected.put("publication",publication);
         long task = number(((List<?>)tx.execute(s->app.submit("publish-123",List.of(selected))).get("taskIds")).get(0));
         var delivery = new CrmProductListingClient.Delivery(task,71);
         when(client.publish(eq(delivery),anyMap(),anyList(),eq(publication),eq("")))
                 .thenReturn(new CrmProductListingClient.PublicationReceipt("crm-product-1",
-                        Map.of(101L,new CrmProductListingClient.SkuReceipt("crm-sku-101",false,"XD001121801"))));
+                        Map.of(1L,new CrmProductListingClient.SkuReceipt("crm-sku-101",false,"XD001018501"))));
         when(client.publish(eq(delivery),anyMap(),anyList(),eq(publication),eq("crm-product-1")))
                 .thenReturn(new CrmProductListingClient.PublicationReceipt("crm-product-1",
-                        Map.of(101L,new CrmProductListingClient.SkuReceipt("crm-sku-101",true,"XD001121801"))));
+                        Map.of(1L,new CrmProductListingClient.SkuReceipt("crm-sku-101",true,"XD001018501"))));
 
         worker.tick();
         assertThat(state(task)).isEqualTo("pending");
-        assertThat(jdbc.queryForObject("select code from plm_partner_spec where spec_id=1",String.class)).isEqualTo("XD001121801");
+        assertThat(jdbc.queryForObject("select code from plm_partner_spec where spec_id=1",String.class)).isEqualTo("XD001018501");
         assertThat(jdbc.queryForList("select spec.value->>'code' from plm_partner_record, jsonb_array_elements(data->'specs') as spec(value) where record_id=71",String.class))
-                .contains("XD001121801");
+                .contains("XD001018501");
         assertThat(jdbc.queryForObject("select status from plm_partner_record where record_id=88",String.class)).isEqualTo("not_connected");
         assertThat(maps(app.sync(88).get("skus"))).singleElement().satisfies(row->assertThat(row).containsEntry("listingStatus","listing"));
         due(task);
         worker.tick();
         assertThat(state(task)).isEqualTo("synced");
-        assertThat(jdbc.queryForObject("select code from plm_partner_spec where spec_id=1",String.class)).isEqualTo("XD001121801");
+        assertThat(jdbc.queryForObject("select code from plm_partner_spec where spec_id=1",String.class)).isEqualTo("XD001018501");
         assertThat(jdbc.queryForObject("select status from plm_partner_record where record_id=88",String.class)).isEqualTo("listed");
         assertThat(maps(app.sync(88).get("skus"))).singleElement().satisfies(row->assertThat(row).containsEntry("listingStatus","listed"));
-        assertThat(phoneIds(app.options(88).get("publishedSkuIds"))).containsExactly(101L);
+        assertThat(phoneIds(app.options(88).get("publishedSpecIds"))).containsExactly(1L);
 
         var additional = new LinkedHashMap<>(item(88,List.of(102L)));
         additional.put("publication",new CrmListingPublication(null,"template-1",1,"EXTERNAL_PURCHASE",false,List.of(),List.of(),
-                publication.sales(),Map.of(102L,new CrmListingPublication.Sku(BigDecimal.TEN,null,null,null,Map.of("length","13")))));
+                publication.sales(),Map.of(2L,new CrmListingPublication.Sku(BigDecimal.TEN,null,null,null,Map.of("length","13")))));
         var queued=tx.execute(s->app.submit("publish-456",List.of(additional)));
         assertThat(queued).containsEntry("status","pending");
         verify(client,never()).upsertProduct(any(),anyMap());
@@ -233,7 +250,7 @@ class CrmProductListingPostgresTest {
     @Test void reportsTheCrmReceiptForReviewWhenTheListingChangesDuringPublication() {
         var publication = new CrmListingPublication(null, "template-1", 1, "EXTERNAL_PURCHASE", false,
                 List.of(), List.of(), new CrmListingPublication.Sales(false, false, List.of("NO_PRINT")),
-                Map.of(101L, new CrmListingPublication.Sku(BigDecimal.TEN, null, null, null, Map.of())));
+                Map.of(1L, new CrmListingPublication.Sku(BigDecimal.TEN, null, null, null, Map.of())));
         var selected = new LinkedHashMap<>(item(88, List.of(101L)));
         selected.put("publication", publication);
         var submitted = tx.execute(s -> app.submit("publish-race", List.of(selected)));
@@ -242,7 +259,7 @@ class CrmProductListingPostgresTest {
                 .thenAnswer(call -> {
                     jdbc.update("update plm_partner_record set version=version+1 where record_id=88");
                     return new CrmProductListingClient.PublicationReceipt("crm-product-1",
-                            Map.of(101L, new CrmProductListingClient.SkuReceipt("crm-sku-101", true)));
+                            Map.of(1L, new CrmProductListingClient.SkuReceipt("crm-sku-101", true)));
                 });
 
         worker.tick();
