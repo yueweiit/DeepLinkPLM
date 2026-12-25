@@ -94,7 +94,8 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
                     throw new DeliveryException(false, "CRM 商品已经调整启用状态，请重新核对上架资料");
                 }
                 var retryTarget = publication == null ? null : target(externalId, prior, null);
-                var retryOrder = publication == null ? List.<String>of()
+                boolean dynamicRetry = publication != null && "PLM_DYNAMIC".equalsIgnoreCase(text(publication.catalogMode()));
+                var retryOrder = publication == null || dynamicRetry ? List.<String>of()
                         : validatePartnerCodeTemplate(publicationTemplate(retryTarget, publication), publication);
                 var receipt = publicationReceipt(prior, externalId, previouslyAcceptedProductId, skus, publication,
                         retryOrder);
@@ -107,8 +108,10 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             }
 
             var target = target(externalId, prior, publication.target());
-            var template = publicationTemplate(target, publication);
-            var codeGroupOrder = validatePartnerCodeTemplate(template, publication);
+            boolean dynamic = "PLM_DYNAMIC".equalsIgnoreCase(text(publication.catalogMode()));
+            var template = dynamic ? json.valueToTree(publication.templateDefinition() == null ? Map.of() : publication.templateDefinition())
+                    : publicationTemplate(target, publication);
+            var codeGroupOrder = dynamic ? List.<String>of() : validatePartnerCodeTemplate(template, publication);
             var command = publicationCommand(delivery, product, publication, target, template);
             var rows = command.putArray("skus");
             Map<String, CrmCatalogClient.ColorTranslations> namedColors = null;
@@ -120,7 +123,7 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             var selectedCodes = new HashSet<String>();
             for (var sku : skus) {
                 var input = publication.skus().get(localSkuKey(sku));
-                String partnerCode = expectedPartnerCode(input, codeGroupOrder);
+                String partnerCode = dynamic ? text(input == null ? "" : input.itemCode()) : expectedPartnerCode(input, codeGroupOrder);
                 String code = partnerCode.isBlank() ? text(sku.get("skuCode")) : partnerCode;
                 if (!selectedCodes.add(code.toUpperCase(Locale.ROOT))) {
                     throw new DeliveryException(false, "本次选择生成了重复货号 " + code + "，请核对合作款式、手机型号和颜色");
@@ -133,9 +136,9 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
                 }
                 if (saved != null) {
                     existingSkuIds.add(saved.path("id").asText());
-                    if (row.path("codeGroupValues").isMissingNode()) row.remove("itemCode");
+                    if (!dynamic && row.path("codeGroupValues").isMissingNode()) row.remove("itemCode");
                     row.remove(List.of("productName", "phoneModelId", "phoneBrandId", "colorCode", "colorNameZh"));
-                } else if (!combo && row.path("colorCode").asText().matches("[0-9]{2}")) {
+                } else if (!dynamic && !combo && row.path("colorCode").asText().matches("[0-9]{2}")) {
                     if (namedColors == null) namedColors = crm.colorTranslationsByCode();
                     addColorTranslations(row, row.path("colorCode").asText(), namedColors);
                 }
@@ -244,13 +247,24 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             throw new DeliveryException(false, "请先在 CRM 配好商品套餐，再绑定该商品上架");
         }
         var request = command(externalProductId(delivery)).put("action", "PUBLISH").put("hasVersion", input.hasVersion());
-        if (target == null || target.series().path("mainImage").asText().isBlank()) {
-            var images = photos.urls(delivery.taskId(), maps(product.get("photos")));
-            request.put("mainImage", images.get(0)).put("images", String.join(",", images));
+        var images = photos.urls(delivery.taskId(), maps(product.get("photos")));
+        request.put("mainImage", images.get(0)).put("images", String.join(",", images));
+        if (target == null || input.updateProductTranslations()) {
+            request.put("name", text(product.get("name")))
+                    .put("seriesNameEn", text(product.get("nameEn")))
+                    .put("seriesNameEs", text(product.get("nameEs")))
+                    .put("descriptionZh", text(product.getOrDefault("descriptionZh", product.get("introduction"))))
+                    .put("descriptionEn", text(product.get("descriptionEn")))
+                    .put("descriptionEs", text(product.get("descriptionEs")));
         }
-        if (target == null) request.put("name", text(product.get("name"))).put("descriptionZh", text(product.get("introduction")));
         var catalog = request.putObject("catalog").put("source", input.source());
-        if (target == null) catalog.put("templateId", input.templateId()).put("templateRevision", input.templateRevision());
+        if ("PLM_DYNAMIC".equalsIgnoreCase(text(input.catalogMode()))) {
+            catalog.put("mode", "PLM_DYNAMIC").put("templateOrigin", "PLM").put("codeGeneration", "PLM_SUPPLIED")
+                    .put("plmTemplateId", text(input.templateId())).put("plmTemplateRevision", input.templateRevision())
+                    .put("templateHash", text(input.templateHash()));
+            catalog.set("templateDefinition", json.valueToTree(input.templateDefinition() == null ? Map.of() : input.templateDefinition()));
+            catalog.set("codingRule", json.valueToTree(input.codingRule() == null ? Map.of() : input.codingRule()));
+        } else if (target == null) catalog.put("templateId", input.templateId()).put("templateRevision", input.templateRevision());
         catalog.set("supplierIds", json.valueToTree(input.supplierIds()));
         catalog.set("tagIds", json.valueToTree(input.tagIds()));
         var sales = catalog.putObject("sales").put("mold", input.sales().mold())
@@ -363,7 +377,9 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         var row = json.createObjectNode().put("externalSkuId", externalSkuId(sku))
                 .put("status", "ACTIVE").put("productName", text(sku.get("skuName")));
         boolean generatedPartnerCode=input.codeGroupValues()!=null&&!input.codeGroupValues().isEmpty();
-        row.put("itemCode",generatedPartnerCode?"":itemCode);
+        boolean dynamic = template.path("mode").asText("").equals("PLM_DYNAMIC") || input.itemCode() != null && !input.itemCode().isBlank();
+        if (dynamic && text(input.itemCode()).isBlank()) throw new DeliveryException(false, "PLM 动态模式缺少完整货号 " + itemCode);
+        row.put("itemCode", dynamic ? text(input.itemCode()) : generatedPartnerCode ? "" : itemCode);
         if (input.basePrice() != null) row.put("basePrice", input.basePrice());
         if (input.moldStatus() != null) row.put("moldStatus", input.moldStatus());
         if (!text(input.version()).isEmpty()) row.put("version", text(input.version()));
@@ -379,7 +395,10 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         var allowed = new HashSet<String>();
         for (var field : template.path("fields")) {
             String key = field.path("id").asText();
-            if ("PHONE_BRAND".equals(field.path("valueSource").asText())) continue;
+            // The legacy phone template carries the brand through phoneBrandId.  A
+            // PLM-owned dynamic template may define brand as a real generic field,
+            // so keep it in specValues for that mode.
+            if (phone && "PHONE_BRAND".equals(field.path("valueSource").asText())) continue;
             if (phone && PHONE_FIELDS.contains(key)) {
                 if (("comboName".equals(key) || "version".equals(key)) && field.path("required").asBoolean()
                         && row.path(key).asText().isBlank()) throw missingSpec(itemCode, field);
@@ -393,6 +412,9 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         }
         if (!allowed.containsAll(input.specValues().keySet())) {
             throw new DeliveryException(false, "SKU " + itemCode + " 的规格字段与所选模板不一致");
+        }
+        if (input.specValueLabels() != null && !input.specValueLabels().isEmpty()) {
+            row.set("specValueLabels", json.valueToTree(input.specValueLabels()));
         }
         if(generatedPartnerCode) {
             var codeGroups=row.putObject("codeGroupValues");
@@ -413,10 +435,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
         String code = suppliedCode.isBlank() ? expectedPartnerCode(row.path("codeGroupValues"), codeGroupOrder) : suppliedCode;
         String external = row.path("externalSkuId").asText();
         boolean generatedPartnerCode = row.path("codeGroupValues").isObject()&&!row.path("codeGroupValues").isEmpty();
-        var bound = skuReceipt(prior, external, code, generatedPartnerCode);
+        boolean dynamic = "PLM_DYNAMIC".equalsIgnoreCase(template.path("mode").asText("")) || !row.path("itemCode").asText("").isBlank();
+        var bound = skuReceipt(prior, external, code, generatedPartnerCode || dynamic);
         var sameCode = bound == null ? CrmOrdinarySkuIdentity.sameCode(target.skus(), code)
                 : target.skus().stream().filter(sku -> bound.crmSkuId().equals(sku.path("id").asText())
-                && (generatedPartnerCode || code.equalsIgnoreCase(sku.path("itemCode").asText().strip()))).toList();
+                && (generatedPartnerCode || dynamic || code.equalsIgnoreCase(sku.path("itemCode").asText().strip()))).toList();
         if (bound != null && sameCode.isEmpty()) throw new DeliveryException(false, "CRM 已绑定 SKU 不再属于该商品，请核对");
         if (sameCode.isEmpty()) return null;
         if (sameCode.size() != 1) throw new DeliveryException(false, "CRM 同码 SKU 有多条记录，请人工核对 " + code);
@@ -434,7 +457,8 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             var generatedGroups = row.path("codeGroupValues");
             sameIdentity = true;
             for (var field : template.path("fields")) {
-                if ("PHONE_BRAND".equals(field.path("valueSource").asText())) continue;
+                if (template.path("legacyPhone").asBoolean()
+                        && "PHONE_BRAND".equals(field.path("valueSource").asText())) continue;
                 String key = field.path("id").asText();
                 if (generatedGroups.has(field.path("codeGroupId").asText())) continue;
                 if (!expected.path(key).asText("").strip().equals(actual.path(key).asText("").strip())) sameIdentity = false;
@@ -463,10 +487,15 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             if (accepted == null) throw new DeliveryException(true, "CRM 暂未返回全部 SKU 的上架回执");
             acknowledgements.put(id, accepted);
         }
-        return new PublicationReceipt(productId, acknowledgements);
+        String imageStatus=receipt.path("imageStatus").asText("").strip();
+        var imageUrls=new ArrayList<String>();if(receipt.path("imageUrls").isArray())receipt.path("imageUrls").forEach(value->imageUrls.add(value.asText("")));
+        if(publication!=null&&"PLM_DYNAMIC".equalsIgnoreCase(text(publication.catalogMode()))&&!
+                "ACCEPTED".equalsIgnoreCase(imageStatus)) throw new DeliveryException(false,"IMAGE_NOT_ACCEPTED: CRM 未确认接收商品图片");
+        return new PublicationReceipt(productId, acknowledgements, imageStatus, imageUrls);
     }
 
     private static String expectedPartnerCode(CrmListingPublication.Sku input, List<String> codeGroupOrder) {
+        if (input != null && !text(input.itemCode()).isBlank()) return text(input.itemCode()).strip().toUpperCase(Locale.ROOT);
         if(input==null||input.codeGroupValues()==null||input.codeGroupValues().isEmpty())return "";
         if (codeGroupOrder == null || codeGroupOrder.isEmpty()) {
             return input.codeGroupValues().values().stream().map(CrmListingPublication.CodeGroupValue::code)
@@ -511,7 +540,11 @@ class CrmPartnerProductListingClient implements CrmProductListingClient {
             String previousId = previous.isNull() ? "" : productId(previous, externalProductId, "");
             var images = photos.urls(delivery.taskId(), maps(product.get("photos")));
             var request = command(externalProductId).put("name", text(product.get("name")))
-                    .put("descriptionZh", text(product.get("introduction")))
+                    .put("seriesNameEn", text(product.get("nameEn")))
+                    .put("seriesNameEs", text(product.get("nameEs")))
+                    .put("descriptionZh", text(product.getOrDefault("descriptionZh", product.get("introduction"))))
+                    .put("descriptionEn", text(product.get("descriptionEn")))
+                    .put("descriptionEs", text(product.get("descriptionEs")))
                     .put("mainImage", images.get(0)).put("images", String.join(",", images));
             if (previousId.isBlank()) {
                 var template = phoneTemplate();

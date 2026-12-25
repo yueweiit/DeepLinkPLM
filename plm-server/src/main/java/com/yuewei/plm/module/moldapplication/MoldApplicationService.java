@@ -1247,6 +1247,42 @@ public class MoldApplicationService implements ApplicationRunner {
         }catch(Exception e){if(confirmedInstance!=null){repo.jdbc().update("update plm_mold_application set external_instance_id=?,status='submitted',remote_status='RUNNING',last_error='已取得审批实例，详情补拉失败，请同步核对' where application_id=?",confirmedInstance,id);return detail(id);}boolean unknown=createStarted&&(!(e instanceof MoldDingTalkClient.RemoteFailure failure)||failure.uncertain);String message=e instanceof BusinessException b?b.getMessage():e instanceof MoldDingTalkClient.RemoteFailure f?f.getMessage():"钉钉提交失败，请同步核对";
             repo.jdbc().update("update plm_mold_application set status=?,last_error=?,version_no=version_no+1 where application_id=?",unknown?"submission_unknown":"draft",message,id);throw new BusinessException(50301,message);}
     }
+    void validateInternalSubmission(long id){
+        createPermission();
+        var row=require(id,false);ownDraft(row);
+        if(!"plm".equals(row.get("sourceSystem")))throw invalid("该申请不属于 PLM 草稿，请继续使用原钉钉流程");
+        if(row.get("productLineId") instanceof Number line)access.requireProduct(line.longValue());
+        assertResearchScope(row);
+        String intent=Objects.toString(row.get("executionIntent"),"new");
+        if("reuse".equals(intent))throw invalid("沿用已有模具请由工程确认关联，不发起新的开模审批");
+        var plan=MoldEngineeringPlan.from(row);
+        if("new_set".equals(intent)&&!MoldEngineeringPlan.present(plan))throw invalid("加开一套前请补齐明确的工程规格及原制造关系");
+        var form=json.convertValue(row.get("form"),new TypeReference<Map<String,Object>>(){});
+        MoldEngineeringPlan.requireHoles(plan,form);
+        var schema=repo.schema(effectiveProcess(row));
+        var policy=submissionPolicy(row,schema);
+        String model=text(form.get("model"));
+        if(model==null)model=text(row.get("model"));
+        if(model==null)throw invalid("请填写型号");
+        if("model".equals(policy.mode())&&text(row.get("tipo"))==null)throw invalid("请填写 Tipo");
+        if(text(form.get("expectedDeliveryDate"))==null)throw invalid("请填写期望交付时间");
+        if("research".equals(policy.mode())){
+            if("new_set".equals(intent))validateSubmissionTargets(row,plan,null);
+        }else if(!"shared_existing".equals(policy.mode())){
+            validateSubmissionTargets(row,plan,(Long)row.get("targetProjectId"));
+        }
+        var files=media.internal(id);
+        var missing=missingSubmission(form,files,schema,json,Set.of("research","shared_existing").contains(policy.mode()));
+        if(!missing.isEmpty())throw invalid("送审还缺："+String.join("、",missing));
+        if(files.stream().anyMatch(file->!"downloaded".equals(file.get("download_status"))))throw invalid("所选图片或附件尚未归档完成");
+        if("model".equals(policy.mode())){
+            String generated=text(row.get("generatedCodes"));
+            if(generated==null||row.get("phoneModelId")==null||row.get("phoneCodeItemId")==null)throw invalid("请先预览并确认模具编码预留");
+            codes.requireActiveReservation(id,generated);
+        }else if("research".equals(policy.mode())&&text(row.get("generatedCodes"))!=null){
+            codes.requireActiveReservation(id,text(row.get("generatedCodes")));
+        }
+    }
     public Map<String,Object> withdraw(long id,long version,HttpServletRequest request){
         createPermission();if(!props.isWriteEnabled()||!props.getAllowedSubmitters().contains(access.actorId()))throw invalid("钉钉写入未启用");var actor=access.actor();
         var row=tx().execute(tx->{var r=require(id,true);
@@ -1798,7 +1834,7 @@ public class MoldApplicationService implements ApplicationRunner {
             select applicant_id,source_system from plm_mold_application
              where application_id=? and approval_granted
                and (source_system<>'dingtalk' or (remote_status='COMPLETED' and lower(coalesce(remote_result,'')) in ('agree','approve')))
-               and ((source_system='plm' and authorization_json->>'evidenceSource'='task' and nullif(authorization_json->>'taskId','') is not null)
+               and ((source_system='plm' and authorization_json->>'evidenceSource' in ('task','approval_node') and nullif(authorization_json->>'taskId','') is not null)
                  or (source_system='dingtalk' and dingtalk_auto_provision and dingtalk_code_request_id is not null
                      and authorization_json->>'evidenceSource' in ('task','operation')
                      and (nullif(authorization_json->>'taskId','') is not null or nullif(authorization_json->>'operationKey','') is not null)))
@@ -1816,6 +1852,42 @@ public class MoldApplicationService implements ApplicationRunner {
         finally{if(previous.isPresent())CurrentUserContext.set(previous.get());else CurrentUserContext.clear();}
     }
     private void recordProvisioningFailure(long id,Exception failure){String message=failure instanceof BusinessException?failure.getMessage():"自动建档失败，请工程核对目标后重试";repo.jdbc().update("update plm_mold_application set provisioning_status=case when mold_set_id is not null and source_snapshot_json->'researchSubmission'->>'mode'='research' then provisioning_status else 'blocked' end,provisioning_error=?,updated_at=now() where application_id=? and (mold_set_id is null or source_snapshot_json->'researchSubmission'->>'mode'='research')",message.length()>512?message.substring(0,512):message,id);}
+    public void formalizeInternalApprovalNode(long id,long approvalInstanceId,long taskId,String nodeCode,long approverUserId){
+        var task=repo.jdbc().queryForList("select t.status,i.application_id,i.status as instance_status from plm_mold_approval_task t join plm_mold_approval_instance i on i.instance_id=t.instance_id where t.task_id=? and t.instance_id=?",taskId,approvalInstanceId);
+        if(task.size()!=1||!"approved".equals(task.get(0).get("status"))||!Objects.equals(((Number)task.get(0).get("application_id")).longValue(),id))throw invalid("编码建档动作没有对应的已通过审批节点");
+        var actorRows=repo.jdbc().queryForList("select user_id,username,display_name from sys_user where user_id=? and status='active' and deleted_flag=0",approverUserId);
+        if(actorRows.size()!=1)throw invalid("审批节点操作人已停用，编码建档动作待核对");
+        var approver=actorRows.get(0);
+        var systemRows=repo.jdbc().queryForList("select user_id,username,display_name from sys_user where all_permissions=true and status='active' and deleted_flag=0 order by user_id limit 1");
+        if(systemRows.size()!=1)throw invalid("没有可用的系统工程账号，编码建档动作无法执行");
+        var system=systemRows.get(0);var previous=CurrentUserContext.get();
+        try{
+            CurrentUserContext.set(new CurrentUser(((Number)system.get("user_id")).longValue(),system.get("username").toString(),Objects.toString(system.get("display_name"),system.get("username").toString()),true));
+            tx().executeWithoutResult(status->{
+                var row=require(id,true);
+                if(!"plm".equals(row.get("sourceSystem")))throw invalid("只有 PLM 内部审批申请可以执行编码建档");
+                if(Boolean.TRUE.equals(row.get("approvalGranted")))return;
+                var proof=new LinkedHashMap<String,Object>();proof.put("evidenceSource","approval_node");proof.put("taskId",Long.toString(taskId));proof.put("approvalInstanceId",Long.toString(approvalInstanceId));proof.put("nodeCode",nodeCode);proof.put("approverUserId",Long.toString(approverUserId));proof.put("approverName",Objects.toString(approver.get("display_name"),Objects.toString(approver.get("username"),"")));proof.put("approvedAt",OffsetDateTime.now().toString());
+                repo.jdbc().update("update plm_mold_application set approval_granted=true,status='completed',remote_status='COMPLETED',remote_result='agree',approval_no=coalesce(nullif(approval_no,''),?),authorization_json=coalesce(authorization_json,'{}'::jsonb)||?::jsonb,provisioning_status=case when mold_set_id is null then 'pending' else provisioning_status end,updated_at=now(),updated_by=? where application_id=?", "PLM-"+approvalInstanceId,repo.json(proof),system.get("username"),id);
+                conversion.convertAutomatically(id);
+                repo.jdbc().update("update plm_mold_application set approval_granted=false,status='submitted',remote_status='RUNNING',remote_result=null,source_finished_at=null,updated_at=now(),updated_by=? where application_id=? and source_system='plm'",system.get("username"),id);
+                audit("MOLD_APPLICATION_INTERNAL_NODE_CODE_FORMALIZE",id,proof,null,access.actor());
+            });
+        }finally{if(previous.isPresent())CurrentUserContext.set(previous.get());else CurrentUserContext.clear();}
+    }
+    public void grantInternalApproval(long id,long approvalInstanceId,long taskId){
+        var actor=access.actor();
+        tx().executeWithoutResult(transaction->{
+            var row=require(id,true);
+            if(!"plm".equals(row.get("sourceSystem")))throw invalid("只有PLM内部审批申请可以生成系统授权");
+            var proof=Map.of("evidenceSource","approval_node","taskId",Long.toString(taskId),"approvalInstanceId",Long.toString(approvalInstanceId),
+                "approverUserId",Long.toString(actor.userId()),"approverName",actor.displayName(),"approvedAt",OffsetDateTime.now().toString());
+            repo.jdbc().update("update plm_mold_application set status='completed',remote_status='COMPLETED',remote_result='agree',approval_granted=true,source_finished_at=now(),authorization_json=coalesce(authorization_json,'{}'::jsonb)||?::jsonb,provisioning_status=case when mold_set_id is null then 'pending' else provisioning_status end,updated_at=now(),updated_by=? where application_id=?",repo.json(proof),actor.username(),id);
+        });
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()&&org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()){
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){autoProvision(id);}});
+        }else autoProvision(id);
+    }
     public Map<String,Object> resolve(long id,Resolution input,HttpServletRequest request){
         convertPermission();if(text(input.reason())==null)throw invalid("请填写工程处理原因");if(!Set.of("resume","terminate").contains(input.action()))throw invalid("处理方式无效");var actor=access.actor();return tx().execute(tx->{var row=require(id,true);if(((Number)row.get("version")).longValue()!=input.version())throw new BusinessException(40901,"申请已更新，请刷新");if(row.get("executionResolution") instanceof JsonNode resolution&&resolution.path("historicalAssociation").path("associationOnly").asBoolean())throw invalid("此申请仅补历史关联，不授予执行；新增执行须通过PLM申请");if(!"paused".equals(row.get("executionStatus")))throw invalid("只可处理暂停的申请");var proof=Map.of("action",input.action(),"reason",input.reason(),"actorId",actor.userId(),"actorName",actor.displayName(),"resolvedAt",OffsetDateTime.now().toString(),"approvalState",row.get("executionException") instanceof JsonNode exception?exception.path("key").asText():"");repo.jdbc().update("update plm_mold_application set execution_status=?,execution_resolution_json=coalesce(execution_resolution_json,'{}'::jsonb)||?::jsonb,version_no=version_no+1,updated_at=now() where application_id=?","resume".equals(input.action())?"active":"terminated",repo.json(proof),id);audit("MOLD_APPLICATION_EXECUTION_RESOLVE",id,proof,request,actor);if("resume".equals(input.action())&&row.get("moldSetId") instanceof Number moldSetId&&crmScheduleSync!=null)crmScheduleSync.enqueueCurrent(moldSetId.longValue(),"approval-execution-resumed");return detail(id);});
     }

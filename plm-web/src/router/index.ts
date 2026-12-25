@@ -54,6 +54,7 @@ const routes: RouteRecordRaw[] = [
       {path:'sample-scan',name:'SampleScan',component:()=>import('@/views/partner/samples/SampleScanPage.vue'),meta:{title:'样品扫码',breadcrumb:['样品管理','扫码']}},
       { path:'partner-selections',name:'PartnerSelections',component:()=>import('@/views/partner/selection/PartnerSelectionWorkspace.vue'),meta:{title:'选品目录',permission:'partner:view',breadcrumb:['合作产品','选品目录']} },
       { path:'partner-listings',name:'PartnerListings',component:()=>import('@/views/partner/operations/PartnerListingCatalog.vue'),meta:{title:'上架产品目录',permission:'partner:view',breadcrumb:['合作产品','上架产品目录']} },
+      { path:'partner-catalog-templates',name:'PartnerCatalogTemplates',component:()=>import('@/views/partner/PartnerCatalogTemplateManagement.vue'),meta:{title:'合作规格模板',permission:'partner:view',breadcrumb:['合作产品','合作规格模板']} },
       { path: 'partner-fulfilments', name: 'PartnerFulfilments', component: () => import('@/views/partner/operations/PartnerOperationsWorkspace.vue'), meta: { title: '委外与交付', permission: 'partner:view', breadcrumb: ['合作产品', '委外与交付'] } },
       { path: 'partner-operations/:operationKind/:operationId', name: 'PartnerOperationDetail', component: () => import('@/views/partner/operations/PartnerOperationsWorkspace.vue'), meta: { title: '业务原记录', permission: 'partner:view', breadcrumb: ['合作产品', '业务原记录'] } },
       { path: 'product-research', name: 'ProductResearch', component: () => import('@/views/project/ProductResearchPage.vue'), meta: { title: '新品研发', permission: 'project:view', breadcrumb: ['新品研发', '需求立项'] } satisfies RouteMetaConfig },
@@ -61,6 +62,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'product-research-promotions', name: 'ProductResearchPromotions', component: () => import('@/views/project/ProductBusinessPage.vue'), meta: { title: '渠道推广', permission: 'project:view', breadcrumb: ['新品研发', '渠道推广'], researchBusiness: 'promotion' } },
       { path: 'product-research-presales', name: 'ProductResearchPresales', component: () => import('@/views/project/ProductBusinessPage.vue'), meta: { title: '预售管理', permission: 'project:view', breadcrumb: ['新品研发', '预售管理'], researchBusiness: 'presale' } },
       { path:'mold-applications',name:'MoldApplications',component:()=>import('@/views/mold-applications/MoldApplicationView.vue'),meta:{title:'开模申请进度',permission:'collaboration:view',breadcrumb:['型号研发','开模申请进度']} satisfies RouteMetaConfig },
+      { path:'mold-application-create',name:'MoldApplicationCreate',component:()=>import('@/views/mold-applications/MoldApplicationCreateView.vue'),meta:{title:'开模申请',permission:'collaboration:view',breadcrumb:['型号研发','开模申请']} satisfies RouteMetaConfig },
+      { path:'approval-center/mold-workflows',name:'MoldApprovalWorkflows',component:()=>import('@/views/approval/MoldApprovalWorkflowView.vue'),meta:{title:'开模审批流程',permission:'approval:view',breadcrumb:['系统管理','流程配置','开模审批']} satisfies RouteMetaConfig },
       { path:'my-tasks',name:'MyTasks',component:()=>import('@/views/pilotdelivery/MyTasksView.vue'),meta:{title:'我的待办',permission:'pilot:tasks',breadcrumb:['工作台','我的待办']} satisfies RouteMetaConfig },
       { path:'pilot/tasks',name:'PilotMobileTasks',component:()=>import('@/views/pilot/PilotMobileTasksView.vue'),meta:{title:'手机协作任务',permission:'pilot:tasks',breadcrumb:['工作台','我的待办']} satisfies RouteMetaConfig },
       { path:'mold-schedules',name:'MoldSchedules',component:()=>import('@/views/schedule/MoldScheduleView.vue'),meta:{title:'开模时间管控',permission:'schedule:read',breadcrumb:['型号研发','开模时间管控']} satisfies RouteMetaConfig },
@@ -86,7 +89,7 @@ const routes: RouteRecordRaw[] = [
         path: 'market-watch',
         name: 'MarketWatch',
         component: () => import('@/views/market-watch/MarketWatchView.vue'),
-        meta: { title: '开模申请', permission: 'collaboration:view', breadcrumb: ['型号研发', '开模申请'] } satisfies RouteMetaConfig
+        meta: { title: '手机市场观察', permission: 'collaboration:view', breadcrumb: ['型号研发', '手机市场观察'] } satisfies RouteMetaConfig
       },
       {
         path: 'dashboard',

@@ -21,22 +21,36 @@ let searchEpoch = 0, targetEpoch = 0
 onBeforeUnmount(() => { searchEpoch++; targetEpoch++ })
 
 const source = ref<CrmListingSource>(props.linked?.catalog.source || 'EXTERNAL_PURCHASE')
-const templateId = ref('')
+const templateId = ref(props.option.plmTemplate?.id || '')
 const hasVersion = ref(props.linked?.hasVersion ?? false)
 const supplierIds = ref<string[]>([...(props.linked?.catalog.supplierIds ?? [])])
 const tagIds = ref<string[]>([...(props.linked?.catalog.tagIds ?? [])])
 const mold = ref(props.linked?.catalog.sales?.mold ?? false)
 const production = ref(props.linked?.catalog.sales?.production ?? false)
 const orderModes = ref<CrmOrderMode[]>([...(props.linked?.catalog.sales?.orderModes ?? ['NO_PRINT'])])
+const updateProductTranslations = ref(false)
 
-const templates = computed(() => props.dictionaries.filter(row => row.kind === 'SPEC_TEMPLATE' && row.active !== false))
+const dynamicTemplate = computed(() => props.option.plmTemplate ? ({
+  id: props.option.plmTemplate.id, kind: 'SPEC_TEMPLATE', name: props.option.plmTemplate.name,
+  nameEn: props.option.plmTemplate.nameEn, nameEs: props.option.plmTemplate.nameEs,
+  revision: props.option.plmTemplate.revision, active: true, codingMode: 'NONE', legacyPhone: false,
+  mode: 'PLM_DYNAMIC', templateOrigin: 'PLM', codeGeneration: 'PLM_SUPPLIED',
+  fields: props.option.plmTemplate.definition?.fields ?? [], sales: props.option.plmTemplate.sales ?? {}
+} as CrmDictionary) : undefined)
+const templates = computed(() => [...(dynamicTemplate.value ? [dynamicTemplate.value] : []), ...props.dictionaries.filter(row => row.kind === 'SPEC_TEMPLATE' && row.active !== false)])
+const dynamic = computed(() => !!props.option.plmTemplate)
 const suppliers = computed(() => props.dictionaries.filter(row => row.kind === 'SUPPLIER' && row.active !== false))
 const tagGroups = computed(() => props.dictionaries.filter(row => row.kind === 'TAG_GROUP' && row.active !== false)
   .map(group => ({ ...group, options: (group.options ?? []).filter(option => option.active !== false) })))
-const template = computed(() => mode.value === 'create' ? templates.value.find(row => row.id === templateId.value) : target.value?.catalog.template)
+const template = computed(() => dynamic.value
+  ? dynamicTemplate.value
+  : mode.value === 'create'
+    ? templates.value.find(row => row.id === templateId.value)
+    : target.value?.catalog.template)
 const phoneFields = new Set(['brandName', 'modelName', 'phoneModelId', 'phoneBrandId', 'colorCode', 'colorShortCode',
   'colorNameZh', 'colorNameEn', 'colorNameEs', 'comboName', 'version', 'moldStatus'])
 const partnerCodeParts = computed(() => {
+  if (dynamic.value) return [{ groupId: '', fieldId: '', index: 0 }, { groupId: '', fieldId: '', index: 1 }, { groupId: '', fieldId: '', index: 2 }, { groupId: '', fieldId: '', index: 3 }]
   const chosen = template.value
   if (!chosen || chosen.legacyPhone || chosen.codingMode !== 'AUTO' || !chosen.codingRuleId) return []
   const rule = props.dictionaries.find(row => row.kind === 'CODE_RULE' && row.id === chosen.codingRuleId)
@@ -58,7 +72,7 @@ const partnerCodeParts = computed(() => {
     || brandFields.length !== 1 || brandFields[0].type !== 'TEXT' || !brandFields[0].required || !brandFields[0].groupable) return []
   return parts.map((part, index) => ({ groupId: part.codeGroupId!, fieldId: fields[index] || '', index }))
 })
-const extraFields = computed(() => (template.value?.fields ?? []).filter(field =>
+const extraFields = computed(() => dynamic.value ? [] : (template.value?.fields ?? []).filter(field =>
   field.valueSource !== 'PHONE_BRAND'
   && (!template.value?.legacyPhone || !phoneFields.has(field.id))
   && !partnerCodeParts.value.some(part => part.fieldId === field.id)))
@@ -117,6 +131,7 @@ function partnerCodeValues(sku: CrmListingSku) {
 }
 
 function partnerCodePreview(sku: CrmListingSku) {
+  if (dynamic.value) return sku.itemCode || ''
   const values = partnerCodeValues(sku)
   return values ? Object.values(values).map(value => value.code.toUpperCase()).join('') : ''
 }
@@ -137,6 +152,7 @@ function changeMode() {
   resolving.value = false
   error.value = ''
   source.value = 'EXTERNAL_PURCHASE'
+  updateProductTranslations.value = false
   supplierIds.value = []
   tagIds.value = []
   setTemplate()
@@ -198,7 +214,7 @@ watch(selected, ids => {
 
 const publication = computed<CrmListingPublication | null>(() => {
   const chosenTemplate = template.value
-  if (partnerCodeParts.value.length !== 4) return null
+    if (!dynamic.value && partnerCodeParts.value.length !== 4) return null
   if (!chosenTemplate?.revision || restrictedTemplate.value || resolving.value || !selected.value.length || !orderModes.value.length) return null
   if (mode.value === 'bind' && !target.value) return null
   const skus: Record<number, CrmListingSkuPublication> = {}
@@ -209,21 +225,37 @@ const publication = computed<CrmListingPublication | null>(() => {
       || chosenTemplate.legacyPhone && chosenTemplate.fields?.some(field => field.id === 'version' && field.required) && !sku.version?.trim()) return null
     const specValues: Record<string, string> = {}
     const sourceSku = props.option.skus.find(option => option.specId === id)
-    const codeGroupValues = sourceSku ? partnerCodeValues(sourceSku) : undefined
-    if (partnerCodeParts.value.length && !codeGroupValues) return null
+    const codeGroupValues = dynamic.value ? undefined : (sourceSku ? partnerCodeValues(sourceSku) : undefined)
+    if (!dynamic.value && partnerCodeParts.value.length && !codeGroupValues) return null
     for (const field of extraFields.value) {
       const value = sku.specValues[field.id]?.trim()
       if (!value && field.required) return null
       if (value) specValues[field.id] = value
     }
+    if (dynamic.value && sourceSku?.specValues) Object.assign(specValues, sourceSku.specValues)
     const original = sourceSku
     const savedPrice = original ? savedSku(original)?.basePrice : undefined
-    skus[id] = { ...sku, basePrice: sku.basePrice === savedPrice ? undefined : sku.basePrice, specValues, codeGroupValues }
+    skus[id] = { ...sku, basePrice: sku.basePrice === savedPrice ? undefined : sku.basePrice, specValues,
+      itemCode: dynamic.value ? sourceSku?.itemCode : undefined,
+      specValueLabels: dynamic.value ? sourceSku?.specValueLabels : undefined, codeGroupValues }
   }
   const bound = target.value
   return { target: bound ? { crmProductId: bound.crmProductId, productSeriesId: bound.productSeriesId,
     productName: bound.productName || bound.crmProductId } : undefined, templateId: chosenTemplate.id,
-    templateRevision: chosenTemplate.revision, source: source.value, hasVersion: hasVersion.value,
+     updateProductTranslations: dynamic.value && !!bound && updateProductTranslations.value,
+     catalogMode: dynamic.value ? 'PLM_DYNAMIC' : 'CRM', templateRevision: chosenTemplate.revision,
+     templateHash: dynamic.value ? props.option.templateHash : undefined,
+     templateDefinition: dynamic.value ? ({
+       id: props.option.plmTemplate?.id, kind: 'SPEC_TEMPLATE',
+       name: props.option.plmTemplate?.name, nameEn: props.option.plmTemplate?.nameEn,
+       nameEs: props.option.plmTemplate?.nameEs, revision: props.option.plmTemplate?.revision,
+        active: true, mode: 'PLM_DYNAMIC', templateOrigin: 'PLM', codeGeneration: 'PLM_SUPPLIED',
+        codingMode: 'NONE', legacyPhone: false, legacyCombo: false,
+       fields: props.option.plmTemplate?.definition?.fields ?? [],
+       sales: props.option.plmTemplate?.sales ?? {}
+     }) : undefined,
+     codingRule: dynamic.value ? (props.option.plmTemplate?.codingRule ?? {}) : undefined,
+     source: source.value, hasVersion: hasVersion.value,
     supplierIds: [...supplierIds.value], tagIds: [...tagIds.value], sales: { mold: mold.value,
       production: source.value === 'SELF_DEVELOPED' && production.value, orderModes: [...orderModes.value] }, skus }
 })
@@ -248,13 +280,17 @@ watch(publication, value => emit('change', value), { immediate: true })
       <el-button v-if="candidates.length < candidateTotal" :loading="searching" @click="search(true)">更多商品</el-button>
     </div>
     <div class="publication-settings">
+      <el-form-item v-if="dynamic && target" label="已有 CRM 商品的多语言资料">
+        <el-checkbox v-model="updateProductTranslations">同步更新中文、英文、西语名称和描述</el-checkbox>
+        <small>默认保留 CRM 原商品资料，勾选后使用 PLM 中已确认的六个字段更新。</small>
+      </el-form-item>
       <el-form-item label="规格模板" required>
-        <el-select v-if="mode === 'create'" v-model="templateId" filterable data-test="publication-template" placeholder="选择 CRM 规格模板" @change="setTemplate">
+       <el-select v-if="mode === 'create'" v-model="templateId" filterable :disabled="dynamic" data-test="publication-template" :placeholder="dynamic ? 'PLM 合作规格模板' : '选择 CRM 规格模板'" @change="setTemplate">
           <el-option v-for="item in templates" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <span v-else>{{ template?.name || '等待选择商品或在 CRM 设置规格模板' }}</span>
       </el-form-item>
-      <el-alert v-if="template && partnerCodeParts.length !== 4"
+       <el-alert v-if="template && !dynamic && partnerCodeParts.length !== 4"
         title="合作产品模板需要供应商简码和款式顺序号只用于货号，品牌和型号启用分组，颜色启用色板，并绑定四段自动编码规则。请先完善 CRM 配置后再上架。"
         type="warning" :closable="false" />
       <el-form-item label="商品来源" required>

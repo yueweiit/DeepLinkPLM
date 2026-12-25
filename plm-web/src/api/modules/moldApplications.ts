@@ -103,6 +103,7 @@ export async function discardMoldSelection(id:number,file:number):Promise<MoldAp
 export async function downloadMoldFile(id:number,file:number,signal?:AbortSignal):Promise<Blob> {return (await request.get(`${root}/${id}/files/${file}`,{responseType:'blob',...(signal?{signal}:{})})).data}
 export async function archiveMoldFiles(id:number):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/files/archive`))}
 export async function submitMoldApplication(id:number,version:number,departmentId?:number):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/submit`,{version,departmentId,confirmFormal:true},{timeout:180000}))}
+export async function submitMoldApplicationInternal(id:number):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/submit-internal`,{}, {timeout:90000}))}
 export async function withdrawMoldApplication(id:number,version:number):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/withdraw`,{version},{timeout:60000}))}
 export async function syncMoldApplication(id:number):Promise<MoldApplication> {return unwrapResponse(await request.post(`${root}/${id}/sync`,{}, {timeout:90000}))}
 export async function syncMoldApplications(from:string,until:string):Promise<{synced:number;failedInstanceIds:string[]}> {return unwrapResponse(await request.post(`${root}/sync`,{from,until},{timeout:600000}))}

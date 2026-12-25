@@ -12,6 +12,7 @@ export async function operationCapabilities(): Promise<OperationCapabilities> { 
 export const operationPage = async (kind: OperationKind, params: BusinessData = {}) => unwrapResponse<PartnerPage>(await request.get(`${root}/${kind}`, { params }))
 export const operationDetail = async (kind: OperationKind, id: number) => unwrapResponse<PartnerRow>(await request.get(`${root}/${kind}/${id}`))
 export const createOperation = async (kind: OperationKind, data: BusinessData) => unwrapResponse<PartnerRow>(await request.post(`${root}/${kind}`, data))
+export const createBatchInspection = async (data: BusinessData) => unwrapResponse<PartnerRow>(await request.post(`${root}/inspection/batch`, data))
 export const operationAction = async (kind: OperationKind, id: number, action: string, data: BusinessData) => unwrapResponse<PartnerRow>(await request.post(`${root}/${kind}/${id}/actions/${action}`, data))
 export const confirmPartnerListing = async (id: number, data: BusinessData) => unwrapResponse<PartnerRow>(await request.post(`${root}/products/${id}/listing-confirmations`, data))
 export const catalogListingOptions = async (selectionId:number,selectionRowId:string) => unwrapResponse<CatalogListingOptions>(await request.get(`${root}/catalog/listing-options`,{params:{selectionId,selectionRowId}}))
@@ -30,6 +31,9 @@ export async function crmListingPublicationTarget(id:number,target?:CrmListingTa
 export const pushCrmListings = async (requestId:string,items:CrmListingPushItem[]) => unwrapResponse<{taskIds:number[];status?:string;replayed?:boolean}>(await request.post(`${crmListingRoot}/crm-pushes`,{requestId,items}))
 export const crmListingSync = async (id:number) => unwrapResponse<CrmListingSync>(await request.get(`${crmListingRoot}/${id}/crm-sync`))
 export const retryCrmListing = async (id:number,taskId:number,requestId:string) => unwrapResponse<{taskIds:number[]}>(await request.post(`${crmListingRoot}/${id}/crm-retries`,{taskId,requestId}))
+export interface PlmPartnerCatalogTemplate { id:string;supplierCode:string;revision:number;name:string;nameEn?:string;nameEs?:string;definition:Record<string,any>;codingRule:Record<string,any>;sales:Record<string,any>;active:boolean }
+export const listPartnerCatalogTemplates = async (supplierCode?:string) => unwrapResponse<PlmPartnerCatalogTemplate[]>(await request.get('/partner-catalog-templates',{params:supplierCode?{supplierCode}:undefined}))
+export const savePartnerCatalogTemplate = async (data:Record<string,any>) => unwrapResponse<PlmPartnerCatalogTemplate>(await request.post('/partner-catalog-templates',data))
 export const operationSpecOptions = async (params: BusinessData) => unwrapResponse<PartnerPage & PhoneObjectPage<BusinessData>>(await request.get(root + '/spec-options', { params }))
 export const operationSpecPhones = async (params: BusinessData) => unwrapResponse<PhoneObjectPage<ObjectPhoneGroup> & { unlinkedCount: number }>(await request.get(root + '/spec-options/phones', { params }))
 export async function uploadOperationFile(kind: OperationKind, id: number, file: File, purpose = 'material') {

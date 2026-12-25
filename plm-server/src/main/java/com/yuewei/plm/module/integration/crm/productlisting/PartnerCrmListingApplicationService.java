@@ -99,6 +99,29 @@ public class PartnerCrmListingApplicationService {
             var selection = new LinkedHashMap<String,Object>(Map.of("listingId",id,"snapshotVersion",required(item.get("snapshotVersion"),"资料版本"),"specIds",specIds));
             if(item.get("publication") instanceof CrmListingPublication publication) {
                 require(publication.skus().keySet().equals(new HashSet<>(specIds)),"请逐项核对本次所选合作规格的上架资料");
+                if ("PLM_DYNAMIC".equalsIgnoreCase(text(publication.catalogMode()))) {
+                    var currentOptions = snapshots.options(id, false);
+                    var frozen = map(currentOptions.get("plmTemplate"));
+                    require(!frozen.isEmpty(), "当前合作产品没有可用的 PLM 动态规格模板");
+                    require(text(publication.templateId()).equals(text(frozen.get("id")))
+                            && publication.templateRevision() == (int) number(frozen.get("revision")),
+                            "PLM 规格模板已变化，请重新载入");
+                    require(text(publication.templateHash()).equals(text(currentOptions.get("templateHash"))),
+                            "PLM 规格模板内容已变化，请重新载入");
+                    require(CrmListingDigest.of(json, publication.templateDefinition())
+                                    .equals(CrmListingDigest.of(json, dynamicTemplateDefinition(frozen))),
+                            "PLM 规格模板定义与版本摘要不一致，请重新载入");
+                    require(CrmListingDigest.of(json, publication.codingRule())
+                                    .equals(CrmListingDigest.of(json, map(frozen.get("codingRule")))),
+                            "PLM 编码规则与版本摘要不一致，请重新载入");
+                    for (long specId : specIds) {
+                        var candidate = maps(currentOptions.get("skus")).stream()
+                                .filter(s -> number(s.get("specId")) == specId).findFirst().orElseThrow();
+                        var supplied = publication.skus().get(specId);
+                        require(supplied != null && text(supplied.itemCode()).equals(text(candidate.get("itemCode"))),
+                                "PLM 货号已变化，请重新载入并确认");
+                    }
+                }
                 selection.put("publication",publication);
             }
             normalized.add(selection);
@@ -140,6 +163,27 @@ public class PartnerCrmListingApplicationService {
         remember(requestId,hash,tasks);return Map.of("taskIds",tasks,"status","pending");
     }
 
+    private Map<String,Object> dynamicTemplateDefinition(Map<String,Object> frozen) {
+        var definition = map(frozen.get("definition"));
+        var out = new LinkedHashMap<String,Object>();
+        out.put("id", text(frozen.get("id")));
+        out.put("kind", "SPEC_TEMPLATE");
+        out.put("name", text(frozen.get("name")));
+        out.put("nameEn", text(frozen.get("nameEn")));
+        out.put("nameEs", text(frozen.get("nameEs")));
+        out.put("revision", (int) number(frozen.get("revision")));
+        out.put("active", true);
+        out.put("mode", "PLM_DYNAMIC");
+        out.put("templateOrigin", "PLM");
+        out.put("codeGeneration", "PLM_SUPPLIED");
+        out.put("codingMode", "NONE");
+        out.put("legacyPhone", false);
+        out.put("legacyCombo", false);
+        out.put("fields", definition.getOrDefault("fields", List.of()));
+        out.put("sales", map(frozen.get("sales")));
+        return out;
+    }
+
     private Map<String,Object> replay(String requestId,String hash) {
         require(requestId!=null&&requestId.matches("[A-Za-z0-9_-]{8,80}"),"提交标识无效");
         jdbc.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))","crm-listing:"+access.actorId()+":"+requestId);
@@ -159,7 +203,7 @@ public class PartnerCrmListingApplicationService {
 
     public Map<String,Object> sync(long id) {
         var listing=store.load(id,"listing",false);store.load(number(listing.get("productId")),"product",false);
-        var tasks=jdbc.queryForList("select task_id as \"taskId\",status,crm_product_id as \"crmProductId\",jsonb_exists(snapshot,'publication') as \"publishing\",attempts,error_code as \"errorCode\",error_message as \"errorMessage\",updated_at as \"updatedAt\" from plm_crm_listing_task where listing_id=? order by task_id desc limit 1",id);
+        var tasks=jdbc.queryForList("select task_id as \"taskId\",status,remote_status as \"remoteStatus\",remote_receipt as \"remoteReceipt\",crm_product_id as \"crmProductId\",jsonb_exists(snapshot,'publication') as \"publishing\",attempts,error_code as \"errorCode\",error_message as \"errorMessage\",updated_at as \"updatedAt\" from plm_crm_listing_task where listing_id=? order by task_id desc limit 1",id);
         if(tasks.isEmpty())return Map.of("listingId",id,"status","not_submitted","skus",List.of());
         var out=tasks.get(0);out.put("listingId",id);
         for(var sku:jdbc.queryForList("select internal_sku_id from plm_crm_listing_sku where task_id=? and internal_sku_id is not null",number(out.get("taskId"))))access.requireProduct(number(sku.get("internal_sku_id")));
@@ -170,10 +214,25 @@ public class PartnerCrmListingApplicationService {
     public Map<String,Object> retry(long id,long taskId,String requestId) {
         requirePush();String hash=CrmListingDigest.of(json,Map.of("operation","retry","listingId",id,"taskId",taskId));
         var repeated=replay(requestId,hash);if(repeated!=null)return repeated;
-        var current=snapshots.options(id,true);
-        var rows=jdbc.queryForList("select task_id,status,snapshot_version,jsonb_exists(snapshot,'publication') as publishing from plm_crm_listing_task where listing_id=? order by task_id desc limit 1 for update",id);
+        // Load the listing separately so receipt repair remains authorized even when
+        // the frozen task's source data has since been edited.
+        store.load(id,"listing",false);
+        var rows=jdbc.queryForList("select task_id,status,remote_status,snapshot_version,jsonb_exists(snapshot,'publication') as publishing from plm_crm_listing_task where listing_id=? order by task_id desc limit 1 for update",id);
         require(rows.size()==1&&number(rows.get(0).get("task_id"))==taskId,"任务已变化，请刷新同步结果");var task=rows.get(0);
-        require(Set.of("failed","partial").contains(text(task.get("status"))),"只能重试失败或部分失败任务");
+        require(Set.of("failed","partial").contains(text(task.get("status"))) || "RECEIPT_PENDING".equals(text(task.get("remote_status"))),"只能重试失败或部分失败任务");
+        if ("RECEIPT_PENDING".equals(text(task.get("remote_status")))) {
+            require(Boolean.TRUE.equals(jdbc.queryForObject("select remote_receipt is not null and remote_receipt<>'{}'::jsonb from plm_crm_listing_task where task_id=?",Boolean.class,taskId)),
+                    "CRM 已接受但缺少可修复的回执，请先核对 CRM 结果");
+            require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_crm_listing_task where product_id=(select product_id from plm_crm_listing_task where task_id=?) and task_id<>? and status in ('pending','processing'))",Boolean.class,taskId,taskId)),
+                    "该合作商品已有其他待处理的 CRM 任务");
+            // Keep the original snapshot and remote receipt. The worker will only
+            // repair PLM rows using those identities and will never call CRM again.
+            jdbc.update("update plm_crm_listing_sku set status='pending',error_code='',error_message='' where task_id=?",taskId);
+            jdbc.update("update plm_crm_listing_task set status='pending',attempts=0,next_attempt_at=now(),error_code='',error_message='',lease_token=null,lease_until=null,updated_at=now() where task_id=?",taskId);
+            store.event(id,"crm_listing_receipt_repair",Map.of("taskId",taskId),requestId);remember(requestId,hash,List.of(taskId));
+            return Map.of("taskIds",List.of(taskId),"status","pending","mode","RECEIPT_REPAIR");
+        }
+        var current=snapshots.options(id,true);
         require(text(task.get("snapshot_version")).equals(text(current.get("snapshotVersion")))&&((List<?>)current.get("reasons")).isEmpty(),"资料或资格已变化，请重新核对后创建新推送");
         require(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_crm_listing_task where product_id=? and status in ('pending','processing'))",Boolean.class,number(map(current.get("product")).get("productId")))),"该合作商品已有待处理的 CRM 任务");
         var selected=jdbc.queryForList("select spec_id,internal_sku_id from plm_crm_listing_sku where task_id=?",taskId);

@@ -23,6 +23,10 @@ public class CodeItemSaveDTO {
     private String codeName;
     @Size(max = 128)
     private String codeNameZh;
+    @Size(max = 128)
+    private String codeNameEn;
+    @Size(max = 128)
+    private String codeNameEs;
     @NotNull
     @Min(0)
     private Integer sortOrder;

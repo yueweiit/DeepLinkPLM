@@ -24,6 +24,8 @@ public class MoldApplicationConnectorController {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.yuewei.plm.module.integration.crm.catalog.DingTalkCrmSkuDelivery crmSkuDelivery;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.yuewei.plm.module.integration.crm.catalog.CrmCatalogService crmCatalogService;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
     private DingTalkConnectorMasterDataService connectorMasterData;
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private DingTalkExternalSyncCoordinator externalSyncCoordinator;
@@ -56,6 +58,8 @@ public class MoldApplicationConnectorController {
     public record ExternalCrmSkuResolution(long productLineId,String itemCode,String productSpecificCode,
                                            String phoneModelCode,String colorCode,String productName,
                                            String brandName,String modelName,String colorName) {}
+    public record ApprovalMoldStatusRequest(long productLineId,String requestId,java.util.List<String> skuCodes,boolean retryRequested) {}
+    public record ApprovalMoldStatusQuery(long productLineId,long jobId) {}
     @PostMapping("/mold-code-reservations") public ResponseVO<?> reserve(@RequestHeader(value="Authorization",required=false) String token,@RequestBody ConnectorReservation body,HttpServletRequest r){
         authenticate(token);if(!props.isCentralCodeEnabled())throw new BusinessException(50301,"中央编码服务尚未启用");
         if(body==null||body.requestId()==null||body.requestId().isBlank())throw MoldApplicationForms.invalid("请提供稳定的编码请求ID");
@@ -117,6 +121,17 @@ public class MoldApplicationConnectorController {
             body.requestId(),body.approvalInstanceId(),body.system(),body.entityType(),body.entityCode(),body.action(),body.status(),
             mapper.valueToTree(body.requestPayload()),mapper.valueToTree(body.responsePayload()),body.failureReason()));
         return ResponseVO.success(result,RequestIdUtil.getRequestId(r),OffsetDateTime.now());
+    }
+    @PostMapping("/approval-events/crm-mold-status")
+    public ResponseVO<?> enqueueApprovalMoldStatus(@RequestHeader(value="Authorization",required=false) String token,@RequestBody ApprovalMoldStatusRequest body,HttpServletRequest request){
+        authenticate(token);if(crmCatalogService==null)throw new BusinessException(50301,"CRM 商品同步服务暂不可用");
+        long job=crmCatalogService.enqueueApprovalMoldStatusFromConnector(body.productLineId(),body.requestId(),body.skuCodes(),body.retryRequested());
+        return ResponseVO.success(Map.of("jobId",job),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
+    }
+    @PostMapping("/approval-events/crm-mold-status/status")
+    public ResponseVO<?> approvalMoldStatus(@RequestHeader(value="Authorization",required=false) String token,@RequestBody ApprovalMoldStatusQuery body,HttpServletRequest request){
+        authenticate(token);if(crmCatalogService==null)throw new BusinessException(50301,"CRM 商品同步服务暂不可用");
+        return ResponseVO.success(crmCatalogService.approvalMoldStatusJobFromConnector(body.productLineId(),body.jobId()),RequestIdUtil.getRequestId(request),OffsetDateTime.now());
     }
     @PostMapping("/crm-skus/prepare")
     public ResponseVO<?> prepareCrmSku(@RequestHeader(value="Authorization",required=false) String token,

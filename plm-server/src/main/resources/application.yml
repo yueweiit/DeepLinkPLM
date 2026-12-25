@@ -54,6 +54,8 @@ logging:
     com.yuewei.plm: ${LOG_LEVEL:info}
 
 app:
+  mold-approval:
+    connector-url: ${PLM_APPROVAL_CONNECTOR_URL:}
   security:
     enabled: ${APP_SECURITY_ENABLED:true}
     dev-token: ${APP_SECURITY_DEV_TOKEN:dev-token}

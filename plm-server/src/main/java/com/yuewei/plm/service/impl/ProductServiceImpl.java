@@ -145,6 +145,16 @@ public class ProductServiceImpl implements ProductService {
         if ("lightweight".equals(createDTO.getDevelopmentMode())) throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"旧版新品研发流程已停用，请使用新版新品研发");
         boolean research = "product_line".equals(createDTO.getProductType())
             && "launch_v1".equals(createDTO.getDevelopmentMode());
+        Long researchFlowTemplateId = null;
+        Integer researchFlowTemplateVersion = null;
+        if (research) {
+            if (masterDataJdbc == null) throw new BusinessException(50301,"新品研发流程模板服务暂不可用");
+            researchFlowTemplateId = createDTO.getResearchFlowTemplateId();
+            if (researchFlowTemplateId == null) researchFlowTemplateId = masterDataJdbc.queryForObject("select template_id from plm_research_flow_template where default_flag and status='published' and deleted_flag=0 order by template_id limit 1",Long.class);
+            var flowRows = masterDataJdbc.queryForList("select version_no from plm_research_flow_template where template_id=? and status='published' and deleted_flag=0",researchFlowTemplateId);
+            if(flowRows.size()!=1) throw new BusinessException(ErrorCodeConstants.VALIDATION_ERROR,"请选择已发布的新品研发流程模板");
+            researchFlowTemplateVersion=((Number)flowRows.get(0).get("version_no")).intValue();
+        }
         if (pilotAccessService != null) {
             pilotAccessService.requireDomesticView();
             pilotAccessService.requirePermission("project:write");
@@ -179,6 +189,8 @@ public class ProductServiceImpl implements ProductService {
         product.setProductType(createDTO.getProductType());
         if (research) {
             product.setDevelopmentMode(createDTO.getDevelopmentMode());
+            product.setResearchFlowTemplateId(researchFlowTemplateId);
+            product.setResearchFlowTemplateVersion(researchFlowTemplateVersion);
             product.setDevelopmentRequirements(createDTO.getDevelopmentRequirements() == null ? createDTO.getRemark() : createDTO.getDevelopmentRequirements());
             product.setTargetCost(createDTO.getTargetCost());
             product.setExpectedDeliveryDate(createDTO.getExpectedDeliveryDate());

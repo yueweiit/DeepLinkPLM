@@ -35,7 +35,7 @@ const actions = computed(() => {
   if (!record.value || !capabilities.value || record.value.status === 'closed') return []
   if (props.kind === 'supplier_quote') return engineering.value && record.value.status === 'draft' ? ['save_draft','confirm'] : []
   if (props.kind === 'sample_fee') return engineering.value ? ['agreement', 'charge', 'refund', 'offset', 'reverse'] : []
-  if (props.kind === 'inspection') return !engineering.value ? [] : record.value.status === 'draft' ? ['save_draft','confirm'] : record.value.status === 'pending_signature' ? ['sign', 'pending_signature'] : result.value?.result === 'pass' && record.value.sourceKind === 'sample' ? ['reference'] : []
+  if (props.kind === 'inspection') return !engineering.value ? [] : record.value.status === 'draft' ? ['save_draft','confirm'] : record.value.status === 'pending_signature' ? ['sign', 'pending_signature'] : result.value?.result === 'pass' && ['sample','sample_batch'].includes(record.value.sourceKind) ? ['reference'] : []
   if (props.kind === 'fulfilment') return [...(engineering.value ? [...(record.value.status==='pending'?['accept']:['delay']),...(!record.value.actualCompletedDate&&record.value.status!=='pending'?['complete']:[]),'change',...(record.value.status!=='pending'&&record.value.status!=='received'?['dispatch']:[]),'expense','close'] : []), ...(capabilities.value.delivery ? ['receipt', 'after_sales'] : [])]
   return []
 })
@@ -44,7 +44,10 @@ const fields = computed<BusinessField[]>(() => {
   const f: BusinessField[] = [], a = action.value
   if(props.kind==='supplier_quote'&&a==='save_draft')return [{key:'specDescription',label:'实际报价型号／规格',type:'textarea'},{key:'supplierItemCode',label:'供方原货号'},{key:'qty',label:'报价数量（未知可留空）',type:'number'},{key:'unitPrice',label:'本版供方单价（未知可留空）',type:'money'},{key:'currency',label:'实际币种（未知可留空）'},{key:'date',label:'实际报价日期',type:'date'},{key:'terms',label:'本版条款与采用说明',type:'textarea'}]
   if (props.kind === 'inspection' && ['confirm','save_draft'].includes(a)) f.push({ key: 'factory', label: '实际到厂检验的工厂', required: true }, { key: 'date', label: '实际检验日期', type: 'date', required: true }, { key: 'checks', label: '实际检查项目、结果／测量值', type: 'textarea', required: true }, { key: 'result', label: '本次检验结论（不预填通过）', type: 'select', required: true, options: (record.value?.sourceKind === 'fulfilment' ? ['pass', 'partial', 'fail'] : ['pass', 'fail']).map(v => ({ value: v, label: operationLabel(v) })) }, { key: 'issues', label: '问题清单（有问题须附照片）', type: 'textarea' }, { key: 'rectification', label: '整改／换样与本次复检说明', type: 'textarea' }, ...(record.value?.sourceKind === 'fulfilment' ? [{ key: 'qualityEvidence', label: '采用的对照样品／质量依据', required: true }, { key: 'isolation', label: '部分放行时明确隔离的依据', type: 'textarea' as const }] : []))
-  else if (props.kind === 'inspection' && a === 'reference') f.push({ key: 'location', label: '原样品实际存放位置（唯一有货位置可留空）' }, { key: 'date', label: '实际指定日期', type: 'date', required: true }, { key: 'reason', label: '对照用途和适用范围', type: 'textarea', required: true })
+  else if (props.kind === 'inspection' && a === 'reference') {
+    if (record.value?.sourceKind === 'sample_batch') f.push({ key: 'sampleId', label: '作为对照的真实样品', type: 'select', required: true, options: (record.value?.allowedScope || []).map((s: BusinessData) => ({ value: s.sampleId, label: `${s.specName || s.catalogSpecKey} · ${s.colorName || ''}` })) })
+    f.push({ key: 'location', label: '原样品实际存放位置（唯一有货位置可留空）' }, { key: 'date', label: '实际指定日期', type: 'date', required: true }, { key: 'reason', label: '对照用途和适用范围', type: 'textarea', required: true })
+  }
   else if (a === 'pending_signature') f.push({ key: 'reason', label: '工厂拒签／代表不在场等真实原因', type: 'textarea', required: true })
   else if (props.kind === 'sample_fee') {
     f.push({ key: 'date', label: '实际日期', type: 'date', required: true }, { key: 'reason', label: '本次实际说明／更正原因', type: 'textarea', required: true })

@@ -9,7 +9,9 @@ public interface CrmProductListingClient {
     record SkuReceipt(String crmSkuId, boolean listed, String itemCode) {
         public SkuReceipt(String crmSkuId, boolean listed) { this(crmSkuId, listed, ""); }
     }
-    record PublicationReceipt(String crmProductId, Map<Long, SkuReceipt> skus) {}
+    record PublicationReceipt(String crmProductId, Map<Long, SkuReceipt> skus, String imageStatus, List<String> imageUrls) {
+        public PublicationReceipt(String crmProductId, Map<Long, SkuReceipt> skus) { this(crmProductId, skus, "", List.of()); }
+    }
 
     boolean ready();
     String upsertProduct(Delivery delivery, Map<String, Object> product);

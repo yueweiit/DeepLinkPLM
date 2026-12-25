@@ -7,6 +7,8 @@ export interface CodeItem {
   codeName: string
   factoryName?: string
   codeNameZh?: string
+  codeNameEn?: string
+  codeNameEs?: string
   status: 'enabled' | 'disabled'
   productionStatus?:import('@/types/production').ProductionStatus
   brands?:{brandId:number;name:string;status:string;memberConfirmed?:boolean}[]
@@ -34,6 +36,8 @@ export interface CodeItemPayload {
   codeValue: string
   codeName: string
   codeNameZh?: string
+  codeNameEn?: string
+  codeNameEs?: string
   sortOrder: number
 }
 

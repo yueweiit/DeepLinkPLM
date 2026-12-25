@@ -23,6 +23,7 @@ import {sampleLocationAccess,sampleLocationLabel,samplePositionKey,sampleLocatio
 import SampleColorCorrectionDialog from './SampleColorCorrectionDialog.vue'
 import SampleCustodianCorrectionDialog from './SampleCustodianCorrectionDialog.vue'
 import SampleReceiptCorrectionDialog from './SampleReceiptCorrectionDialog.vue'
+import BatchInspectionDialog from './BatchInspectionDialog.vue'
 import {ElMessage} from 'element-plus'
 import {sampleRoutes} from '@/utils/sampleDomains'
 import {saveBlob} from '@/utils/file'
@@ -32,6 +33,7 @@ const legacy=computed(()=>!localOnly.value&&!!(route.query.id||route.query.new||
 const mode=computed(()=>route.query.view==='shipments'&&(!localOnly.value||access.value.canWrite)?'shipments':'identities'),domain=computed(()=>String(route.meta.sampleDomain||route.query.domain||''))
 const data=ref<SamplePage<SampleIdentity>>(),detail=ref<SampleIdentity>(),keyword=ref(''),appliedKeyword=ref(''),page=ref(1),loading=ref(false),error=ref(''),selected=ref(new Map<number,SampleIdentity>()),printOpen=ref(false),labels=ref<SampleLabel[]>([]),batchChoice=ref(false),pendingAction=ref('')
 const bulkAction=ref<'loan'|'return'|'move'>(),bulkRows=ref<SampleIdentity[]>([]),colorEditing=ref(false)
+const batchInspectionOpen=ref(false)
 const custodianCorrectionOpen=ref(false)
 const receiptAction=ref<'correct_receipt'|'void_receipt'>(),receiptRows=ref<SampleIdentity[]>([]),receiptStatus=ref('active')
 const filtersOpen=ref(true)
@@ -72,6 +74,8 @@ function setLocations(rows:SampleIdentity[]){locationRows.value=rows;locationSet
 async function locationsSaved(){locationSetOpen.value=false;await bulkSaved()}
 function moveLocal(row:SampleIdentity){bulkRows.value=[row];bulkAction.value='move'}
 function beginBulk(action:'loan'|'return'|'move'){bulkRows.value=[...selected.value.values()];bulkAction.value=action}
+function beginBatchInspection(){if(!canWrite.value||selected.value.size<2)return;batchInspectionOpen.value=true}
+async function batchInspectionSaved(id:number){batchInspectionOpen.value=false;selected.value.clear();await load();void router.push({path:'/partner-operations/inspection/'+id,query:{from:route.fullPath}})}
 function sendSelected(){void router.push({path:route.path,query:{view:'shipments',newShipment:'mexico_outbound',sampleIdentityIds:[...selected.value.keys()].join(',')}})}
 async function bulkSaved(){bulkAction.value=undefined;selected.value=new Map();await load();if(detail.value)await loadDetail()}
 async function colorSaved(value:SampleIdentity){selected.value.delete(Number(route.query.identityId));colorEditing.value=false;detail.value=value;await load();if(value.sampleIdentityId!==Number(route.query.identityId))void router.replace({path:route.path,query:{...route.query,identityId:value.sampleIdentityId}})}
@@ -280,6 +284,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
         <el-button v-if="canWrite" :disabled="writesDisabled" size="small" @click="beginBulk('move')">{{uiText('精细移库')}}</el-button>
       </div>
       <div v-if="canWrite" class="action-group">
+        <el-button :disabled="writesDisabled||selected.size<2" size="small" type="primary" plain @click="beginBatchInspection">{{uiText('批量发起检验')}}</el-button>
         <el-button :disabled="writesDisabled" size="small" @click="correctCustodian">{{uiText('批量更正保管人')}}</el-button>
         <el-button v-if="salesDepartments.length" :disabled="writesDisabled" size="small" @click="salesSelection=[...selected.values()]">{{uiText('调拨给销售部门')}}</el-button>
         <el-button :disabled="writesDisabled" size="small" @click="sendSelected">{{uiText('发往墨西哥')}}</el-button>
@@ -360,7 +365,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);++epoch;++detailEpo
         </details>
 <h3 v-if="(detail.loans||detail.balances.loans||[]).some(l=>l.outstanding>0)">{{ uiText("借出待还") }}</h3><p v-for="loan in (detail.loans||detail.balances.loans||[]).filter(l=>l.outstanding>0)" :key="loan.id">{{loan.person}}{{ uiText(" · 待还 ") }}{{loan.outstanding}}{{ uiText(" · 预计 ") }}{{loan.due||uiText('未记录')}}</p><template v-if="!localOnly&&detail.events?.some(e=>e.action==='sample_color_correction')"><h3>{{ uiText("颜色更正记录") }}</h3><p v-for="event in detail.events.filter(e=>e.action==='sample_color_correction')" :key="event.id">{{correctionColor(event.data,'before')}} → {{correctionColor(event.data,'after')}} · {{event.operator}}<br/>{{event.data?.reason}}</p></template><details v-if="!localOnly&&!detail.ledgerReadOnly&&detail.batches?.length"><summary>{{ uiText("收样批次与原流转") }}</summary><article v-for="batch in (!localOnly?detail.batches:[])||[]" :key="batch.id" class="batch-row"><span>{{batch.receivedDate||uiText('日期待核对')}}{{ uiText(" · 实收 ") }}{{quantity(batch.effectiveReceivedQty??batch.receivedQty)}}<template v-if="batch.receiptStatus==='voided'"> · {{uiText('已删除登记，原记录保留')}}</template>{{ uiText(" · 在库 ") }}{{batch.balances.onhand}}{{ uiText(" · 借出 ") }}{{batch.balances.borrowed}}<small>{{uiText('登记保管人')}}：{{batch.ownerName||uiText('未记录')}}</small><small>{{ uiText("内部批次 ") }}{{batch.code}}</small><template v-for="(history,index) in batch.custodianCorrectionHistory||[]" :key="batch.id+'-custodian-'+index"><small>{{uiText('保管人更正')}}：{{history.beforeOwnerName||uiText('未记录')}} → {{history.afterOwnerName}} · {{history.operator}}</small><small>{{uiText('原因')}}：{{history.reason}}</small></template></span><el-button size="small" @click="openBatch(batch.id)">{{ uiText("原记录／图片附件／更正") }}</el-button></article></details></template></div></el-drawer>
   <el-dialog v-model="batchChoice" :title="pendingAction==='files'?uiText('选择图片附件归属的原收样批次'):uiText('选择本次办理的原收样批次')" width="min(620px,96vw)" append-to-body><p>{{ uiText("同一码可多次收样，借还和移位继续使用原批次数量。") }}</p><div v-for="batch in detail?.batches||[]" :key="batch.id" class="batch-row"><span>{{batch.receivedDate}}{{ uiText(" · 在库 ") }}{{batch.balances.onhand}}{{ uiText(" · 可借 ") }}{{batch.balances.available}}<small>{{ uiText("内部 ") }}{{batch.code}}</small></span><el-button type="primary" size="small" @click="openBatch(batch.id,pendingAction)">{{pendingAction==='files'?uiText('进入本批附件'):uiText('办理本批')}}</el-button></div></el-dialog>
-  <SampleLocationSetDialog v-if="locationSetOpen" :samples="locationRows" @close="locationSetOpen=false" @saved="locationsSaved"/><SampleLocationManager v-if="locationManagerOpen" @close="locationManagerOpen=false"/><SampleBatchActionDialog v-if="bulkAction" :action="bulkAction" :samples="bulkRows" @close="bulkAction=undefined" @saved="bulkSaved"/><SampleColorCorrectionDialog v-if="colorEditing&&detail" :sample="detail" @close="colorEditing=false" @saved="colorSaved"/><SampleCustodianCorrectionDialog v-if="custodianCorrectionOpen&&canWrite" :samples="[...selected.values()]" @close="custodianCorrectionOpen=false" @saved="custodianCorrectionSaved"/>
+  <SampleLocationSetDialog v-if="locationSetOpen" :samples="locationRows" @close="locationSetOpen=false" @saved="locationsSaved"/><SampleLocationManager v-if="locationManagerOpen" @close="locationManagerOpen=false"/><SampleBatchActionDialog v-if="bulkAction" :action="bulkAction" :samples="bulkRows" @close="bulkAction=undefined" @saved="bulkSaved"/><BatchInspectionDialog v-if="batchInspectionOpen" :samples="[...selected.values()]" @close="batchInspectionOpen=false" @saved="batchInspectionSaved"/><SampleColorCorrectionDialog v-if="colorEditing&&detail" :sample="detail" @close="colorEditing=false" @saved="colorSaved"/><SampleCustodianCorrectionDialog v-if="custodianCorrectionOpen&&canWrite" :samples="[...selected.values()]" @close="custodianCorrectionOpen=false" @saved="custodianCorrectionSaved"/>
   <SampleReceiptCorrectionDialog v-if="receiptAction&&canWrite" :action="receiptAction" :samples="receiptRows" @close="receiptAction=undefined" @saved="receiptSaved" @inspect="receiptAction=undefined;openBatch($event)"/><SampleLabelPrint v-model="printOpen" :samples="labels"/>
  </section>
 </template>

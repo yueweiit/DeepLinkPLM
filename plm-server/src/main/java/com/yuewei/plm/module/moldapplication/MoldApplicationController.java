@@ -20,6 +20,7 @@ public class MoldApplicationController {
     private static final String APPROVAL_PHOTOS = "/approval-photos";
     public static final String APPROVAL_PHOTO_PATH = BASE_PATH + APPROVAL_PHOTOS;
     private final MoldApplicationService service;private final MoldApplicationConversion conversion;
+    private final MoldApprovalWorkflowService approvalWorkflow;
     private final MoldApplicationMedia media;private final MoldHistoryReconciliationService history;
     private <T> ResponseVO<T> ok(T data,HttpServletRequest request){return ResponseVO.success(data,RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
     public record Version(@Positive long version) {}
@@ -70,6 +71,7 @@ public class MoldApplicationController {
     @PostMapping("/{id}/codes") public ResponseVO<?> codes(@PathVariable @Positive long id,@Valid @RequestBody CodeSelection v,HttpServletRequest r){return ok(service.reserve(id,v.version(),v.phoneModelId(),v.itemId(),v.moldSetId(),v.compatibilityDigest(),v.previewFingerprint(),r),r);}
     @PostMapping("/{id}/codes/release") public ResponseVO<?> releaseCodes(@PathVariable @Positive long id,@Valid @RequestBody CodeReservationRelease body,HttpServletRequest r){return ok(service.releaseMoldCodes(id,body.version(),body.reason(),r),r);}
     @PostMapping("/{id}/submit") public ResponseVO<?> submit(@PathVariable @Positive long id,@RequestBody MoldApplicationService.Submit body,HttpServletRequest r){return ok(service.submit(id,body,r),r);}
+    @PostMapping("/{id}/submit-internal") public ResponseVO<?> submitInternal(@PathVariable @Positive long id,HttpServletRequest r){return ok(approvalWorkflow.submit(id),r);}
     @PostMapping("/{id}/withdraw") public ResponseVO<?> withdraw(@PathVariable @Positive long id,@Valid @RequestBody Version v,HttpServletRequest r){return ok(service.withdraw(id,v.version(),r),r);}
     @PostMapping("/{id}/sync") public ResponseVO<?> sync(@PathVariable @Positive long id,HttpServletRequest r){return ok(service.syncOne(id),r);}
     @PostMapping("/sync") public ResponseVO<?> sync(@Valid @RequestBody Range range,HttpServletRequest r){if(range.until().isBefore(range.from())||range.from().isBefore(LocalDate.of(2026,1,1)))throw MoldApplicationForms.invalid("同步日期范围无效");return ok(service.syncRange(range.from(),range.until()),r);}

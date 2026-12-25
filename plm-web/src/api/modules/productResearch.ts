@@ -445,5 +445,26 @@ export interface UnitCostSheet {
 
 export async function getResearchReferencePage(query:PhoneObjectQuery):Promise<PhoneObjectPage<PhoneObjectOption>> {return unwrapResponse(await request.get('/product-research/reference-options/page',{params:query}))}
 export async function getResearchReferencePhones(query:PhoneObjectQuery):Promise<PhoneObjectPage<ObjectPhoneGroup> & {unlinkedCount:number}> {return unwrapResponse(await request.get('/product-research/reference-options/phones',{params:query}))}
+export async function previewResearchFlowMigration(id:number):Promise<Record<string,unknown>>{return unwrapResponse(await request.post(`/product-research/${id}/workflow-template-migration/preview`,{}))}
+export async function migrateResearchFlow(id:number,templateId:number,reason:string):Promise<ProductResearchDetail>{return unwrapResponse(await request.post(`/product-research/${id}/workflow-template-migration`,{templateId,reason}))}
+export async function completeResearchFlowManualNode(id:number,nodeCode:string,note:string):Promise<ProductResearchDetail>{return unwrapResponse(await request.post(`/product-research/${id}/workflow-template-nodes/${encodeURIComponent(nodeCode)}/complete`,{note}))}
+
+export interface ResearchFlowTemplateNode {
+  stepNo:number;nodeCode:string;name:string;nodeType:'SYSTEM'|'MANUAL';systemAction?:string;legacyStages:number[];
+  description?:string;ownerUserId?:number|null;requiredMaterials:string[]
+}
+export interface ResearchFlowTemplateAdmin {
+  templateId:number;templateName:string;versionNo:number;status:'draft'|'published'|'archived';defaultFlag:boolean;
+  nodes:ResearchFlowTemplateNode[];description?:string;updatedAt?:string
+}
+export interface ResearchFlowTemplateAdminOptions {
+  owners:{userId:number;name:string}[];nodeTypes:{value:'SYSTEM'|'MANUAL';label:string}[];
+  systemActions:{value:string;label:string}[];legacyStages:{value:number;label:string}[]
+}
+export async function getResearchFlowTemplatesAdmin():Promise<ResearchFlowTemplateAdmin[]>{return unwrapResponse(await request.get('/product-research/workflow-templates/admin'))}
+export async function getResearchFlowTemplateOptions():Promise<ResearchFlowTemplateAdminOptions>{return unwrapResponse(await request.get('/product-research/workflow-templates/options'))}
+export async function saveResearchFlowTemplate(input:Pick<ResearchFlowTemplateAdmin,'templateName'|'nodes'|'description'>,templateId?:number):Promise<ResearchFlowTemplateAdmin>{return unwrapResponse(await (templateId?request.put(`/product-research/workflow-templates/${templateId}`,input):request.post('/product-research/workflow-templates',input)))}
+export async function copyResearchFlowTemplate(templateId:number):Promise<ResearchFlowTemplateAdmin>{return unwrapResponse(await request.post(`/product-research/workflow-templates/${templateId}/copy`,{}))}
+export async function publishResearchFlowTemplate(templateId:number):Promise<ResearchFlowTemplateAdmin>{return unwrapResponse(await request.post(`/product-research/workflow-templates/${templateId}/publish`,{}))}
 
 export interface DevelopmentCostScope {id:string;name:string;phoneModelIds:number[];inactive?:boolean;applicationId?:number;specKey?:string;unitCostDraft?:UnitCostSheet;unitCostVersions?:UnitCostSheet[]}

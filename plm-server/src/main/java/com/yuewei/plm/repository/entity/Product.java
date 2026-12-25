@@ -59,6 +59,8 @@ public class Product extends BaseEntity {
     private LocalDateTime sourceApprovedAt;
     private Long workflowTemplateId;
     private String workflowTemplateVersionNo;
+    private Long researchFlowTemplateId;
+    private Integer researchFlowTemplateVersion;
     private Integer currentStepNo;
     private Boolean timelineCurrentConfirmed;
     private String timelineConfirmedNodeKey;

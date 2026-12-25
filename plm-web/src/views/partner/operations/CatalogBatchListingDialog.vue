@@ -11,13 +11,14 @@ import PartnerPhoto from '../PartnerPhoto.vue'
 
 const props = defineProps<{ selectionId: number; rows: SelectionRow[] }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-type Item = { row: SelectionRow; options?: CatalogListingOptions; loading: boolean; error: string; selected: string[]; photos: number[]; name: string; introduction: string; included: boolean; saved: boolean; requestId: string; payload?: CatalogListingRequest }
-const items = reactive<Item[]>(props.rows.map(row => ({ row, loading: true, error: '', selected: [], photos: [], name: row.name, introduction: '', included: true, saved: false, requestId: newRequestId() })))
+type Item = { row: SelectionRow; options?: CatalogListingOptions; loading: boolean; error: string; selected: string[]; photos: number[]; name: string; nameEn: string; nameEs: string; introduction: string; descriptionEn: string; descriptionEs: string; templateId: string; templateRevision: number; included: boolean; saved: boolean; requestId: string; payload?: CatalogListingRequest }
+const items = reactive<Item[]>(props.rows.map(row => ({ row, loading: true, error: '', selected: [], photos: [], name: row.name, nameEn: '', nameEs: '', introduction: '', descriptionEn: '', descriptionEs: '', templateId: '', templateRevision: 0, included: true, saved: false, requestId: newRequestId() })))
 const busy = ref(false)
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
 const key = (pair: { phoneModelId: number; colorId: number }) => `${pair.phoneModelId}:${pair.colorId}`
-const valid = (item: Item) => !!item.options && !!item.name.trim() && !!item.introduction.trim() && !!item.photos.length && !!item.selected.length && item.selected.every(value => item.options!.pairs.some(pair => key(pair) === value && pair.eligible))
+const templates = (item: Item) => item.options?.plmTemplates ?? (item.options?.plmTemplate ? [item.options.plmTemplate] : [])
+const valid = (item: Item) => !!item.options && templates(item).some(template => template.id === item.templateId && template.revision === item.templateRevision) && !!item.name.trim() && !!item.nameEn.trim() && !!item.nameEs.trim() && !!item.introduction.trim() && !!item.descriptionEn.trim() && !!item.descriptionEs.trim() && !!item.photos.length && !!item.selected.length && item.selected.every(value => item.options!.pairs.some(pair => key(pair) === value && pair.eligible))
 const pending = computed(() => items.filter(item => item.included && !item.saved))
 const canSubmit = computed(() => !busy.value && items.every(item => !item.loading) && pending.value.length > 0 && pending.value.every(item => item.payload || valid(item)))
 const savedCount = computed(() => items.filter(item => item.saved).length)
@@ -28,7 +29,7 @@ async function load(item: Item) {
     if (!item.row.confirmed || item.row.discarded || !item.row.catalogStyleId) throw new Error(uiText('本款未确认、已取消或缺少目录来源'))
     const result = await catalogListingOptions(props.selectionId, item.row.rowId)
     if (disposed) return
-    item.options = result; item.name = result.name; item.photos = result.photos.map(photo => photo.id)
+    item.options = result; item.name = result.name; item.templateId = result.plmTemplate?.id ?? ''; item.templateRevision = result.plmTemplate?.revision ?? 0; item.photos = result.photos.map(photo => photo.id)
   } catch (error) { if (!disposed) item.error = partnerError(error) }
   finally { if (!disposed) item.loading = false }
 }
@@ -47,12 +48,12 @@ async function submit() {
           selectionId: props.selectionId, selectionRowId: item.row.rowId,
           selectionVersion: data.selectionVersion, selectionRowVersion: data.selectionRowVersion,
           selectedPairs: data.pairs.filter(pair => item.selected.includes(key(pair))).map(({ phoneModelId, colorId }) => ({ phoneModelId, colorId })),
-          productLinkMode: 'create', name: item.name.trim(), introduction: item.introduction.trim(),
+          productLinkMode: 'create', plmTemplateId: item.templateId, plmTemplateRevision: item.templateRevision, name: item.name.trim(), nameEn: item.nameEn.trim(), nameEs: item.nameEs.trim(), introduction: item.introduction.trim(), descriptionEn: item.descriptionEn.trim(), descriptionEs: item.descriptionEs.trim(),
           refs: data.photos.filter(photo => item.photos.includes(photo.id)).map(photo => ({ ...photo, type: 'file' })), requestId: item.requestId
         }
       }
       item.error = ''
-      try { await confirmCatalogListing(item.payload); item.saved = true; emit('saved') }
+      try { await confirmCatalogListing(item.payload!); item.saved = true; emit('saved') }
       catch (error) { item.error = partnerError(error) }
     }
   } finally { busy.value = false }
@@ -87,8 +88,18 @@ async function close() {
             </el-checkbox-group>
             <span v-if="!item.options.pairs.length">{{uiText('暂无真实收样规格')}}</span>
           </el-form-item>
+          <el-form-item :label="uiText('PLM 合作规格模板 *')">
+            <el-select v-model="item.templateId" :disabled="!!item.payload" @change="(value: string) => { item.templateRevision = templates(item).find(template => template.id === value)?.revision ?? 0 }">
+              <el-option v-for="template in templates(item)" :key="template.id+'-'+template.revision" :value="template.id" :label="template.name+' · V'+template.revision" />
+            </el-select>
+            <span v-if="!templates(item).length" class="pair-reason">{{uiText('当前供应商没有启用的 PLM 合作规格模板，请先创建并启用模板。')}}</span>
+          </el-form-item>
           <el-form-item :label="uiText('商品名称 *')"><el-input v-model="item.name" maxlength="255"/></el-form-item>
+          <el-form-item :label="uiText('English product name *')"><el-input v-model="item.nameEn" maxlength="255"/></el-form-item>
+          <el-form-item :label="uiText('Nombre del producto *')"><el-input v-model="item.nameEs" maxlength="255"/></el-form-item>
           <el-form-item :label="uiText('简短介绍 *')"><el-input v-model="item.introduction" type="textarea" :autosize="{minRows:2,maxRows:5}"/></el-form-item>
+          <el-form-item :label="uiText('English description *')"><el-input v-model="item.descriptionEn" type="textarea" :autosize="{minRows:2,maxRows:5}"/></el-form-item>
+          <el-form-item :label="uiText('Descripción en español *')"><el-input v-model="item.descriptionEs" type="textarea" :autosize="{minRows:2,maxRows:5}"/></el-form-item>
           <el-form-item :label="uiText('商品图片 *')">
             <el-checkbox-group v-model="item.photos" class="batch-photos">
               <div v-for="photo in item.options.photos" :key="photo.id" class="batch-photo"><PartnerPhoto :id="photo.id" :allow-retry="true"/><el-checkbox :value="photo.id">{{photo.name}}</el-checkbox></div>

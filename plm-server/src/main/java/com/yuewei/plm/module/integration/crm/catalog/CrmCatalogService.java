@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,7 +24,7 @@ import static com.yuewei.plm.module.integration.crm.catalog.CrmCatalogWorkflow.o
 
 @Service
 @RequiredArgsConstructor
-class CrmCatalogService {
+public class CrmCatalogService {
     private static final List<String> DESCRIPTION_FIELDS = List.of("descriptionZh","descriptionEn","descriptionEs");
     private static final int MAX_DESCRIPTION_BYTES = 65_535;
     private final CrmCatalogClient crm;
@@ -32,6 +33,52 @@ class CrmCatalogService {
     private final CrmCatalogWorkflow workflow;
     private final PilotAccessService access;
     private final ObjectMapper json;
+
+    public long enqueueApprovalMoldStatus(long productId,String requestId,Long priorJobId,boolean retryRequested) {
+        var line=resolve(productId);
+        if(line.id()!=productId)throw invalid("开模审批的 CRM 状态动作必须对应产品线");
+        if(priorJobId!=null&&priorJobId>0){
+            var prior=store.approvalJobStatus(productId,priorJobId);
+            if(prior==null)throw invalid("CRM 开模状态同步记录不存在");
+            if(retryRequested&&"failed".equals(prior.get("state")))store.retry(productId,priorJobId,access.actorId());
+            return priorJobId;
+        }
+        var payload=json.createObjectNode();
+        var skuCodes=new LinkedHashSet<String>();
+        for(var receipt:store.receipts(productId)){
+            String code=Objects.toString(receipt.get("itemCode"),"").trim();
+            if(!code.isBlank())skuCodes.add(code);
+        }
+        payload.set("skuCodes",json.valueToTree(skuCodes));
+        return store.enqueue(productId,requestId,"APPROVAL_MOLD_STATUS",payload,access.actorId());
+    }
+
+    public Map<String,Object> approvalMoldStatusJob(long productId,long jobId) {
+        var row=store.approvalJobStatus(productId,jobId);
+        if(row==null)throw invalid("CRM 开模状态同步记录不存在");
+        return row;
+    }
+
+    public long enqueueApprovalMoldStatusFromConnector(long productId,String requestId,List<String> skuCodes,boolean retryRequested) {
+        if(requestId==null||requestId.isBlank()||requestId.length()>128)throw invalid("连接器开模状态请求编号无效");
+        if(!crm.ready())throw invalid("CRM 同步接口尚未配置");
+        var targets=new LinkedHashSet<String>();
+        if(skuCodes!=null)for(String value:skuCodes){String code=Objects.toString(value,"").trim();if(!code.isBlank())targets.add(code);}
+        if(targets.isEmpty()||targets.size()>500||targets.stream().anyMatch(code->code.length()>128))throw invalid("CRM 已开模状态缺少有效的 PLM 成品编码");
+        var line=data.product(productId);
+        if(line.id()!=productId)throw invalid("开模状态事件必须对应 PLM 产品线");
+        var payload=json.createObjectNode();payload.set("skuCodes",json.valueToTree(targets));
+        long job=store.enqueue(productId,requestId,"APPROVAL_MOLD_STATUS",payload,null);
+        var status=store.approvalJobStatus(productId,job);
+        if(retryRequested&&status!=null&&"failed".equals(status.get("state"))){store.retryApprovalJobFromConnector(productId,job);}
+        return job;
+    }
+
+    public Map<String,Object> approvalMoldStatusJobFromConnector(long productId,long jobId) {
+        var row=store.approvalJobStatus(productId,jobId);
+        if(row==null)throw invalid("CRM 开模状态同步记录不存在");
+        return row;
+    }
 
     Map<String,Object> options(long context) {
         var line = resolve(context);

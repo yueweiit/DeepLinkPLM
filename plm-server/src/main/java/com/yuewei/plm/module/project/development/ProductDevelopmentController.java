@@ -17,10 +17,11 @@ public class ProductDevelopmentController {
     private final ProductDevelopmentService service;
     private final ProductResearchBusinessService business;
     private final com.yuewei.plm.service.ProductService productService;
+    private final ResearchFlowTemplateService flowTemplates;
     @ModelAttribute
     void requireCurrentClient(HttpServletRequest request){
         String method=request.getMethod(),path=request.getRequestURI();
-        if(java.util.Set.of("POST","PUT","DELETE","PATCH").contains(method)&&!path.endsWith("-readiness")&&!path.endsWith("/preview"))
+        if(java.util.Set.of("POST","PUT","DELETE","PATCH").contains(method)&&!path.endsWith("-readiness")&&!path.endsWith("/preview")&&!path.contains("/workflow-templates")&&!path.contains("/workflow-template-migration"))
             DevelopmentRules.require("eight_step".equals(request.getHeader("X-PLM-Research-Model")),"新品研发流程已更新，请保存本地输入并刷新页面后重新办理");
     }
     private ResponseVO<?> ok(Object value, HttpServletRequest request) {
@@ -41,6 +42,26 @@ public class ProductDevelopmentController {
         input.setDevelopmentMode("launch_v1");
         return ok(productService.create(input), request);
     }
+    @GetMapping("/workflow-templates")
+    public ResponseVO<?> workflowTemplates(HttpServletRequest request){return ok(flowTemplates.list(false),request);}
+    @GetMapping("/workflow-templates/admin")
+    public ResponseVO<?> workflowTemplatesAdmin(HttpServletRequest request){return ok(flowTemplates.list(true),request);}
+    @GetMapping("/workflow-templates/options")
+    public ResponseVO<?> workflowTemplateOptions(HttpServletRequest request){return ok(flowTemplates.options(),request);}
+    @PostMapping("/workflow-templates")
+    public ResponseVO<?> saveWorkflowTemplate(@RequestBody java.util.Map<String,Object> input,HttpServletRequest request){return ok(flowTemplates.save(null,input),request);}
+    @PutMapping("/workflow-templates/{templateId}")
+    public ResponseVO<?> updateWorkflowTemplate(@PathVariable long templateId,@RequestBody java.util.Map<String,Object> input,HttpServletRequest request){return ok(flowTemplates.save(templateId,input),request);}
+    @PostMapping("/workflow-templates/{templateId}/copy")
+    public ResponseVO<?> copyWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.copy(templateId),request);}
+    @PostMapping("/workflow-templates/{templateId}/publish")
+    public ResponseVO<?> publishWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.publish(templateId),request);}
+    @PostMapping("/{id}/workflow-template-migration/preview")
+    public ResponseVO<?> previewFlowMigration(@PathVariable long id,HttpServletRequest request){return ok(service.researchFlowMigrationPreview(id),request);}
+    @PostMapping("/{id}/workflow-template-migration")
+    public ResponseVO<?> migrateFlow(@PathVariable long id,@RequestBody java.util.Map<String,Object> input,HttpServletRequest request){return ok(service.migrateResearchFlow(id,((Number)input.get("templateId")).longValue(),java.util.Objects.toString(input.get("reason"),"")),request);}
+    @PostMapping("/{id}/workflow-template-nodes/{nodeCode}/complete")
+    public ResponseVO<?> completeManualFlowNode(@PathVariable long id,@PathVariable String nodeCode,@RequestBody(required=false) java.util.Map<String,Object> input,HttpServletRequest request){return ok(service.completeResearchFlowManualNode(id,nodeCode,java.util.Objects.toString(input==null?null:input.get("note"),"")),request);}
     @GetMapping("/business")
     public ResponseVO<?> business(@RequestParam String kind,@RequestParam(defaultValue="") String keyword,
         @RequestParam(defaultValue="all") String status,@RequestParam(required=false) Long projectId,

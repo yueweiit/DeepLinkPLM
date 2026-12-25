@@ -2,6 +2,7 @@ package com.yuewei.plm.module.partner;
 
 import java.time.OffsetDateTime;
 import java.util.*;
+import com.yuewei.plm.module.integration.crm.productlisting.PartnerCatalogTemplateService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,9 +18,10 @@ public class PartnerListingService {
  @org.springframework.beans.factory.annotation.Autowired private PartnerProductService products;
  @org.springframework.beans.factory.annotation.Autowired private PartnerMaterialService materials;
  @org.springframework.beans.factory.annotation.Autowired private PartnerCatalogPhoneResolver phoneResolver;
+ private final PartnerCatalogTemplateService dynamicTemplates;
 
  public Map<String,Object> catalogOptions(long selectionId,String rowId){
-  permissions.sales("listing");var snapshot=listingSnapshot(selectionId,rowId);var out=new LinkedHashMap<>(snapshot);out.put("photos",catalogPhotos(snapshot,null));
+  permissions.sales("listing");var snapshot=listingSnapshot(selectionId,rowId);var out=new LinkedHashMap<>(snapshot);out.put("photos",catalogPhotos(snapshot,null));var dynamicTemplateList=dynamicTemplates.list(text(snapshot.get("supplierCode")));out.put("plmTemplates",dynamicTemplateList);if(!dynamicTemplateList.isEmpty()){out.put("plmTemplate",dynamicTemplateList.get(0));out.put("templateHash",PartnerQualityRules.digest(store.json,dynamicTemplateList.get(0)));}
   var pairs=new ArrayList<Map<String,Object>>();for(var raw:maps(snapshot.get("selectedPairs"))){var pair=PartnerCatalogSampleRules.pair(snapshot,number(raw.get("phoneModelId")),number(raw.get("colorId")));var evidence=catalogEvidence(snapshot,pair);pair.putAll(evidence);pairs.add(pair);}out.put("pairs",pairs);out.put("externalListingConnected",false);out.remove("refs");return out;
  }
  /** Late colour choices become listing candidates only after an actual receipt; QC/signing stays mandatory. */
@@ -36,14 +38,14 @@ public class PartnerListingService {
   }return result;
  }
  private Map<String,Object> catalogEvidence(Map<String,Object> snapshot,Map<String,Object> pair){
-  String key=text(pair.get("catalogSpecKey"));var rows=store.jdbc.queryForList("select r.record_id,r.status,r.data::text from plm_partner_record r where r.kind='inspection' and r.data->>'sourceKind'='sample' and r.data->>'catalogStyleId'=? and r.supplier_code=? and r.status in ('pending_signature','signed') and r.deleted_flag=0 and ("+store.access.visibleSqlClause("partner","r.record_id")+") order by r.record_id desc",text(snapshot.get("catalogStyleId")),text(snapshot.get("supplierCode")));
+  String key=text(pair.get("catalogSpecKey"));var rows=store.jdbc.queryForList("select r.record_id,r.status,r.data::text from plm_partner_record r where r.kind='inspection' and r.data->>'sourceKind' in ('sample','sample_batch') and r.data->>'catalogStyleId'=? and r.supplier_code=? and r.status in ('pending_signature','signed') and r.deleted_flag=0 and ("+store.access.visibleSqlClause("partner","r.record_id")+") order by r.record_id desc",text(snapshot.get("catalogStyleId")),text(snapshot.get("supplierCode")));
   Map<String,Object> latest=null;for(var row:rows){var candidate=decode(store.json,row.get("data"));candidate.put("status",row.get("status"));candidate.put("id",row.get("record_id"));if(maps(map(candidate.get("resultSnapshot")).get("scope")).stream().anyMatch(s->key.equals(text(s.get("catalogSpecKey"))))){latest=candidate;break;}}
   var result=new LinkedHashMap<String,Object>();result.put("eligible",false);
   if(latest==null){result.put("reason","尚无本规格真实收样后的检验依据");return result;}
-  store.access.requirePartner(number(latest.get("id")));var sample=store.load(number(latest.get("parentId")),"sample",false);
+  store.access.requirePartner(number(latest.get("id")));var matchedScope=maps(map(latest.get("resultSnapshot")).get("scope")).stream().filter(s->key.equals(text(s.get("catalogSpecKey")))).findFirst().orElseThrow();long sampleId=number(matchedScope.get("sampleId"));if(sampleId<=0)sampleId=number(latest.get("parentId"));var sample=store.load(sampleId,"sample",false);
   if(!text(sample.get("sourceType")).equals("catalog")||!key.equals(text(sample.get("catalogSpecKey")))){result.put("reason","检验与真实样品规格不一致，请工程核实");return result;}
   if(!PartnerQualityRules.passedCatalog(latest,key)){result.put("reason",text(latest.get("status")).equals("pending_signature")?"本次检验尚待工厂签字":"最新检验未通过，请工程整改复检");return result;}
-  var scope=maps(map(latest.get("resultSnapshot")).get("scope")).stream().filter(s->key.equals(text(s.get("catalogSpecKey")))).findFirst().orElseThrow();
+  var scope=matchedScope;
   if(!PartnerCatalogSampleRules.qualityBasis(store.json,snapshot,pair).equals(text(scope.get("qualityBasis")))){result.put("reason","本规格材料或配置依据已变化，请工程核实适用检查");return result;}
   if(!latest.containsKey("referenceSample")){result.put("reason","请工程在通过并签字的原样品中指定对照样品");return result;}
   result.put("eligible",true);result.put("reason","");result.put("inspectionId",latest.get("id"));result.put("inspectionHash",latest.get("basisHash"));result.put("sampleId",sample.get("id"));result.put("referenceSample",latest.get("referenceSample"));return result;
@@ -53,17 +55,49 @@ public class PartnerListingService {
   var snapshot=listingSnapshot(number(input.get("selectionId")),required(input.get("selectionRowId"),"来源选样行"));
   require(number(input.get("selectionVersion"))==number(snapshot.get("selectionVersion"))&&number(input.get("selectionRowVersion"))==number(snapshot.get("selectionRowVersion")),"样品选择已变化，请保留输入并重新核对");
   store.jdbc.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))","catalog-listing:"+text(snapshot.get("catalogStyleId")));
-  String name=required(input.get("name"),"商品名称"),intro=required(input.get("introduction"),"简短商品介绍");require(name.length()<=255,"商品名称最长255字");var photos=catalogPhotos(snapshot,input.get("refs"));require(!photos.isEmpty(),"请确认本款实际商品图片");
+  String productLinkMode=text(input.get("productLinkMode"));boolean updateExistingTranslations=!"existing".equals(productLinkMode)||Boolean.TRUE.equals(input.get("updateExistingTranslations"));
+  var existingProduct="existing".equals(productLinkMode)?store.load(number(input.get("existingProductId")),"product",false):Map.<String,Object>of();
+  String name=required(updateExistingTranslations?input.get("name"):existingProduct.get("name"),"商品名称"),intro=required(updateExistingTranslations?input.get("introduction"):existingProduct.getOrDefault("descriptionZh",existingProduct.get("notes")),"简短商品介绍");
+  String nameEn=required(updateExistingTranslations?input.get("nameEn"):existingProduct.get("nameEn"),"英文商品名称"),nameEs=required(updateExistingTranslations?input.get("nameEs"):existingProduct.get("nameEs"),"西语商品名称");
+  String descriptionEn=required(updateExistingTranslations?input.get("descriptionEn"):existingProduct.get("descriptionEn"),"英文商品描述"),descriptionEs=required(updateExistingTranslations?input.get("descriptionEs"):existingProduct.get("descriptionEs"),"西语商品描述");
+  require(name.length()<=255&&nameEn.length()<=255&&nameEs.length()<=255,"商品名称最长255字");var photos=catalogPhotos(snapshot,input.get("refs"));require(!photos.isEmpty(),"请确认本款实际商品图片");
+  String templateId=text(input.get("plmTemplateId"));int templateRevision=(int)number(input.get("plmTemplateRevision"));var dynamicTemplate=templateId.isEmpty()?dynamicTemplates.findActive(text(snapshot.get("supplierCode")),"",0):dynamicTemplates.findEnabledRevision(text(snapshot.get("supplierCode")),templateId,templateRevision);require(!dynamicTemplate.isEmpty(),"请选择当前启用的 PLM 合作规格模板");
   var pairs=new ArrayList<Map<String,Object>>();Set<String> seen=new HashSet<>();
-  for(var raw:maps(input.get("selectedPairs"))){var pair=PartnerCatalogSampleRules.pair(snapshot,number(raw.get("phoneModelId")),number(raw.get("colorId")));require(seen.add(text(pair.get("catalogSpecKey"))),"经营规格重复");var evidence=catalogEvidence(snapshot,pair);require(Boolean.TRUE.equals(evidence.get("eligible")),text(pair.get("specName"))+"："+text(evidence.get("reason")));pair.putAll(evidence);pairs.add(pair);}require(!pairs.isEmpty(),"请选择本次明确决定经营的规格");
-  var basis=new LinkedHashMap<String,Object>();basis.put("catalogStyleId",snapshot.get("catalogStyleId"));basis.put("catalogStyleCode",snapshot.get("catalogStyleCode"));basis.put("name",name);basis.put("introduction",intro);basis.put("photos",photos);basis.put("pairs",pairs);basis.put("supplierCode",snapshot.get("supplierCode"));basis.put("site",text(input.get("site")));
+  for(var raw:maps(input.get("selectedPairs"))){var pair=PartnerCatalogSampleRules.pair(snapshot,number(raw.get("phoneModelId")),number(raw.get("colorId")));require(seen.add(text(pair.get("catalogSpecKey"))),"经营规格重复");var evidence=catalogEvidence(snapshot,pair);require(Boolean.TRUE.equals(evidence.get("eligible")),text(pair.get("specName"))+"："+text(evidence.get("reason")));pair.putAll(evidence);var custom=normalizeDynamicValues(dynamicTemplate,raw);pair.put("dynamicSpecValues",custom.get("values"));pair.put("dynamicSpecValueLabels",custom.get("labels"));pairs.add(pair);}require(!pairs.isEmpty(),"请选择本次明确决定经营的规格");
+  var basis=new LinkedHashMap<String,Object>();basis.put("catalogStyleId",snapshot.get("catalogStyleId"));basis.put("catalogStyleCode",snapshot.get("catalogStyleCode"));basis.put("name",name);basis.put("nameEn",nameEn);basis.put("nameEs",nameEs);basis.put("introduction",intro);basis.put("descriptionZh",intro);basis.put("descriptionEn",descriptionEn);basis.put("descriptionEs",descriptionEs);basis.put("photos",photos);basis.put("pairs",pairs);basis.put("supplierCode",snapshot.get("supplierCode"));basis.put("site",text(input.get("site")));basis.put("plmTemplateId",dynamicTemplate.get("id"));basis.put("plmTemplateRevision",dynamicTemplate.get("revision"));basis.put("plmTemplateHash",PartnerQualityRules.digest(store.json,dynamicTemplate));
   String hash=PartnerQualityRules.digest(store.json,basis);var old=store.jdbc.queryForList("select record_id from plm_partner_record where kind='listing' and data->>'basisHash'=? and deleted_flag=0",hash);
   if(!old.isEmpty()){long id=number(old.get(0).get("record_id"));store.access.requirePartner(id);store.remember("listing",request,id);store.event(id,"catalog_listing_reconfirm",Map.of("requestHash",PartnerQualityRules.digest(store.json,input),"basisHash",hash),request);return operations.detail("listing",id);}
   if(text(input.get("productLinkMode")).equals("create"))require(!Boolean.TRUE.equals(store.jdbc.queryForObject("select exists(select 1 from plm_partner_record where kind='product' and deleted_flag=0 and (data->>'catalogStyleId'=? or exists(select 1 from jsonb_array_elements(coalesce(data->'catalogLinks','[]')) x where x->>'catalogStyleId'=?)))",Boolean.class,text(snapshot.get("catalogStyleId")),text(snapshot.get("catalogStyleId")))),"本款已有内部经营档案，请明确关联已有档案，不能重复创建");
-  var linked=products.linkCatalogListing(snapshot,pairs,input,request);long productId=number(linked.get("productId"));materials.inherit(productId,photos);
+  var linkInput=new LinkedHashMap<String,Object>(input);linkInput.put("name",name);linkInput.put("nameEn",nameEn);linkInput.put("nameEs",nameEs);linkInput.put("introduction",intro);linkInput.put("descriptionEn",descriptionEn);linkInput.put("descriptionEs",descriptionEs);
+  var linked=products.linkCatalogListing(snapshot,pairs,linkInput,request);long productId=number(linked.get("productId"));materials.inherit(productId,photos);
   long id=store.create("listing",name);var d=new LinkedHashMap<String,Object>();d.put("name",name);d.put("parentId",productId);d.put("productId",productId);for(String field:List.of("catalogStyleId","catalogStyleCode","catalogStyleLabel","supplierCode","selectionId","selectionRowId"))d.put(field,snapshot.get(field));
-  d.put("basis",basis);d.put("basisHash",hash);d.put("pairs",linked.get("pairs"));d.put("phoneModelIds",pairs.stream().map(p->p.get("phoneModelId")).distinct().toList());d.put("phones",pairs.stream().flatMap(p->maps(p.get("phones")).stream()).distinct().toList());d.put("color",pairs.stream().map(p->text(p.get("colorName"))).distinct().collect(java.util.stream.Collectors.joining(" / ")));d.put("status","not_connected");d.put("confirmedBy",store.access.actorId());d.put("confirmedAt",OffsetDateTime.now().toString());d.put("reason","销售确认已保存，待在上架产品目录提交 CRM 上架");
+  d.put("basis",basis);d.put("basisHash",hash);d.put("plmTemplateId",dynamicTemplate.get("id"));d.put("plmTemplateRevision",dynamicTemplate.get("revision"));d.put("plmTemplateHash",basis.get("plmTemplateHash"));d.put("pairs",linked.get("pairs"));d.put("phoneModelIds",pairs.stream().map(p->p.get("phoneModelId")).distinct().toList());d.put("phones",pairs.stream().flatMap(p->maps(p.get("phones")).stream()).distinct().toList());d.put("color",pairs.stream().map(p->text(p.get("colorName"))).distinct().collect(java.util.stream.Collectors.joining(" / ")));d.put("status","not_connected");d.put("confirmedBy",store.access.actorId());d.put("confirmedAt",OffsetDateTime.now().toString());d.put("reason","销售确认已保存，待在上架产品目录提交 CRM 上架");
   d.put("requestHash",PartnerQualityRules.digest(store.json,input));store.remember("listing",request,id);materials.inherit(id,photos);store.revision(id,d);store.save(id,d);store.event(id,"catalog_listing_confirm",Map.of("basisHash",hash,"productId",productId,"catalogStyleId",snapshot.get("catalogStyleId"),"reason",d.get("reason"),"requestHash",d.get("requestHash")),request);return operations.detail("listing",id);
+ }
+
+ private Map<String,Object> normalizeDynamicValues(Map<String,Object> template,Map<String,Object> rawPair){
+  var supplied=map(rawPair.get("specValues"));var suppliedLabels=map(rawPair.get("specValueLabels"));
+  var definition=map(template.get("definition"));var fields=maps(definition.get("fields"));
+  var otherFields=fields.stream().filter(field->text(field.getOrDefault("role","OTHER")).equalsIgnoreCase("OTHER")).toList();
+  var allowed=new HashSet<String>();otherFields.forEach(field->allowed.add(text(field.get("id"))));
+  require(supplied.keySet().stream().allMatch(allowed::contains)&&suppliedLabels.keySet().stream().allMatch(allowed::contains),"自定义规格包含模板中不存在的字段，请重新选择模板");
+  var values=new LinkedHashMap<String,String>();var labels=new LinkedHashMap<String,Map<String,String>>();
+  for(var field:otherFields){String id=required(field.get("id"),"模板字段编号"),name=text(field.getOrDefault("name",id)),type=text(field.getOrDefault("type","TEXT")).toUpperCase(Locale.ROOT);Object raw=supplied.get(id);var translated=map(suppliedLabels.get(id));
+   if("SELECT".equals(type)){
+    String selected=text(raw);var options=maps(field.get("options"));if(options.isEmpty()){String groupId=text(field.get("codeGroupId"));options=maps(definition.get("codeGroups")).stream().filter(group->groupId.equals(text(group.get("id")))).findFirst().map(group->maps(group.get("options"))).orElse(List.of());}
+    var option=options.stream().filter(candidate->selected.equals(text(candidate.get("id")))||selected.equals(text(candidate.get("code")))||selected.equals(text(candidate.get("name")))||selected.equals(text(candidate.get("nameEn")))||selected.equals(text(candidate.get("nameEs")))).findFirst().orElse(null);
+    if(option==null){require(!Boolean.TRUE.equals(field.get("required"))&&selected.isBlank(),"请选择"+name);continue;}
+    values.put(id,required(option.get("id"),name+"选项编号"));
+   }else if("TEXT".equals(type)){
+    var rawMap=map(raw);String zh=text(translated.getOrDefault("zh",rawMap.getOrDefault("zh",rawMap.getOrDefault("nameZh",rawMap.get("name")))));String en=text(translated.getOrDefault("en",rawMap.getOrDefault("en",rawMap.get("nameEn"))));String es=text(translated.getOrDefault("es",rawMap.getOrDefault("es",rawMap.get("nameEs"))));
+    if(!(zh.isEmpty()&&en.isEmpty()&&es.isEmpty())){require(!zh.isEmpty()&&!en.isEmpty()&&!es.isEmpty(),name+"需要填写中文、英文和西语");require(zh.length()<=500&&en.length()<=500&&es.length()<=500,name+"每种语言最多500字");values.put(id,zh);labels.put(id,Map.of("zh",zh,"en",en,"es",es));}
+    else require(!Boolean.TRUE.equals(field.get("required")),"请填写"+name+"的中文、英文和西语");
+   }else if("NUMBER".equals(type)){
+    String value=text(raw);if(value.isEmpty()){require(!Boolean.TRUE.equals(field.get("required")),"请填写"+name);continue;}
+    try{var number=new java.math.BigDecimal(value);require(value.length()<=128,"规格字段"+name+"数值过长");values.put(id,number.stripTrailingZeros().toPlainString());}catch(NumberFormatException failure){throw invalid(name+"必须是有效数字");}
+   }
+  }
+  return Map.of("values",values,"labels",labels);
  }
  /** Read the actual old sales state and new confirmations together; never relabel a PP draft as listed. */
  public Map<String,Object> catalogPage(Map<String,String> q){

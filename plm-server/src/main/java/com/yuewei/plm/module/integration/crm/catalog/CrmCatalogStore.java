@@ -131,6 +131,26 @@ class CrmCatalogStore {
                 .stream().findFirst().orElse(null);
     }
 
+    Map<String,Object> approvalJobStatus(long product,long jobId) {
+        return jdbc.queryForList("""
+                select job_id as "jobId",action,state,step,error_message as "errorMessage",updated_at as "updatedAt"
+                  from plm_crm_catalog_job
+                 where product_id=? and job_id=? and action='APPROVAL_MOLD_STATUS'
+                """,product,jobId).stream().findFirst().orElse(null);
+    }
+
+    @Transactional
+    void retryApprovalJobFromConnector(long product,long jobId) {
+        lockProduct(product);
+        if(hasActive(product))throw invalid("商品的其他 CRM 同步任务仍在执行");
+        int updated=jdbc.update("""
+                update plm_crm_catalog_job set state='pending',available_at=now(),attempts=0,lease_token=null,
+                    lease_until=null,error_message=null,updated_at=now()
+                 where product_id=? and job_id=? and action='APPROVAL_MOLD_STATUS' and state='failed'
+                """,product,jobId);
+        if(updated!=1)throw invalid("CRM 开模状态任务不能重试，请查看当前任务状态");
+    }
+
     void progress(Job job, String step) {
         int updated = jdbc.update("""
                 update plm_crm_catalog_job set step=?,lease_until=now()+interval '3 minutes',updated_at=now()

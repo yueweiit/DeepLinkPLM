@@ -30,7 +30,8 @@ const menuGroups: MenuGroup[] = [
   {
     title: '型号研发',
     items: [
-      { path: '/market-watch', title: '开模申请', icon: 'Monitor', permission: 'collaboration:view' },
+      { path: '/market-watch', title: '手机市场观察', icon: 'Monitor', permission: 'collaboration:view' },
+      { path: '/mold-application-create', title: '开模申请', icon: 'DocumentAdd', permission: 'collaboration:view' },
       { path: '/mold-applications', title: '开模申请进度', icon: 'DocumentChecked', permission: 'collaboration:view' },
       { path: '/mold-schedules', title: '开模时间管控', icon: 'Timer', permission: 'schedule:read' },
       { path: '/model-samples', title: '样品管理', icon: 'Box', permission: 'partner:view' },
@@ -74,7 +75,8 @@ const menuGroups: MenuGroup[] = [
       { path: '/system/users', title: '组织账号', icon: 'Avatar', permission: 'pilot:admin' },
       { path: '/system/roles', title: '角色权限', icon: 'Key', permission: 'pilot:admin' },
       { path: '/system/operation-log', title: '系统日志', icon: 'Tickets', permission: 'admin:log' },
-      { path: '/approval-tasks', title: '流程配置', icon: 'Checked', permission: 'approval:view' },
+      { path: '/approval-tasks', title: '研发时间线模板', icon: 'Checked', permission: 'approval:view' },
+      { path: '/approval-center/mold-workflows', title: '审批中心', icon: 'Checked', permission: 'approval:view' },
       { path: '/system/integrations', title: '系统对接', icon: 'Connection', permission: 'integration:view' },
       { path: '/system/trials', title: '试点范围配置', icon: 'SetUp', permission: 'trial:manage' },
       { path: '/system/import', title: '数据导入导出', icon: 'Upload', permission: 'admin:import' }

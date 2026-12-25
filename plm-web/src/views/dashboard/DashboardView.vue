@@ -21,7 +21,7 @@ import {
   type TimelineNodeVO
 } from '@/api/modules/project'
 import { uploadTimelineAttachment } from '@/api/modules/attachment'
-import { createProduct, getProductProductionColors, type ProductCreatePayload, type ProductProductionColor } from '@/api/modules/product'
+import { createProduct, getProductProductionColors, getResearchFlowTemplates, type ProductCreatePayload, type ProductProductionColor, type ResearchFlowTemplateOption } from '@/api/modules/product'
 import { useUserStore } from '@/stores/user'
 import { findCurrentTimelineStep, mapTimelineStages, type TimelineStageView } from '@/utils/timelineAdapter'
 import { normalizeLegacyProductTarget } from '@/utils/projectRoute'
@@ -178,6 +178,7 @@ interface CreateProjectForm {
   currentStage: string
   expectedReleaseDate: string
   projectSummary: string
+  researchFlowTemplateId: number | null
 }
 
 const router = useRouter()
@@ -232,8 +233,11 @@ const createProjectForm = reactive<CreateProjectForm>({
   customerName: '',
   currentStage: '立项确认',
   expectedReleaseDate: '',
-  projectSummary: ''
+  projectSummary: '',
+  researchFlowTemplateId: null
 })
+
+const researchFlowTemplates=ref<ResearchFlowTemplateOption[]>([])
 
 const projectOrderOptions = computed<ProjectOrderOption[]>(() => [])
 
@@ -814,6 +818,12 @@ function handleQuickAction(action: QuickActionItem) {
 function openCreateProjectDialog() {
   createProjectVisible.value = true
   loadProductLineOptions()
+  loadResearchFlowTemplates()
+}
+
+async function loadResearchFlowTemplates(){
+  try{researchFlowTemplates.value=await getResearchFlowTemplates();const published=researchFlowTemplates.value.filter(row=>row.status==='published');if(!published.some(row=>row.templateId===createProjectForm.researchFlowTemplateId))createProjectForm.researchFlowTemplateId=published.find(row=>row.defaultFlag)?.templateId??published[0]?.templateId??null}
+  catch{researchFlowTemplates.value=[];createProjectForm.researchFlowTemplateId=null}
 }
 
 async function loadProductLineOptions() {
@@ -862,6 +872,7 @@ function validateCreateProjectForm() {
   if (!createProjectForm.ownerUserName.trim()) return '请填写项目负责人'
   if (!createProjectForm.expectedReleaseDate) return '请选择预期发布时间'
   if (!createProjectForm.projectSummary.trim()) return '请填写项目说明'
+  if (createProjectForm.projectType==='product_line' && !createProjectForm.researchFlowTemplateId) return '请选择已发布的新品研发流程'
   if (createProjectForm.projectType === 'model_variant') {
     if (!createProjectForm.parentProductId) return '新型号线必须选择对应产品'
     if (!createProjectForm.model.trim()) return '新型号线必须填写机型'
@@ -876,6 +887,8 @@ function buildCreateProjectPayload(): ProductCreatePayload {
     parentProductId: isModelVariant ? createProjectForm.parentProductId : null,
     productName: createProjectForm.productName.trim(),
     productType: createProjectForm.projectType,
+    developmentMode: isModelVariant ? undefined : 'launch_v1',
+    researchFlowTemplateId: isModelVariant ? undefined : createProjectForm.researchFlowTemplateId || undefined,
     model: isModelVariant ? createProjectForm.model.trim() : '--',
     versionNo: 'A',
     createdBy: currentUserName.value || 'system',
@@ -1190,6 +1203,13 @@ onMounted(loadInProgressProjects)
               { label: '新型号线', value: 'model_variant' }
             ]"
           />
+        </el-form-item>
+
+        <el-form-item v-if="createProjectForm.projectType==='product_line'" :label='uiText("新品研发流程")' required>
+          <el-select v-model="createProjectForm.researchFlowTemplateId" filterable :placeholder='uiText("选择已发布流程模板")'>
+            <el-option v-for="template in researchFlowTemplates.filter(row=>row.status==='published')" :key="template.templateId" :label="`${template.templateName} · V${template.versionNo}${template.defaultFlag?' · 默认':''}`" :value="template.templateId" />
+          </el-select>
+          <div v-if="researchFlowTemplates.find(row=>row.templateId===createProjectForm.researchFlowTemplateId)" class="subtle-text">{{researchFlowTemplates.find(row=>row.templateId===createProjectForm.researchFlowTemplateId)?.nodes.map(node=>node.name).join(' → ')}}</div>
         </el-form-item>
 
         <el-form-item :label='uiText("项目名称")' required>

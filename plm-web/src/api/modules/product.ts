@@ -5,6 +5,8 @@ import { notConnected } from '../notConnected'
 
 
 export interface ProductCreatePayload {
+  developmentMode?: 'launch_v1'
+  researchFlowTemplateId?: number
   developmentRequirements?: string
   targetCost?: number | null
   expectedDeliveryDate?: string | null
@@ -65,6 +67,18 @@ export interface ProductBomTemplateOption {
   engineering?: boolean
   defaultForProduct?: boolean
 }
+
+export interface ResearchFlowTemplateOption {
+  templateId:number
+  templateName:string
+  versionNo:number
+  status:'draft'|'published'|'archived'
+  defaultFlag:boolean
+  nodes:Array<{stepNo:number;nodeCode:string;name:string;nodeType?:'SYSTEM'|'MANUAL';systemAction?:string;legacyStages?:number[];ownerUserId?:number|null;description?:string;requiredMaterials?:string[]}>
+  description?:string
+}
+
+export async function getResearchFlowTemplates():Promise<ResearchFlowTemplateOption[]>{return unwrapResponse(await request.get('/product-research/workflow-templates'))}
 
 export interface ProductTemplateRow {
   productId: number
@@ -171,6 +185,8 @@ function toCreatePayload(payload: ProductCreatePayload | Partial<ProductFormPayl
   const explicitPayload = payload as ProductCreatePayload
   const formPayload = payload as Partial<ProductFormPayload>
   return {
+    developmentMode: explicitPayload.developmentMode,
+    researchFlowTemplateId: explicitPayload.researchFlowTemplateId ?? formPayload.researchFlowTemplateId,
     customerId: explicitPayload.customerId ?? null,
     parentProductId: productType === 'model_variant' ? payload.parentProductId ?? null : null,
     bomTemplateId: productType === 'model_variant' ? payload.bomTemplateId : undefined,

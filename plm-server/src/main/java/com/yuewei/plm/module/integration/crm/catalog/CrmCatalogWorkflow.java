@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +55,10 @@ class CrmCatalogWorkflow {
         var line = data.product(job.productId());
         if ("MOLD_STATUS".equals(job.action())) {
             syncArrivals(job, line);
+            return;
+        }
+        if ("APPROVAL_MOLD_STATUS".equals(job.action())) {
+            syncApprovalMoldStatus(job,line);
             return;
         }
         if ("PUBLISH".equals(job.action()) && (!line.launched() || !line.onSale())) {
@@ -817,6 +822,56 @@ class CrmCatalogWorkflow {
         }
         if (rows.isEmpty()) store.complete(job,json.createObjectNode(),true);
         else finish(job,updateMoldStatuses(job,product,rows,statusPhonesByExternal));
+    }
+
+    private void syncApprovalMoldStatus(CrmCatalogStore.Job job,CrmCatalogData.Product product) {
+        var targetCodes=new LinkedHashSet<String>();
+        for(JsonNode value:job.payload().path("skuCodes")){String code=value.asText("").trim();if(!code.isBlank())targetCodes.add(code);}
+        if(targetCodes.isEmpty())throw invalid("CRM 开模状态事件缺少本次申请的 PLM 成品编码");
+        var targetReceipts=store.receipts(product.id()).stream()
+                .filter(receipt->targetCodes.contains(Objects.toString(receipt.get("itemCode"),""))).toList();
+        var foundCodes=new LinkedHashSet<String>();
+        targetReceipts.forEach(receipt->foundCodes.add(Objects.toString(receipt.get("itemCode"),"")));
+        var missingCodes=targetCodes.stream().filter(code->!foundCodes.contains(code)).toList();
+        if(!missingCodes.isEmpty())throw invalid("CRM 缺少本次开模申请成品编码的有效 SKU 绑定或同步回执："+String.join("、",missingCodes));
+        var ordinary=data.skus(product,null,null,"");
+        var ordinaryById=new HashMap<Long,CrmCatalogData.Sku>();
+        ordinary.forEach(sku->ordinaryById.put(sku.id(),sku));
+        var mappingsById=new HashMap<Long,CrmCatalogData.Mapping>();
+        data.mappings(product.id()).forEach(mapping->mappingsById.put(mapping.id(),mapping));
+        var rows=new ArrayList<ObjectNode>();
+        var phonesByExternal=new HashMap<String,Set<String>>();
+        for(var receipt:targetReceipts) {
+            String external=Objects.toString(receipt.get("externalSkuId"),"");
+            String crmSku=Objects.toString(receipt.get("crmSkuId"),"");
+            String itemCode=Objects.toString(receipt.get("itemCode"),"");
+            if(external.isBlank()||crmSku.isBlank()||itemCode.isBlank())
+                throw invalid("CRM 开模状态目标缺少有效 SKU 回执，请核对主绑定或附加绑定");
+            if("1".equals(Objects.toString(receipt.get("moldStatus"),"")))continue;
+            var phoneCodes=new LinkedHashSet<String>();
+            if(receipt.get("localSkuId") instanceof Number localId) {
+                var sku=ordinaryById.get(localId.longValue());
+                if(sku==null||!itemCode.equals(sku.itemCode()))
+                    throw invalid("CRM SKU 回执与 PLM 普通 SKU 实物编码不一致，请核对");
+                if(!sku.phoneCode().isBlank())phoneCodes.add(sku.phoneCode());
+            } else if(receipt.get("mappingId") instanceof Number mappingId) {
+                var mapping=mappingsById.get(mappingId.longValue());
+                if(mapping==null)throw invalid("CRM 共用 SKU 缺少有效的 PLM 共用成品映射");
+                for(Long phoneId:mapping.phoneIds())ordinary.stream()
+                        .filter(sku->Objects.equals(sku.phoneId(),phoneId))
+                        .map(CrmCatalogData.Sku::phoneCode).filter(code->code!=null&&!code.isBlank())
+                        .findFirst().ifPresent(phoneCodes::add);
+                if(phoneCodes.isEmpty()&&!mapping.referencePhoneCode().isBlank())phoneCodes.add(mapping.referencePhoneCode());
+            } else throw invalid("CRM SKU 回执未绑定 PLM 普通 SKU 或有效共用成品映射");
+            if(phoneCodes.isEmpty())throw invalid("CRM SKU 缺少可核验的手机型号编码");
+            rows.add(json.createObjectNode().put("externalSkuId",external).put("moldStatus","1"));
+            phonesByExternal.put(external,phoneCodes);
+        }
+        if(rows.isEmpty()) {
+            finish(job,json.createObjectNode().put("syncStatus","SYNCED").put("moldStatus","1"));
+            return;
+        }
+        finish(job,updateMoldStatuses(job,product,rows,phonesByExternal));
     }
 
     private JsonNode updateMoldStatuses(CrmCatalogStore.Job job, CrmCatalogData.Product product,

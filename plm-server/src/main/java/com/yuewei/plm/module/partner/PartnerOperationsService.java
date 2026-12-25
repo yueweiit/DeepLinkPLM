@@ -23,6 +23,7 @@ public class PartnerOperationsService {
  public Map<String,Object> page(String kind,Map<String,String> q){permissions.view(kind);return query.page(kind,q);}
  public Map<String,Object> detail(String kind,long id){
   permissions.view(kind);var d=store.load(id,kind,false);d.put("events",store.events(id));d.put("files",store.files(id));
+  if(kind.equals("inspection")){var scopes=store.jdbc.queryForList("select sample_record_id as \"sampleId\",sample_version as \"sampleVersion\",catalog_style_id as \"catalogStyleId\",phone_model_id as \"phoneModelId\",color_id as \"colorId\",catalog_spec_key as \"catalogSpecKey\",quality_basis as \"qualityBasis\",received_qty as \"receivedQty\" from plm_partner_inspection_scope where inspection_id=? order by scope_id",id);if(!scopes.isEmpty())d.put("inspectionSources",scopes);}
   if(kind.equals("sample_fee"))d.put("balances",SampleFeeLedger.balances(maps(d.get("events"))));
   if(kind.equals("fulfilment")&&!permissions.costs())d.put("events",maps(d.get("events")).stream().filter(e->!text(e.get("action")).equals("expense")&&!text(map(e.get("data")).get("purpose")).equals("cooperation_cost")).toList());
   return d;
@@ -73,12 +74,73 @@ public class PartnerOperationsService {
   long id=store.create(kind,text(d.get("name")));d.put("refs",List.of());store.remember(kind,request,id);store.revision(id,d);store.save(id,d);store.event(id,"operation_create",Map.of("kind",kind,"name",d.get("name")),request);return detail(kind,id);
  }
 
+ /** Create one inspection draft for several real catalog samples of the same supplier/style/configuration. */
+ @Transactional public Map<String,Object> createBatchInspection(Map<String,Object> input){
+  permissions.write("inspection");
+  String request=required(input.get("requestId"),"提交标识"); Long repeated=store.created("inspection",request);
+  if(repeated!=null)return detail("inspection",repeated);
+  var ids=phoneIds(input.get("sampleIds")); require(ids.size()>1&&ids.size()<=100,"批量检验至少选择2个、最多100个真实样品");
+  var sources=new ArrayList<Map<String,Object>>(); Set<String> scopeKeys=new HashSet<>(); String supplier="",style="",configuration=""; long styleId=0;
+  for(long id:ids){
+   var sample=source(id); require("sample".equals(text(sample.get("kind"))),"批量检验只能选择真实收样样品");
+   require("catalog".equals(text(sample.get("sourceType"))),"批量检验只支持合作产品目录样品");
+   require(!Boolean.TRUE.equals(sample.get("pending"))&&!"voided".equals(text(sample.get("receiptStatus"))),"样品来源尚未核实或已作废");
+   String currentSupplier=text(sample.get("supplierCode")); long currentStyle=number(sample.get("catalogStyleId")); String currentConfig=text(sample.get("catalogConfigurationKey"));
+   if(supplier.isEmpty()){supplier=currentSupplier;style=text(sample.get("catalogStyleCode"));configuration=currentConfig;styleId=currentStyle;}
+   require(supplier.equals(currentSupplier)&&styleId==currentStyle&&configuration.equals(currentConfig),"批量检验必须是同一供应商、同一目录款式和同一技术配置");
+   requireCatalogColorMapped(sample);
+   long qty=number(sample.getOrDefault("effectiveReceivedQty",sample.get("receivedQty")));require(qty>0,"每个颜色都必须有实际收样数量");
+   var scope=PartnerCatalogSampleRules.qualityScope(sample);scope.put("sampleVersion",number(sample.get("version")));scope.put("qty",qty);scope.put("receivedQty",qty);scope.put("qualityBasis",required(scope.get("qualityBasis"),"样品缺少质量依据"));require(scopeKeys.add(PartnerQualityRules.scopeKey(scope)),"同一目录规格只能选择一个真实收样批次");sources.add(Map.of("sampleId",id,"sampleVersion",number(sample.get("version")),"scope",scope));
+  }
+  var named=new LinkedHashMap<>(input);named.put("name",text(input.getOrDefault("name",style+" · 多颜色检验")));
+  var allowedScopes=sources.stream().map(s->{var value=new LinkedHashMap<String,Object>(map(s.get("scope")));value.put("sampleId",number(s.get("sampleId")));value.put("sampleVersion",number(s.get("sampleVersion")));return value;}).toList();
+  var d=base(named); d.put("parentId",ids.get(0));d.put("sourceKind","sample_batch");d.put("supplierCode",supplier);d.put("factory",text(input.get("factory")));d.put("allowedScope",allowedScopes);d.put("inspectionSources",sources);d.put("catalogStyleId",styleId);d.put("catalogStyleCode",style);d.put("catalogConfigurationKey",configuration);d.put("sampleIds",ids);
+  long id=store.create("inspection",text(d.get("name")));d.put("refs",List.of());store.remember("inspection",request,id);store.revision(id,d);store.save(id,d);store.event(id,"inspection_batch_create",Map.of("sampleIds",ids,"scopeCount",sources.size()),request);
+  for(var row:sources){var scope=map(row.get("scope"));store.jdbc.update("insert into plm_partner_inspection_scope(inspection_id,sample_record_id,sample_version,catalog_style_id,phone_model_id,color_id,catalog_spec_key,quality_basis,received_qty,created_by) values(?,?,?,?,?,?,?,?,?,?)",id,number(row.get("sampleId")),number(row.get("sampleVersion")),number(scope.get("catalogStyleId")),number(scope.get("phoneModelId")),number(scope.get("colorId")),text(scope.get("catalogSpecKey")),text(scope.get("qualityBasis")),number(scope.getOrDefault("receivedQty",scope.get("qty"))),store.access.actorId());}
+  return detail("inspection",id);
+ }
+
  private List<Map<String,Object>> inspectionScope(Map<String,Object> p){
   if(text(p.get("kind")).equals("fulfilment"))return maps(p.get("lines"));
-  if(text(p.get("sourceType")).equals("catalog"))return List.of(PartnerCatalogSampleRules.qualityScope(p));
+  if(text(p.get("sourceType")).equals("catalog")){requireCatalogColorMapped(p);return List.of(PartnerCatalogSampleRules.qualityScope(p));}
   long spec=number(p.get("specId"));if(spec>0)return List.of(Map.of("specId",spec,"specName",text(p.get("specName")),"productId",number(p.get("productId")),"qualityBasis",qualityBasis(spec,text(p.get("supplierCode")))));
   // Self-developed samples have no fabricated commercial specification or SKU identity.
   return List.of(Map.of("specId",0,"specName",required(p.get("specName"),"自研样品适用型号／规格"),"projectId",number(p.get("projectId"))));
+ }
+ private void requireCatalogColorMapped(Map<String,Object> sample){
+  long colorId=number(sample.get("colorId"));String supplier=text(sample.get("supplierCode"));
+  require(colorId>0&&Boolean.TRUE.equals(store.jdbc.queryForObject("""
+          select exists(
+            select 1 from plm_supplier_color sc
+            join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end
+            where sc.color_id=? and sc.supplier_code=? and sc.status='active'
+              and ci.code_type='color' and ci.status='enabled' and ci.deleted_flag=0 and ci.code_value ~ '^[0-9]{2}$'
+          )
+          """,Boolean.class,colorId,supplier)),"供应商颜色尚未关联有效的 PLM 标准颜色编码，不能进入质检依据");
+ }
+ private void validateBatchInspectionSources(Map<String,Object> inspection,Map<String,Object> input){
+  var allowed=maps(inspection.get("allowedScope"));var requested=maps(input.get("scope"));var included=new HashSet<String>();
+  for(var row:requested)included.add(PartnerQualityRules.scopeKey(row));
+  for(var saved:allowed){
+   if(!included.contains(PartnerQualityRules.scopeKey(saved)))continue;
+   long sampleId=number(saved.get("sampleId"));var sample=source(sampleId);
+   require("sample".equals(text(sample.get("kind")))&&"catalog".equals(text(sample.get("sourceType"))),"批量检验范围必须引用真实合作产品收样");
+   require(!Boolean.TRUE.equals(sample.get("pending"))&& !"voided".equals(text(sample.get("receiptStatus"))),"样品来源尚未核实或已作废");
+   require(number(sample.get("version"))==number(saved.get("sampleVersion")),"本次检验所选颜色的收样记录已变化，请重新发起并核对实际样品");
+   requireCatalogColorMapped(sample);
+   var current=PartnerCatalogSampleRules.qualityScope(sample);
+   require(PartnerQualityRules.scopeKey(current).equals(PartnerQualityRules.scopeKey(saved))
+           &&text(current.get("qualityBasis")).equals(text(saved.get("qualityBasis")))
+           &&number(current.get("qty"))==number(saved.get("qty")),
+           "本次检验所选颜色的规格、质量依据或实收数量已变化，请重新发起检验");
+  }
+ }
+ private void replaceInspectionScopeRows(long inspectionId,List<Map<String,Object>> scopes){
+  store.jdbc.update("delete from plm_partner_inspection_scope where inspection_id=?",inspectionId);
+  for(var scope:scopes){
+   long sampleId=number(scope.get("sampleId")),sampleVersion=number(scope.get("sampleVersion"));
+   store.jdbc.update("insert into plm_partner_inspection_scope(inspection_id,sample_record_id,sample_version,catalog_style_id,phone_model_id,color_id,catalog_spec_key,quality_basis,received_qty,created_by) values(?,?,?,?,?,?,?,?,?,?)",inspectionId,sampleId,sampleVersion,number(scope.get("catalogStyleId")),number(scope.get("phoneModelId")),number(scope.get("colorId")),text(scope.get("catalogSpecKey")),text(scope.get("qualityBasis")),number(scope.getOrDefault("receivedQty",scope.get("qty"))),store.access.actorId());
+  }
  }
  String qualityBasis(long spec,String supplier){
   var snapshot=products.snapshot(spec,supplier,false);var rows=store.jdbc.queryForList("select data::text from plm_partner_spec where spec_id=? and deleted_flag=0",spec);var d=decode(store.json,rows.get(0).get("data"));
@@ -129,7 +191,13 @@ public class PartnerOperationsService {
    d.put("draftResult",draft);return Map.of("draftOnly",true,"draft",draft);
   }
   if(action.equals("confirm")){
-   require(text(d.get("status")).equals("draft"),"检验已冻结；整改或复检须新增关联记录");var p=source(number(d.get("parentId")));d.put("allowedScope",inspectionScope(p));var result=PartnerQualityRules.result(d,input);
+   require(text(d.get("status")).equals("draft"),"检验已冻结；整改或复检须新增关联记录");var p=source(number(d.get("parentId")));if(!"sample_batch".equals(text(d.get("sourceKind"))))d.put("allowedScope",inspectionScope(p));else validateBatchInspectionSources(d,input);var result=PartnerQualityRules.result(d,input);
+   if("sample_batch".equals(text(d.get("sourceKind")))){
+    var confirmedScopes=maps(result.get("scope"));d.put("allowedScope",confirmedScopes);
+    d.put("sampleIds",confirmedScopes.stream().map(s->number(s.get("sampleId"))).toList());
+    d.put("inspectionSources",confirmedScopes.stream().map(s->Map.<String,Object>of("sampleId",number(s.get("sampleId")),"sampleVersion",number(s.get("sampleVersion")),"scope",s)).toList());
+    replaceInspectionScopeRows(id,confirmedScopes);
+   }
    if(!text(result.get("issues")).isEmpty())requirePicture(id,result.get("refs"));
    result.put("inspector",store.access.actor().displayName());result.put("inspectorId",store.access.actorId());result.put("confirmedAt",OffsetDateTime.now().toString());
    if(text(d.get("sourceKind")).equals("fulfilment")){
@@ -149,7 +217,10 @@ public class PartnerOperationsService {
    var signed=new LinkedHashMap<String,Object>();signed.put("name",required(input.get("representativeName"),"工厂代表姓名"));signed.put("position",required(input.get("representativePosition"),"工厂代表岗位"));signed.put("signatureFileId",file);signed.put("signatureChecksum",image.get(0).get("checksum"));signed.put("basisHash",d.get("basisHash"));signed.put("signedAt",OffsetDateTime.now().toString());signed.put("recordedBy",store.access.actorId());d.put("factorySignature",signed);d.put("status","signed");return signed;
   }
   if(action.equals("reference")){
-   require(text(d.get("sourceKind")).equals("sample")&&text(d.get("status")).equals("signed")&&text(map(d.get("resultSnapshot")).get("result")).equals("pass"),"仅本次检验通过且工厂已签的样品可指定对照用途");var p=source(number(d.get("parentId")));require(text(p.get("kind")).equals("sample"),"对照样品引用原台账");
+   require(Set.of("sample","sample_batch").contains(text(d.get("sourceKind")))&&text(d.get("status")).equals("signed")&&text(map(d.get("resultSnapshot")).get("result")).equals("pass"),"仅本次检验通过且工厂已签的真实样品可指定对照用途");
+   long selectedSample=number(input.get("sampleId"));if("sample".equals(text(d.get("sourceKind"))))selectedSample=number(d.get("parentId"));
+    if("sample_batch".equals(text(d.get("sourceKind")))){long requestedSample=selectedSample;require(maps(d.get("allowedScope")).stream().anyMatch(s->number(s.get("sampleId"))==requestedSample),"请选择本次检验范围内的真实样品");}
+   var p=source(selectedSample);require(text(p.get("kind")).equals("sample"),"对照样品引用原台账");
    var positions=maps(SampleLedger.replay(store.events(number(p.get("id")))).view().get("positions")).stream()
            .filter(pos->number(pos.get("onhand"))>0).toList();
    String requestedLocation=text(input.get("location"));

@@ -25,6 +25,7 @@ public class PartnerOperationsController {
  @GetMapping("/{kind}") public ResponseVO<?> page(@PathVariable String kind,@RequestParam Map<String,String> q,HttpServletRequest r){return ok(service.page(kind,q),r);}
  @GetMapping("/{kind}/{id}") public ResponseVO<?> detail(@PathVariable String kind,@PathVariable long id,HttpServletRequest r){return ok(service.detail(kind,id),r);}
  @PostMapping("/{kind}") public ResponseVO<?> create(@PathVariable String kind,@RequestBody Map<String,Object> d,HttpServletRequest r){return ok(service.create(kind,d),r);}
+ @PostMapping("/inspection/batch") public ResponseVO<?> batchInspection(@RequestBody Map<String,Object> d,HttpServletRequest r){return ok(service.createBatchInspection(d),r);}
  @PostMapping("/{kind}/{id}/actions/{action}") public ResponseVO<?> action(@PathVariable String kind,@PathVariable long id,@PathVariable String action,@RequestBody Map<String,Object> d,HttpServletRequest r){return ok(service.action(kind,id,action,d),r);}
  @PostMapping("/products/{id}/listing-confirmations") public ResponseVO<?> listing(@PathVariable long id,@RequestBody Map<String,Object> d,HttpServletRequest r){return ok(listings.confirm(id,d),r);}
  @GetMapping("/catalog/listing-options") public ResponseVO<?> catalogListingOptions(@RequestParam long selectionId,@RequestParam String selectionRowId,HttpServletRequest r){return ok(listings.catalogOptions(selectionId,selectionRowId),r);}

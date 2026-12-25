@@ -98,7 +98,8 @@ final class PartnerReceiptColors {
   }
   required(value,"实收颜色");
   require(!Boolean.TRUE.equals(snapshot.get("splitColorList"))||!slashKey(value).equals(slashKey(text(snapshot.get("color")))),"请按实收颜色分别登记。实际为一件双色款时，可选择已有供方颜色或用加号填写组合色");
-  var matched=allowed.stream().filter(c->fold(text(c.get("name"))).equals(fold(value))).toList();
+  var matched=allowed.stream().filter(c->List.of(text(c.get("name")),text(c.get("nameEn")),text(c.get("nameEs")))
+      .stream().anyMatch(name->!name.isBlank()&&fold(name).equals(fold(value)))).toList();
   if(atReceipt(snapshot)&&matched.size()>1){
    int specificity=matched.stream().mapToInt(PartnerReceiptColors::specificity).max().orElse(0);
    matched=matched.stream().filter(c->specificity(c)==specificity).toList();
@@ -123,7 +124,7 @@ final class PartnerReceiptColors {
   String supplier=required(snapshot.get("supplierCode"),"实际供应商"),style=text(snapshot.get("styleKey")),config=text(snapshot.get("configKey"));
   // Earlier styles in this transaction may already have recorded this supplier's unnumbered colour.
   var current=new LinkedHashMap<>(snapshot);
-  current.put("receiptColors",store.jdbc.queryForList("select color_id as id,name,code,supplier_color_code as \"supplierColorCode\",style_key as \"styleKey\",config_key as \"configKey\" from plm_supplier_color where supplier_code=? and lower(name)=lower(?) and status='active' and (style_key='' or style_key=?) and (config_key='' or config_key=?) order by color_id",supplier,resolved.name(),style,config));
+  current.put("receiptColors",store.jdbc.queryForList("select color_id as id,name,data->>'nameEn' as \"nameEn\",data->>'nameEs' as \"nameEs\",code,supplier_color_code as \"supplierColorCode\",style_key as \"styleKey\",config_key as \"configKey\" from plm_supplier_color where supplier_code=? and (lower(name)=lower(?) or lower(coalesce(data->>'nameEn',''))=lower(?) or lower(coalesce(data->>'nameEs',''))=lower(?)) and status='active' and (style_key='' or style_key=?) and (config_key='' or config_key=?) order by color_id",supplier,resolved.name(),resolved.name(),resolved.name(),style,config));
   resolved=resolve(current,phone,row);if(!resolved.proposed())return resolved;
   // The pre-acquired name lock serialises other receipt sheets. The existing supplier SHARE lock
   // also excludes the supplier editor's UPDATE lock, without a SHARE-to-UPDATE lock upgrade.

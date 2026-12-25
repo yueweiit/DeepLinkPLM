@@ -58,8 +58,18 @@ public class ProductDevelopmentService {
               and approval_granted and execution_status='active' and mold_set_id is not null
               and source_snapshot_json->'researchSubmission'->>'mode'='research'
               and execution_resolution_json->'researchCoding'->'m'->>'status'='ready'
-              and authorization_json->>'evidenceSource'='task' and nullif(authorization_json->>'taskId','') is not null
-              and authorization_json->>'approverUserId'=?
+              and (
+                (authorization_json->>'evidenceSource'='task'
+                 and nullif(authorization_json->>'taskId','') is not null
+                 and authorization_json->>'approverUserId'=?)
+                or (authorization_json->>'evidenceSource'='approval_node'
+                    and exists(select 1 from plm_mold_approval_task t
+                        join plm_mold_approval_instance i on i.instance_id=t.instance_id
+                       where t.task_id=nullif(a.authorization_json->>'taskId','')::bigint
+                         and i.instance_id=nullif(a.authorization_json->>'approvalInstanceId','')::bigint
+                         and i.application_id=a.application_id and i.source_type='research'
+                         and i.status in ('in_progress','approved') and t.status='approved' and i.deleted_flag=0))
+              )
             """,applicationId,projectId,projectId,com.yuewei.plm.module.moldapplication.MoldApplicationForms.EXECUTION_APPROVER_USER_ID);
         DevelopmentRules.require(rows.size()==1,"原开模申请尚未取得有效授权或模具建档未完成");
         var row=rows.get(0);long mold=number(row.get("mold_set_id"));access.requireMold(mold);
@@ -71,9 +81,61 @@ public class ProductDevelopmentService {
         }
     }
     public void registerCreated(Product product) {
-        var initial=workflow.load(product.getProductId());initial.put("phaseModel","eight_step");workflow.save(product.getProductId(),initial);
+        var initial=workflow.load(product.getProductId());initial.put("phaseModel","eight_step");
+        if(product.getResearchFlowTemplateId()!=null){
+            var templates=jdbc.queryForList("select template_id,template_name,version_no,nodes::text as nodes,description from plm_research_flow_template where template_id=? and status='published' and deleted_flag=0",product.getResearchFlowTemplateId());
+            if(templates.size()!=1)throw invalid("新品研发流程模板已停用，请重新选择后创建项目");
+            var template=templates.get(0);var snapshot=new LinkedHashMap<String,Object>();snapshot.put("templateId",template.get("template_id"));snapshot.put("templateName",template.get("template_name"));snapshot.put("versionNo",template.get("version_no"));snapshot.put("nodes",readJson(template.get("nodes")));snapshot.put("description",template.get("description"));
+            initial.put("researchFlowTemplateSnapshot",snapshot);initial.put("phaseModel","template");initial.put("manualNodeCompletions",new LinkedHashMap<String,Object>());
+        }
+        workflow.save(product.getProductId(),initial);
         access.grantCreatedProduct(product.getProductId());
-        audit(product.getProductId(), "PRODUCT_RESEARCH_CREATE", Map.of("productName", product.getProductName(), "developmentMode", product.getDevelopmentMode()));
+        var createLog=new LinkedHashMap<String,Object>();createLog.put("productName",product.getProductName());createLog.put("developmentMode",product.getDevelopmentMode());createLog.put("researchFlowTemplateId",product.getResearchFlowTemplateId());createLog.put("researchFlowTemplateVersion",product.getResearchFlowTemplateVersion());
+        audit(product.getProductId(), "PRODUCT_RESEARCH_CREATE", createLog);
+    }
+
+    public Map<String,Object> researchFlowMigrationPreview(long id){
+        Product p=product(id,false);var state=workflow.load(id);
+        if(DevelopmentWorkflowStore.map(state.get("researchFlowTemplateSnapshot")).size()>0)throw invalid("项目已使用版本化研发流程模板");
+        var rows=jdbc.queryForList("select template_id,template_name,version_no,nodes::text as nodes from plm_research_flow_template where status='published' and default_flag and deleted_flag=0");
+        if(rows.size()!=1)throw invalid("没有已发布的默认新品研发流程");var template=rows.get(0);
+        int step=Objects.requireNonNullElse(p.getCurrentStepNo(),1);var mapping=List.of(Map.of("legacyStages",List.of(1,2),"newStage",1),Map.of("legacyStages",List.of(3,4),"newStage",2),Map.of("legacyStages",List.of(5,6),"newStage",3),Map.of("legacyStages",List.of(7),"newStage",4),Map.of("legacyStages",List.of(8),"newStage",5));
+        Long events=jdbc.queryForObject("select count(*) from plm_product_development_event where product_id=?",Long.class,id);Long files=jdbc.queryForObject("select count(*) from plm_attachment where owner_object_type='Product' and owner_object_id=? and deleted_flag=0",Long.class,id);
+        return Map.of("productId",id,"productName",p.getProductName(),"currentLegacyStage",step,"targetTemplateId",template.get("template_id"),"targetTemplateName",template.get("template_name"),"targetTemplateVersion",template.get("version_no"),"stageMapping",mapping,"eventCount",events,"attachmentCount",files);
+    }
+
+    @Transactional
+    public Map<String,Object> migrateResearchFlow(long id,long templateId,String reason){
+        Product p=requireEditable(id);access.requirePermission("project:write");if(reason==null||reason.isBlank())throw invalid("请填写迁移原因");
+        var state=workflow.load(id);if(DevelopmentWorkflowStore.map(state.get("researchFlowTemplateSnapshot")).size()>0)throw invalid("项目已使用版本化研发流程模板");
+        var rows=jdbc.queryForList("select template_id,template_name,version_no,nodes::text as nodes,description from plm_research_flow_template where template_id=? and status='published' and deleted_flag=0",templateId);if(rows.size()!=1)throw invalid("目标模板不存在或未发布");var row=rows.get(0);
+        var snapshot=new LinkedHashMap<String,Object>();snapshot.put("templateId",row.get("template_id"));snapshot.put("templateName",row.get("template_name"));snapshot.put("versionNo",row.get("version_no"));snapshot.put("nodes",readJson(row.get("nodes")));snapshot.put("description",row.get("description"));
+        var before=Objects.requireNonNullElse(p.getCurrentStepNo(),1);int newStage=before<=2?1:before<=4?2:before<=6?3:before==7?4:5;
+        state.put("researchFlowTemplateSnapshot",snapshot);state.put("phaseModel","template");state.put("manualNodeCompletions",new LinkedHashMap<String,Object>());state.put("phaseMigration",Map.of("from","eight_step","to","five_stage","currentLegacyStage",before,"currentStage",newStage,"stageMapping",List.of(List.of(1,2),List.of(3,4),List.of(5,6),List.of(7),List.of(8)),"reason",reason.trim(),"migratedAt",java.time.OffsetDateTime.now().toString(),"historyPreserved",true));
+        workflow.save(id,state);jdbc.update("update plm_product set research_flow_template_id=?,research_flow_template_version=?,updated_at=now() where product_id=?",templateId,row.get("version_no"),id);event(id,"flow_template_migrated",Map.of("templateId",templateId,"templateVersion",row.get("version_no"),"from","eight_step","to","five_stage","reason",reason.trim()),null);audit(id,"PRODUCT_RESEARCH_FLOW_MIGRATED",Map.of("templateId",templateId,"templateVersion",row.get("version_no"),"reason",reason.trim()));
+        return detail(id);
+    }
+
+    @Transactional
+    public Map<String,Object> completeResearchFlowManualNode(long id,String nodeCode,String note){
+        Product p=requireEditable(id);access.requirePermission("project:write");
+        var state=workflow.load(id);var snapshot=DevelopmentWorkflowStore.map(state.get("researchFlowTemplateSnapshot"));
+        var nodes=LaunchReviewWorkflow.records(snapshot.get("nodes"));
+        var node=nodes.stream().filter(value->nodeCode.equals(DevelopmentWorkflowStore.text(value.get("nodeCode")))).findFirst().orElseThrow(()->invalid("流程节点不存在"));
+        if(!"MANUAL".equals(DevelopmentWorkflowStore.text(node.get("nodeType"))))throw invalid("该节点由系统研发办理能力完成");
+        Object owner=node.get("ownerUserId");if(owner instanceof Number number&&number.longValue()>0&&!access.actor().allPermissions()&&number.longValue()!=access.actorId())throw invalid("当前节点仅允许配置负责人完成");
+        var stages=node.get("legacyStages") instanceof List<?> values?values.stream().mapToInt(value->((Number)value).intValue()).toArray():new int[0];
+        if(stages.length==0)throw invalid("人工节点未映射研发阶段");
+        int lastStage=Arrays.stream(stages).max().orElse(8);int current=Objects.requireNonNullElse(p.getCurrentStepNo(),1);
+        boolean stageFinished=current>lastStage||(lastStage==8&&Boolean.TRUE.equals(p.getTimelineCurrentConfirmed()));
+        if(!stageFinished)throw invalid("请先完成该节点对应的系统研发资料，再登记人工完成");
+        String cleanNote=Objects.toString(note,"").trim();if(cleanNote.length()>2000)throw invalid("完成说明不能超过2000字");
+        var completions=DevelopmentWorkflowStore.map(state.get("manualNodeCompletions"));
+        if(completions.containsKey(nodeCode))return detail(id);
+        var completion=new LinkedHashMap<String,Object>();completion.put("nodeCode",nodeCode);completion.put("nodeName",node.get("name"));completion.put("note",cleanNote);completion.put("completedAt",java.time.OffsetDateTime.now().toString());completion.put("completedBy",access.actor().displayName());completion.put("completedByUserId",access.actorId());
+        completions.put(nodeCode,completion);state.put("manualNodeCompletions",completions);workflow.save(id,state);
+        event(id,"flow_manual_node_completed",completion,null);audit(id,"PRODUCT_RESEARCH_MANUAL_NODE_COMPLETED",completion);
+        return detail(id);
     }
 
     private Product product(long id, boolean lock) {
@@ -138,7 +200,7 @@ public class ProductDevelopmentService {
             select p.product_id as "productId",p.product_code as "productCode",p.product_name as "productName",
               p.model,p.status,p.lock_status as "moldEntryLock",(p.current_step_no=8 and p.timeline_current_confirmed and not exists(select 1 from plm_product_development_state rs where rs.product_id=p.product_id and rs.data->'revision' is not null)) as "workflowComplete",coalesce((select (s.data->'revision'->>'stage')::int from plm_product_development_state s where s.product_id=p.product_id),p.current_step_no) as "currentStepNo",p.expected_delivery_date as "expectedDeliveryDate",
               p.target_cost as "targetCost",coalesce(u.display_name,u.user_name) as "ownerName",
-              (select jsonb_build_object('planDraft',s.data->'planDraft','plan',s.data->'plan','profileDraft',s.data->'profileDraft','revision',s.data->'revision')::text from plm_product_development_state s where s.product_id=p.product_id) as "planJson",
+              (select jsonb_build_object('planDraft',s.data->'planDraft','plan',s.data->'plan','profileDraft',s.data->'profileDraft','revision',s.data->'revision','researchFlowTemplateSnapshot',s.data->'researchFlowTemplateSnapshot','manualNodeCompletions',s.data->'manualNodeCompletions','finalized',s.data->'finalized')::text from plm_product_development_state s where s.product_id=p.product_id) as "planJson",
               (select count(*) from plm_product_development_round r where r.product_id=p.product_id and r.deleted_flag=0) as "roundCount"
             from plm_product p left join sys_user u on u.user_id=p.owner_user_id where
             """ + condition + " order by p.created_at desc,p.product_id desc limit ? offset ?", args.toArray());
@@ -169,9 +231,43 @@ public class ProductDevelopmentService {
             if(supplierFeedback!=null)row.put("supplierFeedbackSummary",supplierFeedback.summary(feedbackEvents.getOrDefault(number(row.get("productId")),List.of()),plan,supplierIds,canReadSuppliers));
             if(!canReadFinance)row.put("targetCost",null);
             int step = row.get("currentStepNo") instanceof Number number ? number.intValue() : 1;
-            row.put("currentStage", TimelineNodeConstants.LAUNCH_PRODUCT_NODES.get(Math.max(0, Math.min(7, step - 1))).nodeName());
-            row.put("nextAction",List.of("负责人确认立项","采用开发型号与3D图纸","登记本轮实际收样","负责人确认代表样","确认设计与原申请授权","逐套试模与验证","试产、技术资料及成本定型","确认实际发模批次").get(Math.max(0,Math.min(7,step-1))));
-            if(Boolean.TRUE.equals(row.get("workflowComplete")))row.put("nextAction",Set.of("released","archived").contains(text(row.get("status")))?"发模已完成":"发模已完成，可形成正式资料包");
+            List<String> legacyActions=List.of("负责人确认立项","采用开发型号与3D图纸","登记本轮实际收样","负责人确认代表样","确认设计与原申请授权","逐套试模与验证","试产、技术资料及成本定型","确认实际发模批次");
+            var flowSnapshot=DevelopmentWorkflowStore.map(stateData.get("researchFlowTemplateSnapshot"));
+            if(!flowSnapshot.isEmpty()){
+                var nodes=LaunchReviewWorkflow.records(flowSnapshot.get("nodes"));
+                var completions=DevelopmentWorkflowStore.map(stateData.get("manualNodeCompletions"));
+                boolean allManualComplete=nodes.stream().filter(node->"MANUAL".equals(text(node.get("nodeType"))))
+                    .allMatch(node->completions.containsKey(text(node.get("nodeCode"))));
+                boolean complete=Boolean.TRUE.equals(row.get("workflowComplete"))&&allManualComplete;
+                row.put("workflowComplete",complete);
+                int stageIndex=Math.max(0,Math.min(7,step-1));
+                var currentNode=nodes.stream().filter(node->node.get("legacyStages") instanceof List<?> stages
+                    &&stages.stream().anyMatch(value->number(value)==step)).findFirst().orElse(null);
+                Map<String,Object> pendingManual=null;
+                for(var node:nodes){
+                    if(!"MANUAL".equals(text(node.get("nodeType")))||completions.containsKey(text(node.get("nodeCode"))))continue;
+                    int last=node.get("legacyStages") instanceof List<?> stages
+                        ?stages.stream().mapToInt(value->(int)number(value)).max().orElse(8):8;
+                    boolean ready=step>last||(last==8&&Boolean.TRUE.equals(stateData.get("finalized")));
+                    if(ready){pendingManual=node;break;}
+                }
+                if(pendingManual!=null){
+                    row.put("currentStage",text(pendingManual.get("name")));
+                    row.put("nextAction","登记人工节点完成："+text(pendingManual.get("name")));
+                }else if(currentNode!=null){
+                    row.put("currentStage",text(currentNode.get("name")));
+                    String description=text(currentNode.get("description"));
+                    row.put("nextAction",description.isBlank()?legacyActions.get(stageIndex):description);
+                }else{
+                    row.put("currentStage",TimelineNodeConstants.LAUNCH_PRODUCT_NODES.get(stageIndex).nodeName());
+                    row.put("nextAction",legacyActions.get(stageIndex));
+                }
+                if(complete)row.put("nextAction",Set.of("released","archived").contains(text(row.get("status")))?"发模已完成":"发模已完成，可形成正式资料包");
+            }else{
+                row.put("currentStage", TimelineNodeConstants.LAUNCH_PRODUCT_NODES.get(Math.max(0, Math.min(7, step - 1))).nodeName());
+                row.put("nextAction",legacyActions.get(Math.max(0,Math.min(7,step-1))));
+                if(Boolean.TRUE.equals(row.get("workflowComplete")))row.put("nextAction",Set.of("released","archived").contains(text(row.get("status")))?"发模已完成":"发模已完成，可形成正式资料包");
+            }
         }
         return Map.of("content", rows, "page", normalizedPage, "size", normalizedSize, "totalElements", total,
             "totalPages", (total + normalizedSize - 1) / normalizedSize);

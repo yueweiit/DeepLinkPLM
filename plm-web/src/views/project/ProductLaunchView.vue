@@ -16,7 +16,7 @@ import { useEventListener, useResizeObserver } from "@vueuse/core";
 import { ArrowDown, ArrowLeft, Coin } from "@element-plus/icons-vue";
 import { useUserStore } from "@/stores/user";
 import { useCollaborationWorkspace } from "@/stores/collaborationWorkspace";
-import { createProductResearch } from "@/api/modules/product";
+import { createProductResearch, getResearchFlowTemplates, type ResearchFlowTemplateOption } from "@/api/modules/product";
 import {resolveMoldSharing} from '@/api/modules/moldSharing'
 import {
   getProductResearch,
@@ -29,6 +29,9 @@ import {
   saveDevelopmentRound,
   researchAction,
   getResearchOwnerOptions,
+  previewResearchFlowMigration,
+  migrateResearchFlow,
+  completeResearchFlowManualNode,
   materialReferences,
   materialKey,
   type ProductResearchDetail,
@@ -235,9 +238,14 @@ function projectCommand(command:string){
   if(command==='logs')openSystemLogs();
   else if(command==='permissions')void projectPermissions.value?.open();
   else if(command==='rename')void renameProject();
+  else if(command==='migrate-flow')void migrateDevelopmentFlow();
   else if(command==='materials')void showMaterials();
   else if(command==='delete')void deleteProjectDraft();
   else if(command==='promotion'||command==='presale')void openWorkspace(command);
+}
+async function migrateDevelopmentFlow(){
+  if(dirty.value||busy.value){ElMessage.warning(uiText('请先保存或关闭当前编辑'));return}
+  try{const preview=await previewResearchFlowMigration(id.value);const targetTemplateId=Number(preview.targetTemplateId);const result=await ElMessageBox.prompt(`${uiText('迁移会把原八阶段映射到五阶段，并保留原活动、资料和操作记录。目标流程为')} ${String(preview.targetTemplateName)} · V${String(preview.targetTemplateVersion)}。\n${uiText('请填写迁移原因。')}`,uiText('迁移新品研发流程'),{inputType:'textarea',inputPattern:/\S+/,inputErrorMessage:uiText('请填写迁移原因'),confirmButtonText:uiText('确认迁移')});await migrateResearchFlow(id.value,targetTemplateId,result.value.trim());await refresh();ElMessage.success(uiText('项目已迁移到五阶段流程，原历史记录已保留'))}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(e instanceof Error?e.message:uiText('流程迁移失败'))}
 }
 async function renameProject(){
   if(!detail.value||blocked.value||busy.value)return;
@@ -263,6 +271,8 @@ const stageDraft=computed(()=>stage.value.step===1?designDraft.value:{stage:stag
 watch(() => [id.value,stage.value.step,workspace.value],()=>{validationAttempted.value=false;readinessChecks.value=[];});
 const newOpen = ref(false),
   newName = ref(""),
+  researchFlowTemplates = ref<ResearchFlowTemplateOption[]>([]),
+  selectedResearchFlowTemplateId = ref<number>(),
   taskOpen = ref(false),
   task = ref<WorkflowAction>("link"),
   form = reactive<Form>({}),
@@ -299,6 +309,17 @@ const workflow = computed(() => detail.value?.workflow || { version: 0 }),
   actualStage = computed(
     () => workflow.value.revision?.stage || detail.value?.currentStepNo || 1,
   );
+const researchFlowNodes=computed(()=>{const snapshot=workflow.value.researchFlowTemplateSnapshot as {nodes?:Array<{name:string;nodeCode:string;description?:string;nodeType?:'SYSTEM'|'MANUAL';legacyStages?:number[];requiredMaterials?:string[]}>}|undefined;return snapshot?.nodes||[]});
+const hasFiveStageFlow=computed(()=>researchFlowNodes.value.length>0);
+const phaseStarts=[1,3,5,7,8];
+const manualNodeCompletions=computed(()=>workflow.value.manualNodeCompletions as Record<string,unknown>||{});
+function researchPhaseIndex(step:number){const index=researchFlowNodes.value.findIndex(node=>(node.legacyStages||[]).includes(step));return index>=0?index:step<=2?0:step<=4?1:step===7?3:Math.max(0,researchFlowNodes.value.length-1)}
+function researchPhaseName(step:number){return hasFiveStageFlow.value?researchFlowNodes.value[researchPhaseIndex(step)]?.name:PRODUCT_RESEARCH_STAGES[step-1]?.name}
+function phaseComplete(index:number){const node=researchFlowNodes.value[index];if(node?.nodeType==='MANUAL')return Boolean(manualNodeCompletions.value[node.nodeCode]);const last=Math.max(...(node?.legacyStages||[phaseStarts[index]||1]));return actualStage.value>last||(last===8&&Boolean(workflow.value.finalized))}
+function openResearchPhase(index:number){const node=researchFlowNodes.value[index];const first=Math.min(...(node?.legacyStages||[phaseStarts[index]||1]));routeTo(researchPhaseIndex(stage.value.step)===index?stage.value.step:first)}
+const currentResearchFlowNode=computed(()=>researchFlowNodes.value[researchPhaseIndex(stage.value.step)]);
+const currentResearchNodeReady=computed(()=>{const node=currentResearchFlowNode.value;if(!node||node.nodeType!=='MANUAL')return false;const last=Math.max(...(node.legacyStages||[8]));return actualStage.value>last||(last===8&&Boolean(workflow.value.finalized))});
+async function completeManualResearchNode(){const node=currentResearchFlowNode.value;if(!node||node.nodeType!=='MANUAL'||!currentResearchNodeReady.value)return;try{const response=await ElMessageBox.prompt(uiText('登记人工节点完成说明，可保留验收要点。'),node.name,{inputType:'textarea',inputValidator:value=>String(value||'').length<=2000||uiText('完成说明不能超过2000字')});detail.value=await completeResearchFlowManualNode(id.value,node.nodeCode,response.value);ElMessage.success(uiText('人工流程节点已完成'))}catch(error){if(error!=='cancel'&&error!=='close')ElMessage.error(error instanceof Error?error.message:uiText('人工节点完成失败'))}}
 const moldShareAdoptions=computed(()=>((workflow.value.moldLinks as Form[])||[]).flatMap(link=>[link,...(link.additionalMoldShareAdoptions||[])]).filter(link=>link.moldShareConfirmation?.confirmationId))
 const blocked = computed(
   () =>
@@ -924,12 +945,18 @@ async function command(name: WorkflowAction, data: object, requestId?:WorkflowRe
   detail.value=updated;
   if(['engineering_confirm','supplier_change','supplier_feedback','launch'].includes(name))collaboration.changed();
 }
+async function openNewProject(){
+  try{researchFlowTemplates.value=await getResearchFlowTemplates();const chosen=researchFlowTemplates.value.find(item=>item.defaultFlag)||researchFlowTemplates.value[0];if(!chosen)throw Error(uiText('请先发布新品研发流程模板'));selectedResearchFlowTemplateId.value=chosen.templateId;newOpen.value=true}
+  catch(error){ElMessage.error(error instanceof Error?error.message:uiText('新品研发流程模板加载失败'))}
+}
 async function create() {
   await action(async () => {
     if (!newName.value.trim()) throw Error("请填写产品名称");
+    if (!selectedResearchFlowTemplateId.value) throw Error(uiText('请选择已发布的新品研发流程'));
     const result = await createProductResearch({
       productName: newName.value.trim(),
       productType: "product_line",
+      researchFlowTemplateId:selectedResearchFlowTemplateId.value,
       versionNo: "V1",
       createdBy: user.profile?.userName || "system",
     });
@@ -1456,7 +1483,7 @@ function resultLabel(value: string) {
         ><el-button
           v-if="user.hasPermission('project:write')"
           type="primary"
-          @click="newOpen = true"
+          @click="openNewProject"
           >{{ uiText("新建新品") }}</el-button
         >
       </header>
@@ -1512,7 +1539,7 @@ function resultLabel(value: string) {
           <h2>{{ detail.productName }}</h2>
           <small
             >{{ detail.productCode }} · {{ detail.ownerName || uiText('负责人待分配') }}{{ uiText(" · 当前：") }}{{
-              PRODUCT_RESEARCH_STAGES[actualStage - 1]?.name
+              researchPhaseName(actualStage)
             }}<span v-if="workflow.revision">
               · R{{ workflow.revision.revisionNo }}{{ uiText(" 修订中") }}</span
             ></small
@@ -1524,6 +1551,7 @@ function resultLabel(value: string) {
           <el-dropdown trigger="click" placement="bottom-end" @command="projectCommand">
             <el-button :aria-label='uiText("项目操作")'>{{ uiText("项目操作") }}<el-icon class="project-menu-arrow"><ArrowDown/></el-icon></el-button>
             <template #dropdown><el-dropdown-menu class="research-project-menu">
+              <el-dropdown-item v-if="!workflow.researchFlowTemplateSnapshot&&user.hasPermission('approval:write')" command="migrate-flow" divided>{{ uiText("迁移到五阶段流程") }}</el-dropdown-item>
               <el-dropdown-item v-if="canManageProjectPermissions" command="permissions">{{ uiText("项目成员") }}</el-dropdown-item>
               <el-dropdown-item command="logs">{{ uiText("系统日志") }}</el-dropdown-item>
               <el-dropdown-item v-if="!blocked&&(detail.status!=='released'||workflow.revision)" command="rename">{{uiText('修改产品名称')}}</el-dropdown-item>
@@ -1547,7 +1575,7 @@ function resultLabel(value: string) {
         </div>
       </section>
       <div v-if="!workspace && stage.step !== actualStage" class="readonly-notice">{{ uiText(" 当前项目处于") }}{{
-          PRODUCT_RESEARCH_STAGES[actualStage - 1]?.name
+          researchPhaseName(actualStage)
         }}{{ uiText("，本页仅查看。") }}<el-button
           link
           type="primary"
@@ -1661,8 +1689,14 @@ function resultLabel(value: string) {
       </template>
       <template v-else>
         <nav class="research-step-nav" :aria-label='uiText("研发进度")'>
-          <button v-for="item in PRODUCT_RESEARCH_STAGES" :key="item.key" type="button" :class="{current:item.step===stage.step,done:stepComplete(item.step)}" :aria-current="item.step===stage.step?'step':undefined" :aria-label="uiText('{value0}，{value1}',{value0:(item.name),value1:(item.step===stage.step?'正在查看':stepComplete(item.step)?'已完成':'未完成，可查看')})" @click="routeTo(item.step)"><span class="step-number"><span v-if="stepComplete(item.step)&&item.step!==stage.step" class="step-complete-mark" aria-hidden="true">✓</span><span v-else>{{item.step}}</span></span><span class="step-name">{{item.name}}</span></button>
+          <template v-if="hasFiveStageFlow"><button v-for="(item,index) in researchFlowNodes" :key="item.nodeCode" type="button" :class="{current:researchPhaseIndex(stage.step)===index,done:phaseComplete(index)}" :aria-current="researchPhaseIndex(stage.step)===index?'step':undefined" :aria-label="uiText('{value0}，{value1}',{value0:(item.name),value1:(researchPhaseIndex(stage.step)===index?'正在查看':phaseComplete(index)?'已完成':'未完成，可查看')})" @click="openResearchPhase(index)"><span class="step-number"><span v-if="phaseComplete(index)" class="step-complete-mark" aria-hidden="true">✓</span><span v-else>{{index+1}}</span></span><span class="step-name">{{item.name}}</span></button></template>
+          <button v-else v-for="item in PRODUCT_RESEARCH_STAGES" :key="item.key" type="button" :class="{current:item.step===stage.step,done:stepComplete(item.step)}" :aria-current="item.step===stage.step?'step':undefined" :aria-label="uiText('{value0}，{value1}',{value0:(item.name),value1:(item.step===stage.step?'正在查看':stepComplete(item.step)?'已完成':'未完成，可查看')})" @click="routeTo(item.step)"><span class="step-number"><span v-if="stepComplete(item.step)&&item.step!==stage.step" class="step-complete-mark" aria-hidden="true">✓</span><span v-else>{{item.step}}</span></span><span class="step-name">{{item.name}}</span></button>
         </nav>
+        <section v-if="currentResearchFlowNode?.nodeType==='MANUAL'" class="manual-flow-node">
+          <div><strong>{{currentResearchFlowNode.name}}</strong><p>{{currentResearchFlowNode.description||uiText('由配置负责人登记人工完成。')}}</p><small v-if="currentResearchFlowNode.requiredMaterials?.length">{{uiText('必需资料：')}}{{currentResearchFlowNode.requiredMaterials.join('、')}}</small></div>
+          <el-tag v-if="phaseComplete(researchPhaseIndex(stage.step))" type="success">{{uiText('已完成')}}</el-tag>
+          <el-button v-else type="primary" :disabled="!detail.canWrite||!currentResearchNodeReady||busy" @click="completeManualResearchNode">{{uiText(currentResearchNodeReady?'登记人工完成':'完成对应研发资料后可登记')}}</el-button>
+        </section>
         <div v-if="stage.step>1" class="stage-context">
           <span class="muted">{{ effectivePhones.map(phoneLabel).join('、') }}<template v-if="confirmedPlan.launchDate">{{ uiText(" · 计划上市 ") }}{{ confirmedPlan.launchDate }}</template></span>
           <div class="row-actions"><template v-if="editable&&actualStage===4"><el-button link data-readiness-target="previous-stage" @click="returnPrevious(2)">{{ uiText("返回画图") }}</el-button><el-button link @click="returnPrevious(3)">{{ uiText("重新3D打样") }}</el-button></template><el-button v-else-if="editable && actualStage > 1" link data-readiness-target="previous-stage" @click="returnPrevious()">{{ uiText("退回上一阶段") }}</el-button></div>
@@ -2235,7 +2269,7 @@ function resultLabel(value: string) {
           ><el-input
             v-model="newName"
             maxlength="255"
-            @keyup.enter="create" /></el-form-item></el-form
+            @keyup.enter="create" /></el-form-item><el-form-item :label='uiText("研发流程")' required><el-select v-model="selectedResearchFlowTemplateId" style="width:100%"><el-option v-for="item in researchFlowTemplates" :key="item.templateId" :label="`${item.templateName} · V${item.versionNo}${item.defaultFlag?' · 默认':''}`" :value="item.templateId"/></el-select></el-form-item></el-form
       ><template #footer
         ><el-button @click="newOpen = false">{{ uiText("取消") }}</el-button
         ><el-button type="primary" :loading="busy" @click="create"
@@ -2583,6 +2617,7 @@ h3,.work-heading{font-size:14px;font-weight:700;line-height:1.5;margin:0 0 12px}
 .research-step-nav .done .step-number{border-color:var(--el-color-success);background:var(--el-bg-color)}
 .research-step-nav .current{color:var(--el-color-primary);border-bottom-color:var(--el-color-primary);font-weight:700}
 .research-step-nav .current .step-number{background:var(--el-color-primary);border-color:var(--el-color-primary);color:var(--el-color-white)}
+.manual-flow-node{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:10px 0;padding:12px 14px;background:var(--el-color-info-light-9);border-radius:6px}.manual-flow-node p{margin:4px 0;color:var(--el-text-color-secondary)}.manual-flow-node small{color:var(--el-text-color-secondary)}
 .development-workspace{flex:1;min-height:0;min-width:0;overflow:auto;overflow-x:hidden;scrollbar-gutter:stable}
 .stage-tabs{min-width:0;width:100%}
 .stage-tabs :deep(.el-tabs__header){margin:0 0 10px}
@@ -2647,7 +2682,7 @@ h3,.work-heading{font-size:14px;font-weight:700;line-height:1.5;margin:0 0 12px}
 .save-bar .el-button--primary{font-weight:600}
 .readonly-notice{background:var(--el-fill-color-light);padding:8px 12px;line-height:1.6;border-radius:4px;flex:none}
 .list-scroll{flex:1;min-height:0;overflow:auto;overflow-x:hidden;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:6px}
-.launch-page.page-scroll-layout{overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;scroll-padding-top:90px}.page-scroll-layout>.heading,.page-scroll-layout>.toolbar,.page-scroll-layout>.business-relations,.page-scroll-layout>.research-mold-entry,.page-scroll-layout>.readonly-notice,.page-scroll-layout>.stage-context,.page-scroll-layout>.development-workspace{flex:none}.page-scroll-layout>.research-step-nav{position:sticky;top:0;z-index:5}.page-scroll-layout>.development-workspace{overflow:visible;scrollbar-gutter:auto}.list-scroll.cost-page-scroll{flex:none;overflow:visible;background:transparent;border:0;border-radius:0}
+.launch-page.page-scroll-layout{overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;scroll-padding-top:90px}.page-scroll-layout>.heading,.page-scroll-layout>.toolbar,.page-scroll-layout>.business-relations,.page-scroll-layout>.research-mold-entry,.page-scroll-layout>.readonly-notice,.page-scroll-layout>.stage-context,.page-scroll-layout>.manual-flow-node,.page-scroll-layout>.development-workspace{flex:none}.page-scroll-layout>.research-step-nav{position:sticky;top:0;z-index:5}.page-scroll-layout>.development-workspace{overflow:visible;scrollbar-gutter:auto}.list-scroll.cost-page-scroll{flex:none;overflow:visible;background:transparent;border:0;border-radius:0}
 .project-row,.business-row,.mold-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--el-border-color-lighter);overflow-wrap:anywhere;min-height:44px}
 .project-list-toolbar>h2{margin-right:auto}.project-list-toolbar>.el-input{width:420px;max-width:45%;flex:0 1 420px}
 .project-list-heading,.project-list .project-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.8fr) 132px;gap:20px;align-items:start;padding:12px 14px}

@@ -17,6 +17,8 @@ public class CodeItem extends BaseEntity {
     private String codeValue;
     private String codeName;
     private String codeNameZh;
+    private String codeNameEn;
+    private String codeNameEs;
     private String status;
     @com.baomidou.mybatisplus.annotation.TableField(updateStrategy=com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER)
     private String productionStatus;

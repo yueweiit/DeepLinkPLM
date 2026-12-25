@@ -80,6 +80,8 @@ public class CodeItemService {
         item.setCodeValue(value);
         item.setCodeName(name);
         item.setCodeNameZh(optional(dto.getCodeNameZh()));
+        item.setCodeNameEn(optional(dto.getCodeNameEn()));
+        item.setCodeNameEs(optional(dto.getCodeNameEs()));
         item.setStatus("enabled");
         item.setSortOrder(dto.getSortOrder());
         fillCreate(item);
@@ -112,6 +114,8 @@ public class CodeItemService {
         item.setVersion(item.getVersion()+1);
         item.setCodeName(name);
         item.setCodeNameZh(optional(dto.getCodeNameZh()));
+        item.setCodeNameEn(optional(dto.getCodeNameEn()));
+        item.setCodeNameEs(optional(dto.getCodeNameEs()));
         item.setSortOrder(dto.getSortOrder());
         touch(item);
         try { repository.updateById(item); }
@@ -193,6 +197,7 @@ public class CodeItemService {
     private CodeItemVO toVO(CodeItem item) {
         return CodeItemVO.builder().codeItemId(item.getCodeItemId()).codeType(item.getCodeType())
             .codeValue(item.getCodeValue()).codeName(item.getCodeName()).codeNameZh(item.getCodeNameZh())
+            .codeNameEn(item.getCodeNameEn()).codeNameEs(item.getCodeNameEs())
             .status(item.getStatus())
             .productionStatus("phone_model".equals(item.getCodeType())?com.yuewei.plm.module.productionmetadata.ProductionStatus.display(item.getProductionStatus()):null)
             .sortOrder(item.getSortOrder()).version(item.getVersion()).updatedAt(item.getUpdatedAt()).build();

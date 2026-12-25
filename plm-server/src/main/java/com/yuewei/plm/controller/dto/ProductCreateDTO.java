@@ -15,6 +15,7 @@ public class ProductCreateDTO {
     private Long parentProductId;
     @Positive private Long bomTemplateId;
     @Positive private Long bomTemplateProcessId;
+    @Positive private Long researchFlowTemplateId;
 
     @NotBlank(message = "产品名称不能为空")
     @Size(max = 255, message = "产品名称长度不能超过255")

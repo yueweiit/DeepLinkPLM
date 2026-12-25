@@ -218,6 +218,8 @@ export interface ProductFormPayload {
   parentProductId?: number | null
   bomTemplateProcessId?: number
   bomTemplateId?: number
+  researchFlowTemplateId?: number
+  developmentMode?: 'launch_v1'
   productCode: string
   productName: string
   productSpecificCode?: string | null

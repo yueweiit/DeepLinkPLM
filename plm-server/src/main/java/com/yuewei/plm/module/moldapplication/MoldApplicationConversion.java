@@ -173,7 +173,7 @@ public class MoldApplicationConversion {
     private boolean automaticApprovalEvidence(Map<String,Object> row){
         if(!(row.get("authorization") instanceof JsonNode proof)||date(text(proof.path("approvedAt")))==null)return false;
         String source=Objects.toString(row.get("sourceSystem"),"");String evidence=proof.path("evidenceSource").asText();
-        if("plm".equals(source))return "task".equals(evidence)&&text(proof.path("taskId"))!=null;
+        if("plm".equals(source))return Set.of("task","approval_node").contains(evidence)&&text(proof.path("taskId"))!=null;
         return "dingtalk".equals(source)&&Boolean.TRUE.equals(row.get("dingtalkAutoProvision"))
             &&Set.of("task","operation").contains(evidence)
             &&(text(proof.path("taskId"))!=null||text(proof.path("operationKey"))!=null);
@@ -707,7 +707,23 @@ public class MoldApplicationConversion {
     }
     private void requireTaskAuthorization(Map<String,Object> row){
         if(!"plm".equals(row.get("sourceSystem"))||!Boolean.TRUE.equals(row.get("approvalGranted"))||"TERMINATED".equals(row.get("remoteStatus"))||Set.of("paused","terminated").contains(Objects.toString(row.get("executionStatus"),"")))throw invalid("申请尚未取得有效同意，或执行已暂停／终止");
-        if(!(row.get("authorization") instanceof JsonNode proof)||!"task".equals(proof.path("evidenceSource").asText())||!EXECUTION_APPROVER_USER_ID.equals(proof.path("approverUserId").asText())||text(proof.path("taskId"))==null||date(text(proof.path("approvedAt")))==null)throw invalid("周汉琴任务同意证据未完整核实，请补拉任务ID及同意时间");
+        if(!(row.get("authorization") instanceof JsonNode proof)||text(proof.path("taskId"))==null||date(text(proof.path("approvedAt")))==null)throw invalid("审批任务同意证据未完整核实，请补齐任务ID及同意时间");
+        String evidence=proof.path("evidenceSource").asText();
+        if("task".equals(evidence)){
+            if(!EXECUTION_APPROVER_USER_ID.equals(proof.path("approverUserId").asText()))throw invalid("周汉琴任务同意证据未完整核实，请补拉任务ID及同意时间");
+            return;
+        }
+        if(!"approval_node".equals(evidence))throw invalid("开模申请缺少可核验的内部审批节点凭证");
+        long taskId,instanceId,applicationId;
+        try{taskId=Long.parseLong(proof.path("taskId").asText());instanceId=Long.parseLong(proof.path("approvalInstanceId").asText());applicationId=((Number)row.get("applicationId")).longValue();}
+        catch(Exception failure){throw invalid("内部审批节点凭证编号无效");}
+        Integer valid=repo.jdbc().queryForObject("""
+                select count(*) from plm_mold_approval_task t
+                join plm_mold_approval_instance i on i.instance_id=t.instance_id
+                where t.task_id=? and i.instance_id=? and i.application_id=? and i.source_type='research'
+                  and t.status='approved' and i.status in ('in_progress','approved') and i.deleted_flag=0
+                """,Integer.class,taskId,instanceId,applicationId);
+        if(valid==null||valid!=1)throw invalid("内部审批任务未通过或与当前开模申请不匹配");
     }
     private Map<String,Object> researchMolds(Map<String,Object> row,long project,List<String> materials,JsonNode previous,Map<String,Object> prefix){
         if(materials.isEmpty())return pendingCoding("materialCodes","开模材质待补齐");

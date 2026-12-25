@@ -13,6 +13,8 @@ public class CodeItemVO {
     private String codeName;
     private String factoryName;
     private String codeNameZh;
+    private String codeNameEn;
+    private String codeNameEs;
     private String status;
     private String productionStatus;
     private java.util.List<java.util.Map<String,Object>> brands;
