@@ -25,12 +25,12 @@ public class SupplierRangeService {
     private void write(String supplier) { permissions.engineer();view(supplier); }
 
     private static final List<String> COMMON_COLORS=List.of("黑色","白色","透明","磨砂透明","烟灰色","灰色","银色","金色","香槟金","玫瑰金","红色","酒红色","粉色","玫红色","橙色","黄色","绿色","薄荷绿","蓝色","藏蓝色","紫色","浅紫色","棕色","卡其色");
-    public Map<String,Object> colors(String supplier,Map<String,String> query) { var result=new LinkedHashMap<>(page(supplier,query,false));result.put("commonColors",COMMON_COLORS);return result; }
+    public Map<String,Object> colors(String supplier,Map<String,String> query) { var result=new LinkedHashMap<>(page(supplier,query,false));result.put("commonColors",COMMON_COLORS);result.put("colorEncoding",colorEncoding(supplier));return result; }
     public Map<String,Object> ranges(String supplier,Map<String,String> query) { return page(supplier,query,true); }
     private Map<String,Object> page(String supplier,Map<String,String> query,boolean range) {
         var owner=view(supplier);String table=range?"plm_supplier_range":"plm_supplier_color",id=range?"range_id":"color_id";
         List<String> where=new ArrayList<>(List.of("supplier_code=?"));List<Object> args=new ArrayList<>(List.of(supplier));
-        String word=text(query.get("keyword"));if(!word.isEmpty()){where.add("(name ilike ? or code ilike ? or "+(range?"exists(select 1 from jsonb_array_elements_text(coalesce(data->'aliases','[]')) a where a ilike ?)":"supplier_color_code ilike ? or data->>'nameEn' ilike ? or data->>'nameEs' ilike ?")+")");for(int i=0;i<(range?3:5);i++)args.add("%"+word+"%");}
+        String word=text(query.get("keyword"));if(!word.isEmpty()){where.add("(name ilike ? or code ilike ? or "+(range?"exists(select 1 from jsonb_array_elements_text(coalesce(data->'aliases','[]')) a where a ilike ?)":"supplier_color_code ilike ? or coalesce(private_color_code,'') ilike ? or data->>'nameEn' ilike ? or data->>'nameEs' ilike ?")+")");for(int i=0;i<(range?3:6);i++)args.add("%"+word+"%");}
         if(range&&!text(query.get("type")).isEmpty()){where.add("type=?");args.add(type(query.get("type")));}
         if(!text(query.get("status")).isEmpty()){where.add("status=?");args.add(query.get("status"));}
         if(!range&&"general".equals(query.get("scope")))where.add("style_key='' and config_key=''");
@@ -40,7 +40,9 @@ public class SupplierRangeService {
         long total=store.jdbc.queryForObject("select count(*) from "+table+" where "+condition,Long.class,args.toArray());
         args.add(size);args.add((page-1)*size);
         var rows=store.jdbc.queryForList("select * from "+table+" where "+condition+" order by "+id+" desc limit ? offset ?",args.toArray());
-        return Map.of("content",snapshots(rows,range),"totalElements",total,"page",page,"size",size,"supplier",owner,"canWrite",permissions.engineering()&&store.access.hasPermission("supplier:write"));
+        var result=new LinkedHashMap<String,Object>();result.put("content",snapshots(rows,range));result.put("totalElements",total);result.put("page",page);result.put("size",size);result.put("supplier",owner);result.put("canWrite",permissions.engineering()&&store.access.hasPermission("supplier:write"));
+        if(!range)result.put("colorEncoding",colorEncoding(supplier));
+        return result;
     }
 
     public Map<String,Object> previewColors(String supplier,Map<String,Object> input) {
@@ -52,10 +54,10 @@ public class SupplierRangeService {
                 String external=text(item.get("supplierColorCode"));
                 var names=List.of(name,text(item.get("nameEn")),text(item.get("nameEs"))).stream().filter(value->!value.isBlank()).toList();
                 var candidates=findColors(supplier,external,names,text(item.get("styleKey")),text(item.get("configKey")),true);
-                var mapping=standardColorMapping(name,text(item.get("nameEn")),text(item.get("nameEs")),external,number(item.get("standardColorId")));
                 String identity=List.of(name.toLowerCase(Locale.ROOT),text(item.get("nameEn")).toLowerCase(Locale.ROOT),text(item.get("nameEs")).toLowerCase(Locale.ROOT),text(item.get("supplierColorCode")),text(item.get("styleKey")),text(item.get("configKey")),signature(store.json,item.getOrDefault("refs",List.of()))).toString();
                 row.put("state",!seen.add(identity)?"duplicate":candidates.isEmpty()?"new":candidates.size()==1?"matched":"ambiguous");row.put("candidates",candidates);
-                row.put("standardColorId",mapping.get("standardColorId"));row.put("mappingState",mapping.get("state"));row.put("standardColorCandidates",mapping.get("candidates"));
+                long standard=number(item.get("standardColorId"));var mapping=standardColorMapping(standard);
+                row.put("standardColorId",standard);row.put("mappingState",mapping.get("state"));
             }
             result.add(row);
         }
@@ -92,56 +94,109 @@ public class SupplierRangeService {
 
     @Transactional public Map<String,Object> saveColors(String supplier,Map<String,Object> input) {
         return change(supplier,"colors",input,()-> {
+            var encoding=ensureColorEncoding(supplier);
+            boolean privateCodes="SUPPLIER_PRIVATE".equals(text(encoding.get("sourceMode")));
             List<Map<String,Object>> result=new ArrayList<>();
             for(var item:items(input)) {
                 long id=number(item.get("id"));var old=id>0?color(supplier,id,true):Map.<String,Object>of();checkVersion(old,item);
                 String name=bounded(required(item.get("name"),"供方原色中文名称"),255),nameEn=bounded(text(item.get("nameEn")),255),nameEs=bounded(text(item.get("nameEs")),255),external=bounded(text(item.get("supplierColorCode")),128);
+                if(privateCodes)require(!nameEn.isBlank()&&!nameEs.isBlank(),"该供应商使用私有颜色编码，新增或编辑颜色时必须填写中文、英文和西语名称");
                 String style=bounded(text(item.get("styleKey")),255),config=bounded(text(item.get("configKey")),255),status=text(item.getOrDefault("status","active"));
                 require(Set.of("active","inactive").contains(status),"原色状态无效");
-                long standard=number(item.get("standardColorId"));
-                if (standard == 0 && !old.isEmpty()) standard=number(old.get("standardColorId"));
-                var mapping=standardColorMapping(name,nameEn,nameEs,external,standard);
+                long standard=item.containsKey("standardColorId")?number(item.get("standardColorId")):number(old.get("standardColorId"));
+                var mapping=standardColorMapping(standard);
                 standard=number(mapping.get("standardColorId"));
+                // The API uses 0 in snapshots to represent an unmapped standard color,
+                // while the audit table keeps nullable foreign keys. Never write that
+                // sentinel value into the history table.
+                Long previousStandardColorId = old.isEmpty() ? null : number(old.get("standardColorId")) > 0 ? number(old.get("standardColorId")) : null;
+                Long standardHistoryId = standard > 0 ? standard : null;
                 var data=new LinkedHashMap<String,Object>();data.put("nameEn",nameEn);data.put("nameEs",nameEs);data.put("standardColorId",standard);data.put("mappingState",mapping.get("state"));data.put("mappingCandidates",mapping.get("candidates"));data.put("notes",text(item.get("notes")));data.put("refs",fileRefs(item.get("refs")));
                 var identical=store.jdbc.queryForList("select color_id from plm_supplier_color where supplier_code=? and color_id<>? and lower(name)=lower(?) and lower(coalesce(data->>'nameEn',''))=lower(?) and lower(coalesce(data->>'nameEs',''))=lower(?) and supplier_color_code=? and style_key=? and config_key=? and data->'refs'=?::jsonb",Long.class,supplier,id,name,nameEn,nameEs,external,style,config,encode(store.json,data.get("refs")));
                 if(id==0&&Boolean.TRUE.equals(input.get("reuseExisting"))&&!identical.isEmpty()){
                     require(identical.size()==1,"这个颜色有多条记录，请选择对应色号或色卡");result.add(color(supplier,identical.get(0),true));continue;
                 }
                 require(identical.isEmpty(),"该供方原色已存在，请明确选中已有颜色，不重复创建");
-                if(id==0)id=store.jdbc.queryForObject("insert into plm_supplier_color(supplier_code,code,name,supplier_color_code,style_key,config_key,status,data,created_by,updated_by) values(?,?,?,?,?,?,?,?::jsonb,?,?) returning color_id",Long.class,supplier,UUID.randomUUID().toString(),name,external,style,config,status,encode(store.json,data),actor(),actor());
-                else store.jdbc.update("update plm_supplier_color set name=?,supplier_color_code=?,style_key=?,config_key=?,status=?,data=?::jsonb,version=version+1,updated_at=now(),updated_by=? where color_id=?",name,external,style,config,status,encode(store.json,data),actor(),id);
+                String privateColorCode=old.isEmpty()?"":text(old.get("privateColorCode"));
+                if(privateCodes&&privateColorCode.isBlank())privateColorCode=allocatePrivateColorCode(supplier);
+                if(id==0)id=store.jdbc.queryForObject("insert into plm_supplier_color(supplier_code,code,name,supplier_color_code,private_color_code,style_key,config_key,status,data,created_by,updated_by) values(?,?,?,?,?,?,?,?,?::jsonb,?,?) returning color_id",Long.class,supplier,UUID.randomUUID().toString(),name,external,privateColorCode.isBlank()?null:privateColorCode,style,config,status,encode(store.json,data),actor(),actor());
+                else store.jdbc.update("update plm_supplier_color set name=?,supplier_color_code=?,private_color_code=coalesce(private_color_code,?),style_key=?,config_key=?,status=?,data=?::jsonb,version=version+1,updated_at=now(),updated_by=? where color_id=?",name,external,privateColorCode.isBlank()?null:privateColorCode,style,config,status,encode(store.json,data),actor(),id);
                 if(old.isEmpty())store.jdbc.update("update plm_supplier_color set code=? where color_id=?","SC-"+String.format("%06d",id),id);
                 var saved=color(supplier,id,true);store.jdbc.update("insert into plm_supplier_color_version(color_id,version,snapshot,created_by) values(?,?,?::jsonb,?)",id,saved.get("version"),encode(store.json,saved),actor());
                 store.jdbc.update("""
                         insert into plm_supplier_color_mapping_history
                             (color_id,supplier_code,previous_standard_color_id,standard_color_id,mapping_state,candidates,reason,created_by)
                         values(?,?,?,?,? ,?::jsonb,?,?)
-                        """, id, supplier, number(old.get("standardColorId")), standard,
+                        """, id, supplier, previousStandardColorId, standardHistoryId,
                         text(mapping.get("state")), encode(store.json, mapping.get("candidates")),
-                        text(item.getOrDefault("mappingReason", "供应商颜色资料保存时自动匹配标准颜色")), actor());
+                        text(item.getOrDefault("mappingReason", standard>0?"供应商颜色资料显式关联 PLM 标准颜色":"供应商颜色资料保存；未按名称自动匹配标准颜色")), actor());
                 result.add(saved);
             }
             return Map.of("content",result,"supplier",view(supplier));
         });
     }
 
-    /** Resolve a supplier colour against PLM's standard colour master without creating a new master code. */
-    private Map<String,Object> standardColorMapping(String name,String nameEn,String nameEs,String supplierCode,long requestedId) {
+    @Transactional public Map<String,Object> saveColorEncoding(String supplier,Map<String,Object> input) {
+        return change(supplier,"color_encoding",input,()-> {
+            var config=ensureColorEncoding(supplier);
+            long version=number(config.get("version"));
+            require(input.containsKey("version")&&number(input.get("version"))==version,"供应商颜色编码设置已变化，请刷新后再保存");
+            String source=required(input.get("sourceMode"),"颜色编码来源").toUpperCase(Locale.ROOT);
+            require(Set.of("PLM_STANDARD","SUPPLIER_PRIVATE").contains(source),"颜色编码来源无效");
+            int next=(int)number(config.get("nextPrivateCode"));
+            if("SUPPLIER_PRIVATE".equals(source))next=assignMissingPrivateCodes(supplier,next);
+            store.jdbc.update("update plm_supplier_color_encoding_config set source_mode=?,next_private_code=?,version=version+1,updated_at=now(),updated_by=? where supplier_code=?",source,next,actor(),supplier);
+            return colorEncoding(supplier);
+        });
+    }
+
+    private Map<String,Object> colorEncoding(String supplier) {
+        var rows=store.jdbc.queryForList("select source_mode as \"sourceMode\",next_private_code as \"nextPrivateCode\",version from plm_supplier_color_encoding_config where supplier_code=?",supplier);
+        if(rows.size()==1)return new LinkedHashMap<>(rows.get(0));
+        return new LinkedHashMap<>(Map.of("sourceMode","PLM_STANDARD","nextPrivateCode",1,"version",1));
+    }
+
+    private Map<String,Object> ensureColorEncoding(String supplier) {
+        store.jdbc.update("insert into plm_supplier_color_encoding_config(supplier_code,source_mode,next_private_code,version) values(?,'PLM_STANDARD',1,1) on conflict(supplier_code) do nothing",supplier);
+        var rows=store.jdbc.queryForList("select source_mode as \"sourceMode\",next_private_code as \"nextPrivateCode\",version from plm_supplier_color_encoding_config where supplier_code=? for update",supplier);
+        require(rows.size()==1,"供应商颜色编码设置不存在");
+        return new LinkedHashMap<>(rows.get(0));
+    }
+
+    private int assignMissingPrivateCodes(String supplier,int next) {
+        var colors=store.jdbc.queryForList("select color_id as id,name,data->>'nameEn' as \"nameEn\",data->>'nameEs' as \"nameEs\",private_color_code as \"privateColorCode\" from plm_supplier_color where supplier_code=? order by color_id for update",supplier);
+        var missingNames=colors.stream().filter(row->text(row.get("nameEn")).isBlank()||text(row.get("nameEs")).isBlank()).map(row->text(row.get("name"))).toList();
+        require(missingNames.isEmpty(),"切换到供应商私有颜色编码前，请补齐这些颜色的英文和西语名称："+String.join("、",missingNames));
+        long unassigned=colors.stream().filter(row->text(row.get("privateColorCode")).isBlank()).count();
+        require(next>=1&&next+unassigned<=100,"供应商私有颜色码只有 01–99，现有颜色超过可分配数量");
+        for(var row:colors)if(text(row.get("privateColorCode")).isBlank()) {
+            String code=String.format(Locale.ROOT,"%02d",next++);long id=number(row.get("id"));
+            store.jdbc.update("update plm_supplier_color set private_color_code=?,version=version+1,updated_at=now(),updated_by=? where color_id=?",code,actor(),id);
+            var saved=color(supplier,id,true);store.jdbc.update("insert into plm_supplier_color_version(color_id,version,snapshot,created_by) values(?,?,?::jsonb,?)",id,saved.get("version"),encode(store.json,saved),actor());
+        }
+        return next;
+    }
+
+    private String allocatePrivateColorCode(String supplier) {
+        var config=ensureColorEncoding(supplier);int next=(int)number(config.get("nextPrivateCode"));
+        require(next<=99,"该供应商私有颜色码已到 99，不能新增颜色");
+        store.jdbc.update("update plm_supplier_color_encoding_config set next_private_code=?,updated_at=now(),updated_by=? where supplier_code=?",next+1,actor(),supplier);
+        return String.format(Locale.ROOT,"%02d",next);
+    }
+
+    /** Validate only an explicitly selected standard color. Names are never used to auto-map it. */
+    private Map<String,Object> standardColorMapping(long requestedId) {
         if (requestedId > 0) {
             require(Boolean.TRUE.equals(store.jdbc.queryForObject("select exists(select 1 from plm_code_item where code_item_id=? and code_type='color' and deleted_flag=0 and status='enabled')",Boolean.class,requestedId)),"标准颜色引用不存在或已停用；不自动创建颜色码");
             return Map.of("standardColorId",requestedId,"state","confirmed","candidates",List.of(requestedId));
         }
-        List<Long> candidates=new ArrayList<>();
-        if (!supplierCode.isBlank()) candidates.addAll(store.jdbc.queryForList("select code_item_id from plm_code_item where code_type='color' and deleted_flag=0 and status='enabled' and lower(btrim(code_value))=lower(btrim(?)) order by sort_order,code_item_id",Long.class,supplierCode));
-        if (candidates.isEmpty()) for(String value:List.of(name,nameEn,nameEs)) if(!value.isBlank()) candidates.addAll(store.jdbc.queryForList("select code_item_id from plm_code_item where code_type='color' and deleted_flag=0 and status='enabled' and (lower(btrim(coalesce(code_name_zh,'')))=lower(btrim(?)) or lower(btrim(coalesce(code_name_en,'')))=lower(btrim(?)) or lower(btrim(coalesce(code_name_es,'')))=lower(btrim(?)) or lower(btrim(code_name))=lower(btrim(?))) order by code_item_id",Long.class,value,value,value,value));
-        candidates=new ArrayList<>(new LinkedHashSet<>(candidates));
-        String state=candidates.size()==1?"auto":candidates.size()>1?"ambiguous":"unmapped";
-        return Map.of("standardColorId",candidates.size()==1?candidates.get(0):0,"state",state,"candidates",candidates);
+        return Map.of("standardColorId",0,"state","unmapped","candidates",List.of());
     }
     public List<Map<String,Object>> catalogColors(String supplier,Object rawIds,Object rawNames,List<Long> previousIds,String style,String config){
         require(rawIds==null||rawIds instanceof List<?>,"供应商颜色须为列表");require(rawNames==null||rawNames instanceof List<?>,"新增颜色须为名称列表");
         var ids=new LinkedHashSet<>(PartnerSelectionService.scopeIds(rawIds));List<?> names=rawNames==null?List.of():(List<?>)rawNames;require(ids.size()+names.size()<=100,"一次最多选择100个颜色");
         if(!names.isEmpty()){
+            require(!"SUPPLIER_PRIVATE".equals(text(colorEncoding(supplier).get("sourceMode"))),"该供应商使用私有颜色编码；请先在供应商颜色资料中填写三语名称并保存颜色，再回到产品资料选择");
             List<Map<String,Object>> incoming=new ArrayList<>();for(Object name:names){require(name instanceof String,"颜色名称须为文字");incoming.add(Map.of("name",name));}
             var saved=saveColors(supplier,Map.of("requestId",UUID.randomUUID().toString(),"reason","保存产品时新增供应商颜色；不创建标准色码或供货配对","reuseExisting",true,"items",incoming));
             for(var color:maps(saved.get("content")))ids.add(number(color.get("id")));
@@ -262,11 +317,12 @@ public class SupplierRangeService {
         permissions.engineer();store.access.requireDomesticView();store.access.requirePermission("supplier:view");store.access.requirePermission("supplier:write");
         require(!store.jdbc.queryForList("select supplier_id from plm_supplier_profile where supplier_code=? and deleted_flag=0 for update",supplier).isEmpty(),"供应商不存在或已删除");view(supplier);String request=bounded(required(input.get("requestId"),"提交标识"),80),reason=required(input.get("reason"),"本次变更原因");
         // Serialise metadata/range changes per visible supplier and keep request replay in the same transaction.
-        if(!action.equals("metadata")&&items(input).stream().anyMatch(item->number(item.get("id"))==0))suppliers.requireSupplierForNewUse(supplier);
+        if(!Set.of("metadata","color_encoding").contains(action)&&items(input).stream().anyMatch(item->number(item.get("id"))==0))suppliers.requireSupplierForNewUse(supplier);
         String payload=signature(store.json,input);var previous=store.jdbc.queryForList("select action,payload,result::text from plm_supplier_range_request where supplier_code=? and actor_id=? and request_id=?",supplier,store.access.actorId(),request);
         if(!previous.isEmpty()){var old=previous.get(0);require(action.equals(old.get("action"))&&payload.equals(old.get("payload")),"提交标识已用于不同内容，请重新核对");var replay=decode(store.json,old.get("result"));decorateImages(replay);return replay;}
         List<Map<String,Object>> before=new ArrayList<>();
         if(action.equals("metadata"))before.add(view(supplier));
+        else if(action.equals("color_encoding"))before.add(colorEncoding(supplier));
         else for(var item:items(input))if(number(item.get("id"))>0)before.add(action.equals("colors")?color(supplier,number(item.get("id")),true):range(supplier,number(item.get("id")),true));
         var result=work.get();var details=Map.of("supplierCode",supplier,"action",action,"reason",reason,"before",before,"after",result,"changes",input);
         store.jdbc.update("insert into plm_partner_event(supplier_code,action,data,request_id,created_by,actor_id) values(?,?,?::jsonb,?,?,?)",supplier,"supplier_"+action,encode(store.json,details),request,actor(),store.access.actorId());
@@ -294,7 +350,9 @@ public class SupplierRangeService {
     }
     private Map<String,Object> rawSnapshot(Map<String,Object> row,boolean range) {
         var result=decode(store.json,row.get("data"));result.put("id",row.get(range?"range_id":"color_id"));result.put("code",row.get("code"));result.put("supplierCode",row.get("supplier_code"));result.put("name",row.get("name"));if(!range){result.put("nameEn",text(result.get("nameEn")));result.put("nameEs",text(result.get("nameEs")));}result.put("styleKey",row.get("style_key"));result.put("configKey",row.get("config_key"));result.put("status",row.get("status"));result.put("version",row.get("version"));
-        result.put(range?"type":"supplierColorCode",row.get(range?"type":"supplier_color_code"));return result;
+        result.put(range?"type":"supplierColorCode",row.get(range?"type":"supplier_color_code"));
+        if(!range)result.put("privateColorCode",row.get("private_color_code"));
+        return result;
     }
     private List<Map<String,Object>> findPhones(String value) {
         String sql=value.matches("[0-9]{4}")?"c.code_value=?":"(lower(m.model_name)=lower(?) or lower(b.name||' '||m.model_name)=lower(?) or exists(select 1 from unnest(m.aliases) a where lower(a)=lower(?)))";

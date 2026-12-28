@@ -90,10 +90,36 @@ class MoldApplicationFormsTest {
         var schema=json.readTree("{\"schemaContent\":{\"items\":[{\"componentName\":\"TextField\",\"props\":{\"id\":\"TextField_1A0FL9VRYX9C0\",\"label\":\"产品名nombre del producto\",\"required\":true}},{\"componentName\":\"DDDateField\",\"props\":{\"id\":\"DDDateField-IH4TZP1H\",\"label\":\"期望交付时间\",\"required\":false}},{\"componentName\":\"DDPhotoField\",\"props\":{\"id\":\"DDPhotoField-IH4TZP1K\",\"label\":\"关键图片foto\",\"required\":false}}]}}");
         assertThat(controls(schema,json).get(0)).containsEntry("key","productName").containsEntry("required",true);
         assertThat(submissionControls(schema,json)).allSatisfy(control->assertThat(control.get("required")).isEqualTo(true));
-        var form=new java.util.LinkedHashMap<String,Object>();form.put("productName","韧甲");form.put("expectedDeliveryDate","2026-12-01");
+        var form=new java.util.LinkedHashMap<String,Object>();form.put("productName","韧甲");form.put("expectedDeliveryDate","2026-12-01");form.put("manufacturingLocation","China");
         assertThat(missingSubmission(form,java.util.List.of(),schema,json,true)).containsExactly("关键图片foto");
         assertThat(missingSubmission(form,java.util.List.of(java.util.Map.of("file_category","key_photo","download_status","pending_upload")),schema,json,true)).containsExactly("关键图片foto");
         assertThat(missingSubmission(form,java.util.List.of(java.util.Map.of("file_category","key_photo","download_status","downloaded")),schema,json,true)).isEmpty();
+    }
+    @Test void newProductSpanishEnglishNameMapsByItsOfficialLabelAndManufacturingLocationIsRequired()throws Exception {
+        String label="西语/英语名 Name in Spanish/English";
+        var schema=json.createObjectNode();
+        var fields=schema.putObject("schemaContent").putArray("items");
+        fields.addObject().put("componentName","TextField")
+            .putObject("props").put("id","TextField-research-localized-name").put("label",label);
+        fields.addObject().put("componentName","DDSelectField")
+            .putObject("props").put("id","DDSelectField-research-factory").put("label","Lugar de fabricación制造地");
+        var detail=json.createObjectNode();
+        var values=detail.putArray("form_component_values");
+        values.addObject().put("id","TextField-research-localized-name")
+            .put("name",label).put("value","Funda de prueba / Test case");
+        values.addObject().put("id","DDSelectField-research-factory").put("name","Lugar de fabricación制造地").put("value","Mexico");
+        assertThat(controls(schema,json).get(0)).containsEntry("key","productNameSpanishEnglish");
+        assertThat(controls(schema,json).get(1)).containsEntry("key","manufacturingLocation");
+        assertThat(normalize(detail,schema,json)).containsEntry("productNameSpanishEnglish","Funda de prueba / Test case").containsEntry("manufacturingLocation","Mexico");
+        assertThat(supportsFormField("productNameSpanishEnglish")).isTrue();
+        assertThat(supportsFormField("unexpectedField")).isFalse();
+
+        var requiredSchema=json.readTree("{\"schemaContent\":{\"items\":[{\"componentName\":\"TextField\",\"props\":{\"id\":\"TextField_1A0FL9VRYX9C0\",\"label\":\"产品名\",\"required\":true}}]}}");
+        var form=new java.util.LinkedHashMap<String,Object>();form.put("productName","韧甲");
+        assertThat(missingSubmission(form,List.of(),requiredSchema,json,true)).contains("制造地");
+        assertThat(normalizeManufacturingLocation("China / 中国")).isEqualTo("China");
+        assertThat(normalizeManufacturingLocation("México")).isEqualTo("Mexico");
+        assertThat(normalizeManufacturingLocation("Other")).isNull();
     }
     @Test void generatedResearchHeadingUsesTheProjectNumberWhenTheTemplateCarriesTheSameName() {
         var source = Map.<String, Object>of("productName", "韧甲", "productCode", "PRD-42");

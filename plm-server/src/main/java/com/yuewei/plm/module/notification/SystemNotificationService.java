@@ -28,7 +28,7 @@ public class SystemNotificationService {
     private static final String LEGACY_EVENT_MIGRATION = "legacy_mold_approval_events_v1";
     private static final String LEGACY_GROUP_MIGRATION = "legacy_mold_approval_groups_v1";
     private static final Set<String> SOURCES = Set.of("model", "research");
-    private static final List<String> EVENT_CODES = List.of("task_assigned", "node_result", "final_result", "sync_error");
+    private static final List<String> EVENT_CODES = List.of("task_assigned", "node_result", "final_result", "sync_error", "cc");
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -161,6 +161,9 @@ public class SystemNotificationService {
             return Map.of("sent", true, "message", "钉钉机器人私信已发送");
         } catch (RuntimeException failure) {
             recordTest("dingtalk_personal", userId, null, title, message, "failed", safeFailure(failure));
+            if (failure instanceof DingTalkRobotNotificationClient.DeliveryFailure deliveryFailure) {
+                throw notificationTestFailure(deliveryFailure);
+            }
             throw failure;
         }
     }
@@ -179,24 +182,32 @@ public class SystemNotificationService {
             return Map.of("sent", true, "message", "钉钉群机器人消息已发送");
         } catch (RuntimeException failure) {
             recordTest("dingtalk_group", null, groupId, "PLM 钉钉群机器人测试", "通知群机器人连接测试", "failed", safeFailure(failure));
+            if (failure instanceof DingTalkRobotNotificationClient.DeliveryFailure deliveryFailure) {
+                throw notificationTestFailure(deliveryFailure);
+            }
             throw failure;
         }
+    }
+
+    private BusinessException notificationTestFailure(DingTalkRobotNotificationClient.DeliveryFailure failure) {
+        int code = failure.uncertain() ? 50301 : 40001;
+        return new BusinessException(code, failure.getMessage());
     }
 
     public Map<String, Object> deliveries() {
         access.requireAdministrator();
         return Map.of("items", jdbc.queryForList("""
-                select notification_id as "notificationId",record_kind as "recordKind",module_key as "moduleKey",source_type as "sourceType",
-                       event_type as "eventType",channel,recipient_user_id as "recipientUserId",
+                select n.notification_id as "notificationId",n.record_kind as "recordKind",n.module_key as "moduleKey",n.source_type as "sourceType",
+                       n.event_type as "eventType",n.channel,n.recipient_user_id as "recipientUserId",
                        coalesce(u.display_name,u.username) as "recipientName",n.group_id as "groupId",
-                       g.group_name as "groupName",title,message,
-                       status,last_error as "lastError",attempt_count as "attemptCount",created_at as "createdAt",
-                       updated_at as "updatedAt"
+                       g.group_name as "groupName",n.title,n.message,
+                       n.status,n.last_error as "lastError",n.attempt_count as "attemptCount",n.created_at as "createdAt",
+                       n.updated_at as "updatedAt"
                   from plm_mold_approval_notification n
                   left join sys_user u on u.user_id=n.recipient_user_id
                   left join plm_system_notification_group g on g.group_id=n.group_id
-                 where channel in ('dingtalk_personal','dingtalk_group')
-                 order by notification_id desc limit 100
+                  where n.channel in ('dingtalk_personal','dingtalk_group')
+                  order by n.notification_id desc limit 100
                 """));
     }
 
@@ -224,6 +235,16 @@ public class SystemNotificationService {
                 """, userId));
     }
 
+    public Map<String, Object> unreadCount() {
+        long userId = access.actorId();
+        Integer count = jdbc.queryForObject("""
+                select count(*)
+                  from plm_mold_approval_notification
+                 where channel='plm' and recipient_user_id=? and read_at is null
+                """, Integer.class, userId);
+        return Map.of("count", count == null ? 0 : count);
+    }
+
     public Map<String, Object> moldApprovalInbox() {
         long userId = access.actorId();
         return Map.of("items", jdbc.queryForList("""
@@ -248,7 +269,7 @@ public class SystemNotificationService {
         if (!SOURCES.contains(sourceType) || !EVENT_CODES.contains(eventCode)) return;
         List<Long> safeApprovers = approverIds == null ? List.of() : approverIds;
         enqueueEvent(MODULE_MOLD_APPROVAL, sourceType, eventCode, instanceId + ":" + eventKey,
-                title, message, Map.of("applicant", List.of(applicantId), "approver", safeApprovers), instanceId);
+                title, message, Map.of("applicant", List.of(applicantId), "approver", safeApprovers, "cc", safeApprovers), instanceId);
     }
 
     @Transactional
@@ -690,6 +711,7 @@ public class SystemNotificationService {
             case "node_result" -> "节点审批结果";
             case "final_result" -> "最终审批结果";
             case "sync_error" -> "外部同步异常";
+            case "cc" -> "审批抄送";
             default -> code;
         };
     }

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { t as uiText } from '@/locales'
 
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Expand, Fold } from '@element-plus/icons-vue'
+import { ArrowLeft, Bell, Expand, Fold } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import { useAppStore } from '@/stores/app'
@@ -15,6 +15,7 @@ import { confirmLogout } from '@/utils/confirmLogout'
 import { isMobileNavigationRoot, mobileBottomRootForPath, parseMobileLocation } from '@/utils/mobileNavigation'
 import { t } from '@/locales'
 import LanguageSwitcher from '@/components/LanguageSwitcher/index.vue'
+import { getUnreadNotificationCount } from '@/api/modules/notifications'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,7 +23,25 @@ const appStore = useAppStore()
 const userStore = useUserStore()
 const clientUpdate=useClientUpdate()
 const phone=useMediaQuery('(max-width:767px)')
+const unreadCount = ref(0)
+let unreadRefreshTimer: number | undefined
 function toggleNavigation(){appStore.toggleSidebar()}
+
+async function refreshUnreadCount() {
+  if (!userStore.token) {
+    unreadCount.value = 0
+    return
+  }
+  try {
+    unreadCount.value = Math.max(0, Number((await getUnreadNotificationCount()).count) || 0)
+  } catch {
+    // The notification badge should not prevent the rest of the navigation from rendering.
+  }
+}
+
+function openNotifications() {
+  void router.push('/notifications')
+}
 
 const breadcrumbItems = computed(() => {
   if (route.name === 'ProductResearch') {
@@ -90,6 +109,19 @@ async function handleLogout() {
     else ElMessage.warning(t('本机已退出，服务端注销未确认'))
   })
 }
+
+onMounted(() => {
+  void refreshUnreadCount()
+  window.addEventListener('focus', refreshUnreadCount)
+  window.addEventListener('plm-notifications-changed', refreshUnreadCount)
+  unreadRefreshTimer = window.setInterval(refreshUnreadCount, 60000)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshUnreadCount)
+  window.removeEventListener('plm-notifications-changed', refreshUnreadCount)
+  if (unreadRefreshTimer !== undefined) window.clearInterval(unreadRefreshTimer)
+})
 </script>
 
 <template>
@@ -104,7 +136,12 @@ async function handleLogout() {
     />
     <span v-else class="navbar__mobile-spacer" aria-hidden="true" />
     <div class="navbar__mobile-title"><strong>{{ mobileTitle }}</strong><small v-if="route.path === '/mobile' && !['more', 'profile'].includes(String(route.query.view || ''))">{{ t('产品研发协同平台') }}</small></div>
-    <span class="navbar__mobile-spacer" aria-hidden="true" />
+    <div class="navbar__mobile-actions">
+      <el-badge :value="unreadCount > 99 ? '99+' : unreadCount" :hidden="unreadCount === 0" class="navbar__notification-badge">
+        <el-button text :icon="Bell" :aria-label="uiText('系统通知')" :title="uiText('系统通知')" @click="openNotifications" />
+      </el-badge>
+      <LanguageSwitcher />
+    </div>
   </header>
 
   <header v-else class="navbar">
@@ -120,6 +157,9 @@ async function handleLogout() {
       </div>
     </div>
     <div class="navbar__right">
+      <el-badge :value="unreadCount > 99 ? '99+' : unreadCount" :hidden="unreadCount === 0" class="navbar__notification-badge">
+        <el-button circle text :icon="Bell" :aria-label="uiText('系统通知')" :title="uiText('系统通知')" @click="openNotifications" />
+      </el-badge>
       <LanguageSwitcher />
       <el-button v-if="clientUpdate.available.value" size="small" type="warning" plain :title='uiText("先保存当前填写到草稿，再刷新加载新版")' @click="clientUpdate.refresh">{{ uiText("发现新版，保存后刷新") }}</el-button>
       <div class="navbar__user">
@@ -185,6 +225,19 @@ async function handleLogout() {
 .navbar__logout:focus-visible {
   color: #a52f2f;
   background: #fff1f0;
+}
+
+.navbar__notification-badge :deep(.el-badge__content) {
+  transform: translateY(-45%) translateX(35%);
+}
+
+.navbar__notification-badge :deep(.el-button) {
+  color: var(--plm-color-text-secondary);
+}
+
+.navbar__notification-badge :deep(.el-button:hover),
+.navbar__notification-badge :deep(.el-button:focus-visible) {
+  color: var(--plm-color-primary);
 }
 
 @media (max-width: 960px) {

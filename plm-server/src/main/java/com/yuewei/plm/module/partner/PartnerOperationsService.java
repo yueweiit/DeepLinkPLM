@@ -88,7 +88,7 @@ public class PartnerOperationsService {
    String currentSupplier=text(sample.get("supplierCode")); long currentStyle=number(sample.get("catalogStyleId")); String currentConfig=text(sample.get("catalogConfigurationKey"));
    if(supplier.isEmpty()){supplier=currentSupplier;style=text(sample.get("catalogStyleCode"));configuration=currentConfig;styleId=currentStyle;}
    require(supplier.equals(currentSupplier)&&styleId==currentStyle&&configuration.equals(currentConfig),"批量检验必须是同一供应商、同一目录款式和同一技术配置");
-   requireCatalogColorMapped(sample);
+   requireCatalogColorExists(sample);
    long qty=number(sample.getOrDefault("effectiveReceivedQty",sample.get("receivedQty")));require(qty>0,"每个颜色都必须有实际收样数量");
    var scope=PartnerCatalogSampleRules.qualityScope(sample);scope.put("sampleVersion",number(sample.get("version")));scope.put("qty",qty);scope.put("receivedQty",qty);scope.put("qualityBasis",required(scope.get("qualityBasis"),"样品缺少质量依据"));require(scopeKeys.add(PartnerQualityRules.scopeKey(scope)),"同一目录规格只能选择一个真实收样批次");sources.add(Map.of("sampleId",id,"sampleVersion",number(sample.get("version")),"scope",scope));
   }
@@ -102,21 +102,14 @@ public class PartnerOperationsService {
 
  private List<Map<String,Object>> inspectionScope(Map<String,Object> p){
   if(text(p.get("kind")).equals("fulfilment"))return maps(p.get("lines"));
-  if(text(p.get("sourceType")).equals("catalog")){requireCatalogColorMapped(p);return List.of(PartnerCatalogSampleRules.qualityScope(p));}
+  if(text(p.get("sourceType")).equals("catalog")){requireCatalogColorExists(p);return List.of(PartnerCatalogSampleRules.qualityScope(p));}
   long spec=number(p.get("specId"));if(spec>0)return List.of(Map.of("specId",spec,"specName",text(p.get("specName")),"productId",number(p.get("productId")),"qualityBasis",qualityBasis(spec,text(p.get("supplierCode")))));
   // Self-developed samples have no fabricated commercial specification or SKU identity.
   return List.of(Map.of("specId",0,"specName",required(p.get("specName"),"自研样品适用型号／规格"),"projectId",number(p.get("projectId"))));
  }
- private void requireCatalogColorMapped(Map<String,Object> sample){
+ private void requireCatalogColorExists(Map<String,Object> sample){
   long colorId=number(sample.get("colorId"));String supplier=text(sample.get("supplierCode"));
-  require(colorId>0&&Boolean.TRUE.equals(store.jdbc.queryForObject("""
-          select exists(
-            select 1 from plm_supplier_color sc
-            join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end
-            where sc.color_id=? and sc.supplier_code=? and sc.status='active'
-              and ci.code_type='color' and ci.status='enabled' and ci.deleted_flag=0 and ci.code_value ~ '^[0-9]{2}$'
-          )
-          """,Boolean.class,colorId,supplier)),"供应商颜色尚未关联有效的 PLM 标准颜色编码，不能进入质检依据");
+  require(colorId>0&&Boolean.TRUE.equals(store.jdbc.queryForObject("select exists(select 1 from plm_supplier_color where color_id=? and supplier_code=?)",Boolean.class,colorId,supplier)),"样品引用的供应商颜色不存在，请核对原收样资料");
  }
  private void validateBatchInspectionSources(Map<String,Object> inspection,Map<String,Object> input){
   var allowed=maps(inspection.get("allowedScope"));var requested=maps(input.get("scope"));var included=new HashSet<String>();
@@ -127,7 +120,7 @@ public class PartnerOperationsService {
    require("sample".equals(text(sample.get("kind")))&&"catalog".equals(text(sample.get("sourceType"))),"批量检验范围必须引用真实合作产品收样");
    require(!Boolean.TRUE.equals(sample.get("pending"))&& !"voided".equals(text(sample.get("receiptStatus"))),"样品来源尚未核实或已作废");
    require(number(sample.get("version"))==number(saved.get("sampleVersion")),"本次检验所选颜色的收样记录已变化，请重新发起并核对实际样品");
-   requireCatalogColorMapped(sample);
+   requireCatalogColorExists(sample);
    var current=PartnerCatalogSampleRules.qualityScope(sample);
    require(PartnerQualityRules.scopeKey(current).equals(PartnerQualityRules.scopeKey(saved))
            &&text(current.get("qualityBasis")).equals(text(saved.get("qualityBasis")))

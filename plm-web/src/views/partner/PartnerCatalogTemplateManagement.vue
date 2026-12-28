@@ -9,7 +9,13 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const open = ref(false)
-const form = reactive({ id:'', supplierCode:'', revision:1, name:'', nameEn:'', nameEs:'', active:true, definition:'{\n  "fields": []\n}', codingRule:'{\n  "parts": []\n}', sales:'{\n  "orderModes": ["NO_PRINT"]\n}' })
+const defaultCodingRule = { separator:'', parts:[
+  { source:'SUPPLIER_CODE', pattern:'[A-Z0-9_-]{1,32}' },
+  { source:'STYLE_NUMBER', pattern:'[0-9]{3}', length:3 },
+  { source:'PHONE_MODEL_CODE', pattern:'[0-9]{4}', length:4 },
+  { source:'COLOR_CODE', pattern:'[0-9]{2}', length:2 },
+] }
+const form = reactive({ id:'', supplierCode:'', revision:1, name:'', nameEn:'', nameEs:'', active:true, definition:'{\n  "fields": []\n}', codingRule:JSON.stringify(defaultCodingRule,null,2), sales:'{\n  "orderModes": ["NO_PRINT"]\n}' })
 
 function reset(row?: PlmPartnerCatalogTemplate) {
   form.id = row?.id || ''
@@ -20,7 +26,7 @@ function reset(row?: PlmPartnerCatalogTemplate) {
   form.nameEs = row?.nameEs || ''
   form.active = row?.active !== false
   form.definition = JSON.stringify(row?.definition || { fields: [] }, null, 2)
-  form.codingRule = JSON.stringify(row?.codingRule || { parts: [] }, null, 2)
+  form.codingRule = JSON.stringify(row?.codingRule || defaultCodingRule, null, 2)
   form.sales = JSON.stringify(row?.sales || { orderModes: ['NO_PRINT'] }, null, 2)
   open.value = true
 }
@@ -71,7 +77,7 @@ onMounted(refresh)
         <el-form-item label="字段定义 JSON *"><el-input v-model="form.definition" type="textarea" :autosize="{minRows:10,maxRows:22}" spellcheck="false" /></el-form-item>
         <p class="hint">按供应商实际规格配置一个或多个字段，品牌、型号、颜色角色都可省略；其他层级使用 OTHER。品牌和型号可启用分组，颜色选择字段可启用色板。每个字段使用稳定 id、三语 name、type、required、groupable、displayAsSwatch、role 和 options。options 使用 id、code、name、nameEn、nameEs；颜色选项可在 values.swatchColor 填十六进制颜色，例如 #202124，供 CRM 色板显示。</p>
         <el-form-item label="编码规则 JSON *"><el-input v-model="form.codingRule" type="textarea" :autosize="{minRows:7,maxRows:16}" spellcheck="false" /></el-form-item>
-        <p class="hint">parts 按货号顺序填写 source，例如 SUPPLIER_CODE、STYLE_NUMBER、PHONE_MODEL_CODE、COLOR_CODE。也可使用 FIELD 和 fieldId。</p>
+        <p class="hint">新模板默认按供应商简码、供应商内三位款式序号、四位手机型号码和两位颜色码生成货号。COLOR_CODE 按供应商颜色编码来源读取标准颜色码或供应商私有码。parts 可按需要调整顺序或其他编码段。</p>
         <el-form-item label="销售与下单配置 JSON *"><el-input v-model="form.sales" type="textarea" :autosize="{minRows:4,maxRows:10}" spellcheck="false" /></el-form-item>
         <el-checkbox v-model="form.active">启用本版本</el-checkbox>
       </el-form>

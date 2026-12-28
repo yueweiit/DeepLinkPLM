@@ -14,6 +14,7 @@ public class SupplierRangeController {
     private final SupplierRangeService service;
     private ResponseVO<?> ok(Object value,HttpServletRequest request){return ResponseVO.success(value,RequestIdUtil.getRequestId(request),OffsetDateTime.now());}
     @GetMapping("/colors") public ResponseVO<?> colors(@PathVariable String code,@RequestParam Map<String,String> query,HttpServletRequest r){return ok(service.colors(code,query),r);}
+    @PatchMapping("/colors/encoding") public ResponseVO<?> colorEncoding(@PathVariable String code,@RequestBody Map<String,Object> input,HttpServletRequest r){return ok(service.saveColorEncoding(code,input),r);}
     @GetMapping("/ranges") public ResponseVO<?> ranges(@PathVariable String code,@RequestParam Map<String,String> query,HttpServletRequest r){return ok(service.ranges(code,query),r);}
     @PostMapping("/colors/preview") public ResponseVO<?> previewColors(@PathVariable String code,@RequestBody Map<String,Object> input,HttpServletRequest r){return ok(service.previewColors(code,input),r);}
     @PostMapping("/colors/batch") public ResponseVO<?> colorsBatch(@PathVariable String code,@RequestBody Map<String,Object> input,HttpServletRequest r){return ok(service.saveColors(code,input),r);}

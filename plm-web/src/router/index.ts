@@ -64,6 +64,7 @@ const routes: RouteRecordRaw[] = [
       { path:'mold-applications',name:'MoldApplications',component:()=>import('@/views/mold-applications/MoldApplicationView.vue'),meta:{title:'开模申请进度',permission:'collaboration:view',breadcrumb:['型号研发','开模申请进度']} satisfies RouteMetaConfig },
       { path:'mold-application-create',name:'MoldApplicationCreate',component:()=>import('@/views/mold-applications/MoldApplicationCreateView.vue'),meta:{title:'开模申请',permission:'collaboration:view',breadcrumb:['型号研发','开模申请']} satisfies RouteMetaConfig },
       { path:'approval-center/mold-workflows',name:'MoldApprovalWorkflows',component:()=>import('@/views/approval/MoldApprovalWorkflowView.vue'),meta:{title:'开模审批流程',permission:'approval:view',breadcrumb:['系统管理','流程配置','开模审批']} satisfies RouteMetaConfig },
+      { path:'my-approval-cc',name:'MyMoldApprovalCc',component:()=>import('@/views/approval/MoldApprovalWorkflowView.vue'),meta:{title:'我的审批抄送',breadcrumb:['工作台','我的审批抄送']} satisfies RouteMetaConfig },
       { path:'my-tasks',name:'MyTasks',component:()=>import('@/views/pilotdelivery/MyTasksView.vue'),meta:{title:'我的待办',permission:'pilot:tasks',breadcrumb:['工作台','我的待办']} satisfies RouteMetaConfig },
       { path:'pilot/tasks',name:'PilotMobileTasks',component:()=>import('@/views/pilot/PilotMobileTasksView.vue'),meta:{title:'手机协作任务',permission:'pilot:tasks',breadcrumb:['工作台','我的待办']} satisfies RouteMetaConfig },
       { path:'mold-schedules',name:'MoldSchedules',component:()=>import('@/views/schedule/MoldScheduleView.vue'),meta:{title:'开模时间管控',permission:'schedule:read',breadcrumb:['型号研发','开模时间管控']} satisfies RouteMetaConfig },
@@ -370,7 +371,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'approval-tasks',
         name: 'ApprovalTaskList',
-        component: () => import('@/views/approval/ApprovalTaskList.vue'),
+        redirect: to => ({ path: '/approval-center/mold-workflows', query: to.query }),
         meta: {
           title: '流程配置',
           permission: 'approval:view',
@@ -413,7 +414,7 @@ const routes: RouteRecordRaw[] = [
         path: 'notifications',
         name: 'NotificationInbox',
         component: () => import('@/views/system/SystemNotificationInboxView.vue'),
-        meta: { title: '系统通知', breadcrumb: ['工作台', '系统通知'] } satisfies RouteMetaConfig
+        meta: { title: '系统通知', breadcrumb: ['系统通知'] } satisfies RouteMetaConfig
       },
       {
         path: 'system/fields',
@@ -502,7 +503,7 @@ export function defaultHome(userStore: ReturnType<typeof useUserStore>) {
     ['report:view', '/reports'],
     ['pilot:admin', '/system/users'],
     ['admin:log', '/system/operation-log'],
-    ['approval:view', '/approval-tasks'],
+    ['approval:view', '/approval-center/mold-workflows'],
     ['admin:import', '/system/import'],
     ['integration:view', '/system/integrations'],
     ['trial:manage', '/system/trials'],

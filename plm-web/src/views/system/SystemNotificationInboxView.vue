@@ -28,6 +28,7 @@ async function open(item: Record<string, unknown>) {
     try {
       await markNotificationRead(Number(item.notificationId))
       item.readAt = new Date().toISOString()
+      window.dispatchEvent(new Event('plm-notifications-changed'))
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '通知已打开，但已读状态更新失败')
     }

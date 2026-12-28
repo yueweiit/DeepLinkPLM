@@ -109,6 +109,7 @@ final class PartnerReceiptColors {
   require(matched.size()<=1,"这个颜色名称对应多条供方记录，请在本行选择对应颜色");
   if(matched.size()==1)return new Resolution(number(matched.get(0).get("id")),text(matched.get(0).get("name")),false);
   require(atReceipt(snapshot),"这个颜色不在原选样确认范围内，请选择本行已有颜色");
+  require(!Boolean.TRUE.equals(store.jdbc.queryForObject("select exists(select 1 from plm_supplier_color_encoding_config where supplier_code=? and source_mode='SUPPLIER_PRIVATE')",Boolean.class,snapshot.get("supplierCode"))),"该供应商使用私有颜色码，请先在供应商颜色资料中新增该颜色并填写中文、英文和西语名称，再回到收样行选择");
   var inactive=store.jdbc.queryForList("select color_id from plm_supplier_color where supplier_code=? and lower(name)=lower(?) and status='inactive' and (style_key='' or style_key=?) and (config_key='' or config_key=?)",snapshot.get("supplierCode"),value,text(snapshot.get("styleKey")),text(snapshot.get("configKey")));
   require(inactive.isEmpty(),"这个供方颜色已停用，不能通过重新输入名称启用，请核对原颜色记录");
   return new Resolution(0,value,true);

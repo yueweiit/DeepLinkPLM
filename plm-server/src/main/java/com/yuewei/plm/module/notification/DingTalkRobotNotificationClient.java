@@ -86,8 +86,10 @@ public class DingTalkRobotNotificationClient {
         }
         if (safeClientId.equals(cachedClientId) && fingerprint.equals(cachedSecretFingerprint)
                 && cachedToken != null && System.currentTimeMillis() < tokenExpiresAt) return cachedToken;
+        // DingTalk's v1.0 token endpoint names these application credentials appKey/appSecret.
+        // The PLM settings keep the user-facing Client ID/Client Secret names for compatibility.
         JsonNode response = request("https://api.dingtalk.com/v1.0/oauth2/accessToken",
-                Map.of("clientId", safeClientId, "clientSecret", safeSecret), null);
+                Map.of("appKey", safeClientId, "appSecret", safeSecret), null);
         String token = response.path("accessToken").asText("");
         if (token.isBlank()) throw new DeliveryFailure(false, "钉钉机器人凭证未能换取访问令牌");
         long expiresIn = response.path("expireIn").asLong(7200);
@@ -112,16 +114,17 @@ public class DingTalkRobotNotificationClient {
                 throw new DeliveryFailure(response.statusCode() >= 500 || response.statusCode() < 300,
                         "钉钉机器人返回无效响应");
             }
+            if (body == null || body.isNull()) body = json.createObjectNode();
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new DeliveryFailure(response.statusCode() >= 500,
-                        "钉钉机器人请求失败（HTTP " + response.statusCode() + "）");
+                        remoteFailure("钉钉机器人请求失败", response.statusCode(), body));
             }
             if (body.has("errcode") && body.path("errcode").asInt(0) != 0) {
-                throw new DeliveryFailure(false, "钉钉机器人拒绝请求（" + body.path("errcode").asText("unknown") + "）");
+                throw new DeliveryFailure(false, remoteFailure("钉钉机器人拒绝请求", response.statusCode(), body));
             }
             if (body.has("code") && !body.path("code").asText().equals("0")
                     && !body.path("code").asText().equals("200")) {
-                throw new DeliveryFailure(false, "钉钉机器人拒绝请求（" + body.path("code").asText("unknown") + "）");
+                throw new DeliveryFailure(false, remoteFailure("钉钉机器人拒绝请求", response.statusCode(), body));
             }
             return body;
         } catch (DeliveryFailure failure) {
@@ -130,6 +133,29 @@ public class DingTalkRobotNotificationClient {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new DeliveryFailure(true, "钉钉机器人请求未确认，请核对发送结果后重试");
         }
+    }
+
+    private String remoteFailure(String prefix, int status, JsonNode body) {
+        String code = firstText(body, "code", "errcode");
+        String message = firstText(body, "message", "errmsg");
+        String requestId = firstText(body, "requestid", "requestId");
+        var detail = new StringBuilder(prefix).append("（HTTP ").append(status);
+        if (!code.isBlank()) detail.append("，").append(clip(code, 120));
+        if (!message.isBlank()) detail.append("：").append(clip(message, 400));
+        if (!requestId.isBlank()) detail.append("，requestId=").append(clip(requestId, 120));
+        return detail.append("）").toString();
+    }
+
+    private static String firstText(JsonNode body, String... names) {
+        for (String name : names) {
+            String value = body.path(name).asText("").replaceAll("[\\r\\n]", " ").trim();
+            if (!value.isBlank()) return value;
+        }
+        return "";
+    }
+
+    private static String clip(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private static URI webhook(String value) {

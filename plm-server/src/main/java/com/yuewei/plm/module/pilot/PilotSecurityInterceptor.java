@@ -32,7 +32,12 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    access.requirePermission("admin:log");return true;
   }
   if(path.startsWith("/api/v1/import-export/")){access.requirePermission("admin:import");return true;}
-  if(path.startsWith("/api/v1/approval-center/"))return domesticPermission(read?"approval:view":"approval:write");
+  if(path.startsWith("/api/v1/approval-center/")){
+   boolean simulation=path.matches("/api/v1/approval-center/mold-workflows/[0-9]+/simulate");
+   if(read&&path.equals("/api/v1/approval-center/mold-cc"))return true;
+   if(read&&path.matches("/api/v1/approval-center/mold-instances/[0-9]+"))return true;
+   return domesticPermission(read||simulation?"approval:view":"approval:write");
+  }
   if(r.getMethod().equals("PATCH")&&path.matches("/api/v1/pilot/users/\\d+/language"))return domesticPermission("pilot:admin");
   if(resource(path,"/api/v1/integrations/crm/mold-schedules")||resource(path,"/api/v1/erp-catalog-sync")
       ||path.equals("/api/v1/pilot-delivery/configuration")||resource(path,"/api/v1/pilot-delivery/tasks")){
@@ -203,6 +208,14 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   if(path.startsWith("/api/v1/partner-operations/")){access.requireDomesticView();access.requirePermission("partner:view");return true;}
   if(path.startsWith("/api/v1/customers")){access.requireDomesticView();access.requirePermission("customer:view");return true;}
   if(path.startsWith("/api/v1/inventories/suppliers")){access.requireDomesticView();access.requirePermission(read||path.endsWith("/resolve")?"supplier:view":"supplier:write");return true;}
+  if(path.equals("/api/v1/product-research/workflow-templates")||path.startsWith("/api/v1/product-research/workflow-templates/")){
+   boolean simulation=path.matches("/api/v1/product-research/workflow-templates/[0-9]+/simulate");
+   if(simulation)return domesticPermission("approval:view");
+   access.requireDomesticView();
+   if(read){if(!access.hasPermission("approval:view"))access.requirePermission("project:view");}
+   else access.requirePermission("approval:write");
+   return true;
+  }
   if(path.equals("/api/v1/product-research")||path.startsWith("/api/v1/product-research/")){
    access.requireDomesticView();
    boolean readiness=r.getMethod().equals("POST")&&path.matches("/api/v1/product-research/[0-9]+/(design|stage)-readiness");
@@ -214,7 +227,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   if(read&&path.equals("/api/v1/file-center/photo-albums")){access.requireDomesticView();access.requirePermission("file:read");return true;}
   if(path.startsWith("/api/v1/file-center/documents")||Set.of("/api/v1/file-center/reference-options","/api/v1/file-center/reference-options/page","/api/v1/file-center/reference-options/phones").contains(path)||path.equals("/api/v1/file-center/project-nodes")){access.requireDomesticView();access.requirePermission(read?"file:read":"documents:write");return true;}
   if(path.startsWith("/api/v1/pilot/tasks")){access.requirePermission("pilot:tasks");return true;}
-  if(path.equals("/api/v1/notifications")||path.matches("/api/v1/notifications/[0-9]+/read"))return true;
+  if(path.equals("/api/v1/notifications")||path.equals("/api/v1/notifications/unread-count")||path.matches("/api/v1/notifications/[0-9]+/read"))return true;
   if(path.equals("/api/v1/system/notifications/settings")
       ||path.equals("/api/v1/system/notifications/dingtalk/test-private")
       ||path.matches("/api/v1/system/notifications/dingtalk/groups/[0-9]+/test")

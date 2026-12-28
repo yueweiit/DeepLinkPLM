@@ -22,7 +22,8 @@ public class ResearchFlowTemplateService {
 
     public List<Map<String,Object>> list(boolean includeDrafts) {
         access.requireDomesticView();
-        access.requirePermission(includeDrafts ? "approval:write" : "project:view");
+        if (includeDrafts) access.requirePermission("approval:view");
+        else if (!access.hasPermission("approval:view")) access.requirePermission("project:view");
         String status = includeDrafts ? "" : " and status='published'";
         var rows = jdbc.queryForList("""
                 select template_id as "templateId",template_name as "templateName",version_no as "versionNo",
@@ -96,16 +97,105 @@ public class ResearchFlowTemplateService {
         JsonNode nodes = read(row.get("nodes"));
         if (!nodes.isArray() || nodes.isEmpty()) throw invalid("研发流程至少需要一个节点");
         var actor = access.actor();
+        jdbc.update("update plm_research_flow_template set status='published',default_flag=false,updated_at=now(),updated_by=? where template_id=? and status='draft'",actor.username(),templateId);
+        return detail(templateId);
+    }
+
+    @Transactional
+    public Map<String,Object> setDefault(long templateId) {
+        permission();
+        var row = row(templateId);
+        if (!"published".equals(row.get("status"))) throw invalid("只有已发布流程可以设为默认");
+        var actor = access.actor();
         jdbc.update("update plm_research_flow_template set default_flag=false,updated_at=now(),updated_by=? where default_flag and deleted_flag=0",actor.username());
-        jdbc.update("update plm_research_flow_template set status='published',default_flag=true,updated_at=now(),updated_by=? where template_id=? and status='draft'",actor.username(),templateId);
+        jdbc.update("update plm_research_flow_template set default_flag=true,updated_at=now(),updated_by=? where template_id=? and status='published'",actor.username(),templateId);
         return detail(templateId);
     }
 
     public Map<String,Object> detail(long templateId) {
-        permission();
+        viewPermission();
         var result = row(templateId);
         result.put("nodes",read(result.get("nodes")));
         return result;
+    }
+
+    public Map<String,Object> simulate(long templateId) {
+        viewPermission();
+        var result = detail(templateId);
+        var nodes = read(result.get("nodes"));
+        var steps = new ArrayList<Map<String,Object>>();
+        int step = 1;
+        for (JsonNode node : nodes) {
+            steps.add(Map.of(
+                    "stepNo", step++,
+                    "nodeCode", node.path("nodeCode").asText(),
+                    "name", node.path("name").asText(),
+                    "nodeType", node.path("nodeType").asText("SYSTEM"),
+                    "systemAction", node.path("systemAction").asText(""),
+                    "requiredMaterials", node.path("requiredMaterials"),
+                    "status", "pending"));
+        }
+        result.put("simulation", Map.of("status", "pending", "currentStep", 1, "steps", steps));
+        return result;
+    }
+
+    @Transactional
+    public Map<String,Object> migrateLegacy(long legacyTemplateId) {
+        permission();
+        var templateRows = jdbc.queryForList("""
+                select workflow_template_id as "workflowTemplateId",template_name as "templateName",
+                       flow_type as "flowType",description
+                  from plm_workflow_template
+                 where workflow_template_id=? and deleted_flag=0
+                """, legacyTemplateId);
+        if (templateRows.size() != 1) throw invalid("旧研发时间线模板不存在");
+        var template = templateRows.get(0);
+        var legacyNodes = jdbc.queryForList("""
+                select step_no as "stepNo",node_code as "nodeCode",node_name as "nodeName",
+                       required_file_category as "requiredFileCategory"
+                  from plm_workflow_template_node
+                 where workflow_template_id=? and deleted_flag=0 and enabled_flag=1
+                 order by step_no
+                """, legacyTemplateId);
+        if (legacyNodes.isEmpty()) throw invalid("旧研发时间线模板没有可迁移节点");
+
+        String sourceName = Objects.toString(template.get("templateName"), "旧研发时间线模板").trim();
+        String migratedName = (sourceName + "（新品研发流程）");
+        if (migratedName.length() > 128) migratedName = migratedName.substring(0, 128);
+        String description = "从旧研发时间线模板 #" + legacyTemplateId + " 迁移，历史项目继续保留原模板快照。";
+        String[] codes = {"INIT_3D", "PRINT_SAMPLE", "MOLD_DESIGN", "PILOT", "MOLD_TRANSFER"};
+        String[] names = {"立项与画3D产品图", "3D打印与样品确认", "模具设计与开模", "试产", "发模"};
+        String[] actions = {"INITIATIVE_3D", "PRINT_SAMPLE", "MOLD_DESIGN", "PILOT", "MOLD_TRANSFER"};
+        int[][] stageGroups = {{1, 2}, {3, 4}, {5, 6}, {7}, {8}};
+        List<Map<String,Object>> nodes = new ArrayList<>();
+        for (int index = 0; index < codes.length; index++) {
+            var materials = new LinkedHashSet<String>();
+            for (var legacy : legacyNodes) {
+                int step = ((Number) legacy.get("stepNo")).intValue();
+                boolean inGroup = false;
+                for (int stage : stageGroups[index]) if (step == stage) inGroup = true;
+                if (inGroup) {
+                    String nodeName = Objects.toString(legacy.get("nodeName"), "").trim();
+                    if (!nodeName.isBlank()) materials.add(nodeName);
+                }
+            }
+            var node = new LinkedHashMap<String,Object>();
+            node.put("stepNo", index + 1);
+            node.put("nodeCode", codes[index]);
+            node.put("name", names[index]);
+            node.put("nodeType", "SYSTEM");
+            node.put("systemAction", actions[index]);
+            node.put("legacyStages", Arrays.stream(stageGroups[index]).boxed().toList());
+            node.put("description", "由旧研发时间线第 " + Arrays.stream(stageGroups[index]).mapToObj(String::valueOf).collect(java.util.stream.Collectors.joining("、")) + " 阶段合并而来");
+            node.put("ownerUserId", null);
+            node.put("requiredMaterials", new ArrayList<>(materials));
+            nodes.add(node);
+        }
+        var input = new LinkedHashMap<String,Object>();
+        input.put("templateName", migratedName);
+        input.put("description", description);
+        input.put("nodes", nodes);
+        return save(null, input);
     }
 
     private Map<String,Object> row(long id) {
@@ -151,6 +241,7 @@ public class ResearchFlowTemplateService {
     }
 
     private void permission(){access.requireDomesticView();access.requirePermission("approval:write");}
+    private void viewPermission(){access.requireDomesticView();access.requirePermission("approval:view");}
     private JsonNode read(Object value){try{return json.readTree(Objects.toString(value,"null"));}catch(Exception failure){return json.createArrayNode();}}
     private String write(Object value){try{return json.writeValueAsString(value);}catch(Exception failure){throw new IllegalStateException("无法保存研发流程模板",failure);}}
     private static BusinessException invalid(String message){return new BusinessException(40001,message);}

@@ -32,6 +32,7 @@ final class PartnerDynamicSkuGenerator {
                 default -> throw invalid("合作产品编码规则包含未知来源 " + source);
             };
             require(!value.isBlank(), "合作产品编码段缺少值：" + source);
+            if ("COLOR_CODE".equals(source)) require(value.matches("[0-9]{2}"), "合作产品颜色编码必须为两位数字");
             String pattern = text(part.get("pattern"));
             if (!pattern.isBlank()) require(value.matches(pattern), "合作产品编码段格式无效：" + source);
             long length = number(part.getOrDefault("length", 0));

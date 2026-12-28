@@ -1,6 +1,6 @@
 import request, { unwrapResponse } from '../request'
 
-export type NotificationAudience = 'approver' | 'applicant'
+export type NotificationAudience = 'approver' | 'applicant' | 'cc'
 
 export interface NotificationChannelSetting {
   enabled: boolean
@@ -76,11 +76,11 @@ export async function saveSystemNotificationSettings(payload: {
 }
 
 export async function testNotificationPrivate(userId: number) {
-  return unwrapResponse<{ sent: boolean; message: string }>(await request.post('/system/notifications/dingtalk/test-private', { userId }))
+  return unwrapResponse<{ sent: boolean; message: string }>(await request.post('/system/notifications/dingtalk/test-private', { userId }, { suppressErrorToast: true }))
 }
 
 export async function testNotificationGroup(groupId: number, atUserIds: number[] = []) {
-  return unwrapResponse<{ sent: boolean; message: string }>(await request.post(`/system/notifications/dingtalk/groups/${groupId}/test`, { atUserIds }))
+  return unwrapResponse<{ sent: boolean; message: string }>(await request.post(`/system/notifications/dingtalk/groups/${groupId}/test`, { atUserIds }, { suppressErrorToast: true }))
 }
 
 export async function getNotificationDeliveries() {
@@ -93,6 +93,10 @@ export async function retryNotificationDelivery(notificationId: number) {
 
 export async function getNotifications() {
   return unwrapResponse<{ items: Array<Record<string, unknown>> }>(await request.get('/notifications'))
+}
+
+export async function getUnreadNotificationCount() {
+  return unwrapResponse<{ count: number }>(await request.get('/notifications/unread-count', { suppressErrorToast: true }))
 }
 
 export async function markNotificationRead(notificationId: number) {

@@ -23,7 +23,7 @@ const menuGroups: MenuGroup[] = [
     items: [
       { path: '/dashboard', title: '首页总览', icon: 'Odometer', permission: 'dashboard:view' },
       { path: '/my-tasks', title: '我的待办', icon: 'Checked', permission: 'pilot:tasks' },
-      { path: '/notifications', title: '系统通知', icon: 'Bell', permission: '' },
+      { path: '/my-approval-cc', title: '我的审批抄送', icon: 'Message', permission: '' },
       { path: '/samples', title: '样品管理', icon: 'Box', permission: 'partner:view' },
       { path: '/projects', title: '项目中心', icon: 'Management', permission: 'project:view' }
     ]
@@ -77,7 +77,6 @@ const menuGroups: MenuGroup[] = [
       { path: '/system/roles', title: '角色权限', icon: 'Key', permission: 'pilot:admin' },
       { path: '/system/notifications', title: '通知设置', icon: 'Bell', permission: 'pilot:admin' },
       { path: '/system/operation-log', title: '系统日志', icon: 'Tickets', permission: 'admin:log' },
-      { path: '/approval-tasks', title: '研发时间线模板', icon: 'Checked', permission: 'approval:view' },
       { path: '/approval-center/mold-workflows', title: '审批中心', icon: 'Checked', permission: 'approval:view' },
       { path: '/system/integrations', title: '系统对接', icon: 'Connection', permission: 'integration:view' },
       { path: '/system/trials', title: '试点范围配置', icon: 'SetUp', permission: 'trial:manage' },

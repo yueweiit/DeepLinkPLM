@@ -56,6 +56,11 @@ public class SystemNotificationController {
         return ok(notifications.inbox(), request);
     }
 
+    @GetMapping("/api/v1/notifications/unread-count")
+    public ResponseVO<?> unreadCount(HttpServletRequest request) {
+        return ok(notifications.unreadCount(), request);
+    }
+
     @PostMapping("/api/v1/notifications/{notificationId}/read")
     public ResponseVO<?> markRead(@PathVariable @Positive long notificationId, HttpServletRequest request) {
         notifications.markRead(notificationId);

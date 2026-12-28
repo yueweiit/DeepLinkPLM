@@ -67,6 +67,7 @@ export interface MoldApplicationEligibility {eligible:boolean;kind:'catalog'|'re
 export interface MoldOptions {
   controls:MoldControl[]; configs:MoldConfig[]; productLines:{productIdentity?:import('./productResearch').ProductIdentity;productId:number;productName:string;productSpecificCode:string|null;canMaintainProductIdentity?:boolean;researchStepNo?:number;salesStatus:import('./productionMetadata').SalesProduct['salesStatus'];moldApplicationEligibility:MoldApplicationEligibility;submissionPolicy?:MoldSubmissionPolicy}[]
   canCreate:boolean; canConvert:boolean; administrator:boolean; canConfigure:boolean; canSync:boolean; canSyncAll:boolean; writeEnabled:boolean; centralCodeEnabled:boolean; canSubmit:boolean
+  internalApprovalFlows?:{model:boolean;research:boolean}
   originators:{id:string;name:string}[]; processCode:string;processName?:string; syncRunning:boolean
   submitter?:{name:string;dingtalkUserId:string|null;departments:{id:number;name:string}[]};submissionBlockReason?:string|null
 }

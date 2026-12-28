@@ -31,6 +31,8 @@ public class PartnerCrmListingSnapshotFactory {
         var supplier=suppliers.size()==1?suppliers.get(0):Map.<String,Object>of();
         String supplierName=text(supplier.get("supplier_name"));
         String supplierShortCode=text(supplier.get("short_code")).strip().toUpperCase(Locale.ROOT);
+        var colorEncodingRows=jdbc.queryForList("select source_mode as \"sourceMode\" from plm_supplier_color_encoding_config where supplier_code=?"+(lock?" for share":""),supplierCode);
+        String colorCodeSource=colorEncodingRows.size()==1?text(colorEncodingRows.get(0).get("sourceMode")):"PLM_STANDARD";
         if(suppliers.size()!=1||number(supplier.get("deleted_flag"))!=0||!"active".equals(text(supplier.get("status")))||Boolean.TRUE.equals(supplier.get("needs_review"))) reasons.add("供应商资料未启用或待核对");
         if(!supplierShortCode.matches("[A-Z0-9_-]{1,32}")) reasons.add("请在供应商档案维护有效的供应商简码");
         else if(number(jdbc.queryForObject("select count(*) from plm_supplier_profile where upper(trim(short_code))=? and deleted_flag=0",Integer.class,supplierShortCode))!=1) reasons.add("供应商简码为空或重复，请先核对供应商档案");
@@ -108,22 +110,32 @@ public class PartnerCrmListingSnapshotFactory {
                 option.put("phoneModelCode",phones.get(0).get("code"));
                 long linkedColorId=number(link.get("colorId"));
                 long colorId=linkedColorId>0?linkedColorId:number(spec.get("colorId"));
-                var colors=jdbc.queryForList("select sc.name,sc.data->>'nameEn' as \"supplierNameEn\",sc.data->>'nameEs' as \"supplierNameEs\",sc.data->>'standardColorId' as \"standardColorId\",ci.code_value as \"colorCode\",coalesce(nullif(ci.code_name_zh,''),nullif(sc.name,''),ci.code_name) as \"colorNameZh\",coalesce(nullif(ci.code_name_en,''),nullif(sc.data->>'nameEn','')) as \"colorNameEn\",coalesce(nullif(ci.code_name_es,''),nullif(sc.data->>'nameEs',''),nullif(ci.code_name,'')) as \"colorNameEs\" from plm_supplier_color sc left join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end and ci.code_type='color' and ci.deleted_flag=0 where sc.color_id=? and sc.supplier_code=? and sc.status='active'"+(lock?" for share of sc":""),colorId,supplierCode);
+                var colors=jdbc.queryForList("select sc.name,sc.data->>'nameEn' as \"supplierNameEn\",sc.data->>'nameEs' as \"supplierNameEs\",sc.data->>'standardColorId' as \"standardColorId\",sc.private_color_code as \"privateColorCode\",ci.code_value as \"standardColorCode\",coalesce(nullif(ci.code_name_zh,''),nullif(sc.name,''),ci.code_name) as \"standardNameZh\",coalesce(nullif(ci.code_name_en,''),nullif(sc.data->>'nameEn','')) as \"standardNameEn\",coalesce(nullif(ci.code_name_es,''),nullif(sc.data->>'nameEs',''),nullif(ci.code_name,'')) as \"standardNameEs\" from plm_supplier_color sc left join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end and ci.code_type='color' and ci.status='enabled' and ci.deleted_flag=0 where sc.color_id=? and sc.supplier_code=? and sc.status='active'"+(lock?" for share of sc":""),colorId,supplierCode);
                 require(colorId>0&&colors.size()==1,"合作规格未关联有效的供应商颜色");
-                require(number(colors.get(0).get("standardColorId"))>0&&text(colors.get(0).get("colorCode")).matches("[0-9]{2}"),"供应商颜色尚未关联有效的 PLM 标准颜色编码");
+                String standardColorCode=text(colors.get(0).get("standardColorCode"));
+                String privateColorCode=text(colors.get(0).get("privateColorCode"));
+                String colorCode="SUPPLIER_PRIVATE".equals(colorCodeSource)?privateColorCode:standardColorCode;
+                require(colorCode.matches("[0-9]{2}"),"SUPPLIER_PRIVATE".equals(colorCodeSource)?"供应商颜色缺少有效的 PLM 私有两位颜色码":"供应商颜色尚未明确关联有效的 PLM 标准两位颜色码");
                 String color=text(spec.get("colorName"));
                 if(color.isEmpty())color=text(link.get("colorName"));
                 if(color.isEmpty())color=text(colors.get(0).get("name"));
-                option.put("supplierColorId",colorId);option.put("standardColorId",number(colors.get(0).get("standardColorId")));
-                option.put("color",color);option.put("colorCode",colors.get(0).get("colorCode"));option.put("colorNameZh",text(colors.get(0).get("colorNameZh")));
-                option.put("colorNameEn",text(colors.get(0).get("colorNameEn")));option.put("colorNameEs",text(colors.get(0).get("colorNameEs")));
+                String colorNameZh="SUPPLIER_PRIVATE".equals(colorCodeSource)?text(colors.get(0).get("name")):text(colors.get(0).get("standardNameZh"));
+                String colorNameEn="SUPPLIER_PRIVATE".equals(colorCodeSource)?text(colors.get(0).get("supplierNameEn")):text(colors.get(0).get("standardNameEn"));
+                String colorNameEs="SUPPLIER_PRIVATE".equals(colorCodeSource)?text(colors.get(0).get("supplierNameEs")):text(colors.get(0).get("standardNameEs"));
+                if(colorNameZh.isEmpty())colorNameZh=text(colors.get(0).get("name"));
+                if(colorNameEn.isEmpty())colorNameEn=text(colors.get(0).get("supplierNameEn"));
+                if(colorNameEs.isEmpty())colorNameEs=text(colors.get(0).get("supplierNameEs"));
+                option.put("supplierColorId",colorId);option.put("colorCodeSource",colorCodeSource);option.put("standardColorId",number(colors.get(0).get("standardColorId")));
+                option.put("standardColorCode",standardColorCode);option.put("privateColorCode",privateColorCode);
+                option.put("color",color);option.put("colorCode",colorCode);option.put("colorNameZh",colorNameZh);
+                option.put("colorNameEn",colorNameEn);option.put("colorNameEs",colorNameEs);
                 option.put("skuName",text(spec.getOrDefault("name",link.get("specName"))));
                 if(skuId>0) {
                     access.requireProduct(skuId);
                     var rows=jdbc.queryForList("select product_id as \"internalSkuId\",product_code as \"skuCode\",product_name as \"skuName\",phone_model_member_id as \"phoneModelId\",phone_model_code as \"phoneModelCode\",color,color_code as \"colorCode\",master_data_version as \"masterDataVersion\" from plm_product where product_id=? and product_type='sku' and deleted_flag=0 and master_data_status='active'"+(lock?" for share":""),skuId);
                     require(rows.size()==1,"关联的正式 SKU 不存在、已删除或停用");
                     var formal=rows.get(0);
-                    require(number(formal.get("phoneModelId"))==phone&&text(formal.get("phoneModelCode")).equals(text(phones.get(0).get("code")))&&text(formal.get("colorCode")).equals(text(colors.get(0).get("colorCode"))),"关联的正式 SKU 与合作规格机型或颜色不一致");
+                    require(number(formal.get("phoneModelId"))==phone&&text(formal.get("phoneModelCode")).equals(text(phones.get(0).get("code")))&&(standardColorCode.isEmpty()||text(formal.get("colorCode")).equals(standardColorCode)),"关联的正式 SKU 与合作规格机型或颜色不一致");
                     var ancestors=jdbc.queryForList("with recursive parents as (select product_id,parent_product_id,deleted_flag,master_data_status,array[product_id] as path from plm_product where product_id=? union all select p.product_id,p.parent_product_id,p.deleted_flag,p.master_data_status,a.path||p.product_id from plm_product p join parents a on p.product_id=a.parent_product_id where not p.product_id=any(a.path)) select product_id from parents where deleted_flag<>0 or master_data_status<>'active'",skuId);
                     require(ancestors.isEmpty(),"关联的正式 SKU 所属产品已删除或停用");
                     option.putAll(formal);
@@ -132,8 +144,8 @@ public class PartnerCrmListingSnapshotFactory {
                     option.put("phoneModelNameEn",text(phones.get(0).get("modelNameEn")));
                     option.put("phoneModelNameEs",text(phones.get(0).get("modelNameEs")));
                     option.put("phoneModelCode",phones.get(0).get("code"));
-                    option.put("color",color);option.put("colorCode",colors.get(0).get("colorCode"));option.put("colorNameZh",text(colors.get(0).get("colorNameZh")));
-                    option.put("colorNameEn",text(colors.get(0).get("colorNameEn")));option.put("colorNameEs",text(colors.get(0).get("colorNameEs")));
+                    option.put("color",color);option.put("colorCode",colorCode);option.put("colorNameZh",colorNameZh);
+                    option.put("colorNameEn",colorNameEn);option.put("colorNameEs",colorNameEs);
                     require(seenSkus.add(skuId),"同一正式 SKU 被多个经营规格关联，请先核实");
                 }
                 if(dynamicRequested && !dynamicTemplate.isEmpty()) {

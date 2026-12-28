@@ -27,6 +27,9 @@ public final class MoldApplicationForms {
         ids.put("generatedCodes","TextField_1U6D0QQC4P340");ids.put("attachments","DDAttachment-JKI4M3HZ");
         COMPONENTS=Collections.unmodifiableMap(ids);
     }
+    public static boolean supportsFormField(String key) {
+        return COMPONENTS.containsKey(key) || "productNameSpanishEnglish".equals(key);
+    }
     public static String text(Object value) {
         if(value==null)return null;
         String s=value instanceof JsonNode node?node.isNull()?"":node.asText():value.toString();
@@ -40,7 +43,15 @@ public final class MoldApplicationForms {
         String componentId=generatedCodesComponentId(mapped);
         if(componentId==null&&mapped.stream().noneMatch(control->"generatedCodes".equals(control.get("key"))))
             componentId=COMPONENTS.get("generatedCodes");
-        return normalize(detail,componentId);
+        var result=normalize(detail,componentId);
+        var byId=new HashMap<String,JsonNode>();detail.path("form_component_values").forEach(field->byId.put(field.path("id").asText(),field));
+        for(var control:mapped){
+            String key=Objects.toString(control.get("key"),"");
+            if(key.isBlank()||"generatedCodes".equals(key))continue;
+            JsonNode field=byId.get(Objects.toString(control.get("id"),""));
+            if(field!=null)result.put(key,text(field.path("value")));
+        }
+        return result;
     }
     private static Map<String,Object> normalize(JsonNode detail,String generatedCodesId) {
         Map<String,Object> result=new LinkedHashMap<>();
@@ -49,7 +60,28 @@ public final class MoldApplicationForms {
             var field=byId.get("generatedCodes".equals(key)?generatedCodesId:id);
             if(field!=null)result.put(key,text(field.path("value")));
         });
+        detail.path("form_component_values").forEach(field -> {
+            String label=field.path("name").asText(field.path("label").asText(""));
+            if(isSpanishEnglishNameLabel(label))result.put("productNameSpanishEnglish",text(field.path("value")));
+            if(isManufacturingLocationLabel(label))result.put("manufacturingLocation",text(field.path("value")));
+        });
         return result;
+    }
+    private static boolean isSpanishEnglishNameLabel(String label) {
+        String compact=Objects.toString(label,"").toLowerCase(Locale.ROOT).replaceAll("[\\s_/\\-()（）:：]+","");
+        return compact.contains("nameinspanishenglish") || compact.contains("spanishenglishname")
+            || compact.contains("西语英语名") || compact.contains("西语英文名") || compact.contains("西班牙语英语名");
+    }
+    private static boolean isManufacturingLocationLabel(String label) {
+        String compact=Objects.toString(label,"").toLowerCase(Locale.ROOT).replaceAll("[\\s_/\\-()（）:：]+","");
+        return compact.contains("manufacturinglocation") || compact.contains("lugardefabricacion")
+            || compact.contains("lugardefabricación") || compact.contains("制造地");
+    }
+    public static String normalizeManufacturingLocation(String value) {
+        String compact=Objects.toString(value,"").trim().toLowerCase(Locale.ROOT).replaceAll("[\\s_/\\-]+","");
+        if(Set.of("china","中国","china中国").contains(compact))return "China";
+        if(Set.of("mexico","méxico","墨西哥","mexico墨西哥","méxico墨西哥").contains(compact))return "Mexico";
+        return null;
     }
     public static OffsetDateTime date(String value) {
         if(text(value)==null)return null;
@@ -105,6 +137,8 @@ public final class MoldApplicationForms {
             var props=item.path("props");String id=props.path("id").asText(props.path("componentId").asText());
             String label=props.path("label").asText(),type=item.path("componentName").asText();
             String key=COMPONENTS.entrySet().stream().filter(e->e.getValue().equals(id)).map(Map.Entry::getKey).findFirst().orElse(null);
+            if(key==null&&isSpanishEnglishNameLabel(label))key="productNameSpanishEnglish";
+            if(key==null&&isManufacturingLocationLabel(label))key="manufacturingLocation";
             // Independently published new-product templates can give this field a different ID.
             if(key==null&&"生成的编码".equals(label.strip()))key="generatedCodes";
             if(key==null)continue;
@@ -126,13 +160,15 @@ public final class MoldApplicationForms {
     /** PLM's existing delivery and key-photo requirements augment the selected official template. */
     public static List<Map<String,Object>> submissionControls(JsonNode schema,ObjectMapper json) {
         var list=controls(schema,json);
-        for(var control:list)if(Set.of("expectedDeliveryDate","keyPhotos").contains(control.get("key")))control.put("required",true);
+        for(var control:list)if(Set.of("expectedDeliveryDate","keyPhotos","manufacturingLocation").contains(control.get("key")))control.put("required",true);
+        if(list.stream().noneMatch(control->"manufacturingLocation".equals(control.get("key"))))list.add(Map.of("key","manufacturingLocation","label","制造地","required",true,"type","DDSelectField","options",List.of("China","Mexico")));
         return list;
     }
     public static List<String> missingSubmission(Map<String,Object> form,List<Map<String,Object>> files,JsonNode schema,ObjectMapper json,boolean research) {
         var required=new LinkedHashMap<String,String>();
         for(var control:submissionControls(schema,json))if(Boolean.TRUE.equals(control.get("required")))required.put(control.get("key").toString(),control.get("label").toString());
         required.putIfAbsent("expectedDeliveryDate","期望交付时间");required.putIfAbsent("keyPhotos","关键图片");
+        required.putIfAbsent("manufacturingLocation","制造地");
         if(research){required.remove("generatedCodes");required.remove("informationComplete");}
         var missing=new ArrayList<String>();
         required.forEach((key,label)->{
@@ -140,6 +176,8 @@ public final class MoldApplicationForms {
             boolean present=category==null?text(form.get(key))!=null:files.stream().anyMatch(file->category.equals(file.get("file_category"))&&"downloaded".equals(file.get("download_status")));
             if(!present)missing.add(label);
         });
+        String location=text(form.get("manufacturingLocation"));
+        if(location!=null&&normalizeManufacturingLocation(location)==null)missing.add("制造地须选择 China 或 Mexico");
         return missing;
     }
     public static BusinessException invalid(String message){return new BusinessException(40001,message);}

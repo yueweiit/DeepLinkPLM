@@ -12,6 +12,12 @@ import { phoneMemberName } from '@/utils/phoneMembers'
 import MoldApplicationDetailDrawer from './components/MoldApplicationDetailDrawer.vue'
 import './application-drawer.scss'
 
+const props = withDefaults(defineProps<{
+  pageTitle?: string
+}>(), {
+  pageTitle: '开模申请进度'
+})
+
 const router=useRouter(),route=useRoute(),user=useUserStore(),workspace=useCollaborationWorkspace()
 let loadEpoch=0
 const detailDrawer=ref<InstanceType<typeof MoldApplicationDetailDrawer>>()
@@ -43,8 +49,13 @@ async function start(){const auth=user.token;try{const config=await api.getMoldA
 async function open(id:number){await detailDrawer.value?.open(id)}
 async function attempt(action:()=>Promise<unknown>){try{await action()}catch(e){if(e==='cancel'||e==='close')return;error.value=e instanceof Error?e.message:'操作失败，请核对后重试';ElMessage.error(error.value)}}
 function openRow(row:api.MoldApplication){void attempt(()=>open(row.applicationId))}
-function edit(row?:api.MoldApplication){void router.push({path:'/market-watch',query:row?{applicationId:row.applicationId,edit:'1'}:{new:'1'}})}
-async function openRoute(){openConfigurationRoute();query.projectId=Number(route.query.projectId)||undefined;query.unlinked=route.query.unlinked==='1'||undefined;const id=Number(route.query.applicationId);if(route.query.edit==='1'||route.query.phoneModelId){await router.replace({path:'/market-watch',query:{...route.query}});return}if(Number.isSafeInteger(id)&&id>0)await detailDrawer.value?.open(id,{reviewHistorical:route.query.review==='historical'})}
+function edit(row?:api.MoldApplication){void router.push({path:'/mold-application-create',query:row?{applicationId:row.applicationId,edit:'1'}:{new:'1'}})}
+async function openRoute(){
+  // The create page embeds this list and owns its own editor drawer. Keep its
+  // edit/new query in place instead of treating it as a legacy progress link.
+  if(route.path==='/mold-application-create')return
+  openConfigurationRoute();query.projectId=Number(route.query.projectId)||undefined;query.unlinked=route.query.unlinked==='1'||undefined;const id=Number(route.query.applicationId);if(route.query.edit==='1'||route.query.phoneModelId){await router.replace({path:'/market-watch',query:{...route.query}});return}if(Number.isSafeInteger(id)&&id>0)await detailDrawer.value?.open(id,{reviewHistorical:route.query.review==='historical'})
+}
 watch(()=>[route.query.projectId,route.query.unlinked],()=>{query.projectId=Number(route.query.projectId)||undefined;query.unlinked=route.query.unlinked==='1'||undefined;if(options.value){query.page=1;void load()}})
 watch(()=>route.fullPath,()=>{if(options.value)void attempt(openRoute)})
 async function removeDraft(row:api.MoldApplication){if(deletingId.value!==null)return;const auth=user.token;deletingId.value=row.applicationId;try{await detailDrawer.value?.removeDraft(row)}finally{if(auth===user.token)deletingId.value=null}}
@@ -55,12 +66,12 @@ function chooseTipo(tipo:string){const c=options.value?.configs.find(c=>c.tipo==
 function chooseLine(line:number){configPrefix.value=options.value?.productLines.find(p=>p.productId===line)?.productSpecificCode||''}
 function openConfigurationRoute(){if(route.query.configure!=='1')return;if(!options.value?.canConfigure){error.value='此账号没有产品线配置权限，请联系有权限的同事补充当前审批 Tipo 与产品线映射。';return}const line=Number(route.query.productLineId);if(!options.value.productLines.some(p=>p.productId===line)){error.value='产品不存在或无查看权限，请重新选择产品线。';return}const config=options.value.configs.find(c=>c.productLineId===line&&tipoOptions.value.includes(c.tipo));configTipo.value=config?.tipo||'';chooseTipo(configTipo.value);configLine.value=line;chooseLine(line);configOpen.value=true}
 async function saveConfig(){if(!options.value?.canConfigure||!configLine.value)return;busy.value=true;try{await api.saveMoldConfig({tipo:configTipo.value,productLineId:configLine.value,productSpecificCode:configPrefix.value,materials:[...(configMaterials.tpu?[{code:configMaterials.tpu,partType:'TPU'}]:[]),...(configMaterials.pc?[{code:configMaterials.pc,partType:'PC'}]:[])],...(configVersion.value?{version:configVersion.value}:{})});options.value=await api.getMoldOptions();chooseTipo(configTipo.value);ElMessage.success(uiText('产品线配置已保存'));configOpen.value=false}finally{busy.value=false}}
-onMounted(start);watch(()=>user.token,()=>{++loadEpoch;deletingId.value=null;loading.value=false;busy.value=false;rows.value=[];total.value=0;summary.value=undefined;options.value=undefined;configOpen.value=false})
+onMounted(start);watch(()=>workspace.revision,()=>{if(options.value)void load()});watch(()=>user.token,()=>{++loadEpoch;deletingId.value=null;loading.value=false;busy.value=false;rows.value=[];total.value=0;summary.value=undefined;options.value=undefined;configOpen.value=false})
 </script>
 
 <template>
   <section class="mold-applications" v-loading="busy">
-    <header class="page-head"><h2>{{ uiText("开模申请进度") }}</h2><div class="tools"><el-button v-if="options?.canConvert" size="small" @click="historyReview=true">{{ uiText("历史补链与缺项") }}</el-button><el-button size="small" @click="start">{{ uiText("刷新") }}</el-button><el-popover v-if="options?.canConfigure || options?.canSyncAll" trigger="click" placement="bottom-end" :width="150" :persistent="false"><template #reference><el-button size="small">{{ uiText("更多") }}</el-button></template><div class="admin-tools"><el-button v-if="options?.canConfigure" text @click="configOpen=true">{{ uiText("产品线配置") }}</el-button><el-button v-if="options?.canSyncAll" text @click="attempt(syncAll)">{{ uiText("同步钉钉") }}</el-button></div></el-popover><el-button v-if="options?.canCreate" size="small" type="primary" @click="edit()">{{ uiText("发起申请") }}</el-button></div></header>
+    <header class="page-head"><h2>{{ uiText(props.pageTitle) }}</h2><div class="tools"><el-button v-if="options?.canConvert" size="small" @click="historyReview=true">{{ uiText("历史补链与缺项") }}</el-button><el-button size="small" @click="start">{{ uiText("刷新") }}</el-button><el-popover v-if="options?.canConfigure || options?.canSyncAll" trigger="click" placement="bottom-end" :width="150" :persistent="false"><template #reference><el-button size="small">{{ uiText("更多") }}</el-button></template><div class="admin-tools"><el-button v-if="options?.canConfigure" text @click="configOpen=true">{{ uiText("产品线配置") }}</el-button><el-button v-if="options?.canSyncAll" text @click="attempt(syncAll)">{{ uiText("同步钉钉") }}</el-button></div></el-popover><el-button v-if="options?.canCreate" size="small" type="primary" @click="edit()">{{ uiText("发起申请") }}</el-button></div></header>
     <el-alert v-if="!enabled" :title='uiText("开模申请暂未启用")' type="info" :closable="false" />
     <template v-else>
       <div class="status-tabs" role="tablist" :aria-label='uiText("申请状态")'><button role="tab" :aria-selected="!query.status" @click="selectStage('')">{{ uiText("全部 ") }}<span>{{ totalCount }}</span></button><button v-for="s in stages" :key="s.value" role="tab" :aria-selected="query.status===s.value" @click="selectStage(s.value)">{{ uiText(String((s.label) ?? '')) }} <span>{{ count(s.value) }}</span></button></div>

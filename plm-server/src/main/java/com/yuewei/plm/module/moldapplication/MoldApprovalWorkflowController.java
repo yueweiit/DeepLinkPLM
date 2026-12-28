@@ -25,6 +25,8 @@ public class MoldApprovalWorkflowController {
     public ResponseVO<?> options(HttpServletRequest request){return ok(service.options(),request);}
     @GetMapping("/mold-workflows/{id}")
     public ResponseVO<?> detail(@PathVariable @Positive long id,HttpServletRequest request){return ok(service.detail(id),request);}
+    @PostMapping("/mold-workflows/{id}/simulate")
+    public ResponseVO<?> simulate(@PathVariable @Positive long id,@RequestBody(required=false) Map<String,Object> body,HttpServletRequest request){return ok(service.simulate(id,body==null?"":java.util.Objects.toString(body.get("manufacturingLocation"),"")),request);}
     @PostMapping("/mold-workflows")
     public ResponseVO<?> create(@RequestBody Map<String,Object> body,HttpServletRequest request){return ok(service.create(body),request);}
     @PutMapping("/mold-workflows/{id}")
@@ -36,6 +38,8 @@ public class MoldApprovalWorkflowController {
 
     @GetMapping("/mold-tasks")
     public ResponseVO<?> tasks(HttpServletRequest request){return ok(service.myTasks(),request);}
+    @GetMapping("/mold-cc")
+    public ResponseVO<?> cc(HttpServletRequest request){return ok(service.myCc(),request);}
     @GetMapping("/notifications")
     public ResponseVO<?> notifications(HttpServletRequest request){return ok(service.myNotifications(),request);}
     @PostMapping("/notifications/{notificationId}/retry")

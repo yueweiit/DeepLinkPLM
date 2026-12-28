@@ -149,7 +149,23 @@ public class CrmProductListingWorker {
             long phoneId=number(sku.get("phoneModelId"));
             if(phoneId>0&&!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_phone_model_member m join plm_phone_brand b on b.id=m.brand_id join plm_code_item c on c.code_item_id=m.code_item_id where m.id=? and m.status='enabled' and b.status='enabled' and c.deleted_flag=0 and c.code_value=?)",Boolean.class,phoneId,text(sku.get("phoneModelCode")))))return false;
             long supplierColorId=number(sku.get("supplierColorId")),standardColorId=number(sku.get("standardColorId"));
-            if(supplierColorId>0&&standardColorId>0&&!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_supplier_color sc join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end where sc.color_id=? and sc.supplier_code=? and sc.status='active' and (sc.data->>'standardColorId')=? and ci.code_type='color' and ci.deleted_flag=0 and ci.code_value=?)",Boolean.class,supplierColorId,text(sku.get("supplierCode")),Long.toString(standardColorId),text(sku.get("colorCode")))))return false;
+            if(supplierColorId>0) {
+                String source=text(sku.get("colorCodeSource"));if(source.isBlank())source="PLM_STANDARD";
+                String expectedCode="SUPPLIER_PRIVATE".equals(source)?text(sku.get("privateColorCode")):text(sku.get("standardColorCode"));
+                if(expectedCode.isBlank()&&"PLM_STANDARD".equals(source))expectedCode=text(sku.get("colorCode"));
+                String colorSql="""
+                        select exists(
+                          select 1 from plm_supplier_color sc
+                          left join plm_code_item ci on ci.code_item_id=case when sc.data->>'standardColorId' ~ '^[0-9]+$' then (sc.data->>'standardColorId')::bigint end and ci.code_type='color' and ci.status='enabled' and ci.deleted_flag=0
+                          left join plm_supplier_color_encoding_config cfg on cfg.supplier_code=sc.supplier_code
+                          where sc.color_id=? and sc.supplier_code=? and sc.status='active'
+                            and coalesce(cfg.source_mode,'PLM_STANDARD')=?
+                            and case when ?='SUPPLIER_PRIVATE' then sc.private_color_code=?
+                                     else (sc.data->>'standardColorId')=? and ci.code_value=? end
+                        )
+                        """;
+                if(expectedCode.isBlank()||!Boolean.TRUE.equals(jdbc.queryForObject(colorSql,Boolean.class,supplierColorId,text(sku.get("supplierCode")),source,source,expectedCode,Long.toString(standardColorId),expectedCode)))return false;
+            }
             var evidence=map(sku.get("evidence"));
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record where record_id=? and kind='inspection' and status='signed' and deleted_flag=0 and data->>'basisHash'=? and jsonb_exists(data,'referenceSample'))",Boolean.class,number(evidence.get("inspectionId")),text(evidence.get("inspectionHash")))))return false;
             String catalogKey=text(evidence.get("catalogSpecKey"));

@@ -208,6 +208,10 @@ public class MoldApplicationService implements ApplicationRunner {
             schema=client.schema(code);if(schema==null||schema.isEmpty())throw invalid("钉钉审批模板暂不可用，请稍后重试");repo.saveSchema(code,schema);
         }
         var a=access.actor();var result=new LinkedHashMap<String,Object>();result.put("controls",submissionControls(schema,json));
+        var internalApprovalFlows=new LinkedHashMap<String,Boolean>();
+        for(String sourceType:List.of("model","research")) internalApprovalFlows.put(sourceType,
+            repo.jdbc().queryForObject("select exists(select 1 from plm_mold_approval_workflow where source_type=? and status='published' and default_flag and deleted_flag=0)",Boolean.class,sourceType));
+        result.put("internalApprovalFlows",internalApprovalFlows);
         var configurations=codes.configs();var templateTipos=officialTipos(schema);result.put("configs",configurations);
         var productLines=repo.jdbc().queryForList("select p.product_id as \"productId\",p.product_name as \"productName\",p.product_specific_code as \"productSpecificCode\",p.sales_status as \"salesStatus\",p.product_name,p.sales_status,p.development_mode,p.product_type,p.product_specific_code,p.status,p.lock_status,p.current_step_no,case when (w.data->'revision'->>'stage')~'^[1-8]$' then (w.data->'revision'->>'stage')::integer else coalesce(p.current_step_no,1) end as \"researchStepNo\" from plm_product p left join plm_product_development_state w on w.product_id=p.product_id where p.deleted_flag=0 and p.product_type='product_line' and "+access.visibleSqlClause("product","p.product_id")+" order by p.product_name");
         var productIdentities=identities==null?Map.<Long,Map<String,Object>>of():identities.views(productLines.stream().map(p->((Number)p.get("productId")).longValue()).toList());
@@ -449,7 +453,7 @@ public class MoldApplicationService implements ApplicationRunner {
     }
     private Map<String,Object> clean(JsonNode form){
         if(form==null||!form.isObject())throw invalid("申请表单不能为空");Map<String,Object> result=new LinkedHashMap<>();
-        var it=form.fields();while(it.hasNext()){var e=it.next();if(!COMPONENTS.containsKey(e.getKey()))throw invalid("未知申请字段");
+        var it=form.fields();while(it.hasNext()){var e=it.next();if(!MoldApplicationForms.supportsFormField(e.getKey()))throw invalid("未知申请字段");
             if(Set.of("generatedCodes","informationComplete","keyPhotos","samplePhotos","attachments").contains(e.getKey()))continue;
             String value=text(e.getValue());if(value!=null&&value.length()>4000)throw invalid("申请字段过长");result.put(e.getKey(),value);
         }

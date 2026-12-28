@@ -48,6 +48,8 @@ public class ProductDevelopmentController {
     public ResponseVO<?> workflowTemplatesAdmin(HttpServletRequest request){return ok(flowTemplates.list(true),request);}
     @GetMapping("/workflow-templates/options")
     public ResponseVO<?> workflowTemplateOptions(HttpServletRequest request){return ok(flowTemplates.options(),request);}
+    @GetMapping("/workflow-templates/{templateId}")
+    public ResponseVO<?> workflowTemplateDetail(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.detail(templateId),request);}
     @PostMapping("/workflow-templates")
     public ResponseVO<?> saveWorkflowTemplate(@RequestBody java.util.Map<String,Object> input,HttpServletRequest request){return ok(flowTemplates.save(null,input),request);}
     @PutMapping("/workflow-templates/{templateId}")
@@ -56,6 +58,12 @@ public class ProductDevelopmentController {
     public ResponseVO<?> copyWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.copy(templateId),request);}
     @PostMapping("/workflow-templates/{templateId}/publish")
     public ResponseVO<?> publishWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.publish(templateId),request);}
+    @PostMapping("/workflow-templates/{templateId}/set-default")
+    public ResponseVO<?> setDefaultWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.setDefault(templateId),request);}
+    @PostMapping("/workflow-templates/{templateId}/simulate")
+    public ResponseVO<?> simulateWorkflowTemplate(@PathVariable long templateId,HttpServletRequest request){return ok(flowTemplates.simulate(templateId),request);}
+    @PostMapping("/workflow-templates/migrate-legacy/{legacyTemplateId}")
+    public ResponseVO<?> migrateLegacyWorkflowTemplate(@PathVariable long legacyTemplateId,HttpServletRequest request){return ok(flowTemplates.migrateLegacy(legacyTemplateId),request);}
     @PostMapping("/{id}/workflow-template-migration/preview")
     public ResponseVO<?> previewFlowMigration(@PathVariable long id,HttpServletRequest request){return ok(service.researchFlowMigrationPreview(id),request);}
     @PostMapping("/{id}/workflow-template-migration")

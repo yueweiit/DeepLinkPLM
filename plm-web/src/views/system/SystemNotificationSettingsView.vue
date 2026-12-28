@@ -18,6 +18,7 @@ import {
 
 const loading = ref(false)
 const saving = ref(false)
+const credentialsUnlocked = ref(false)
 const groupEditorVisible = ref(false)
 const testUserId = ref<number>()
 const pendingLegacyGroupMigration = ref(0)
@@ -76,7 +77,8 @@ const additionalSources = computed(() => {
 })
 const audiences: Array<{ value: NotificationAudience; label: string }> = [
   { value: 'approver', label: '当前审批人' },
-  { value: 'applicant', label: '申请人' }
+  { value: 'applicant', label: '申请人' },
+  { value: 'cc', label: '当前抄送人' }
 ]
 
 function eventRows(moduleKey: string, sourceType: string) {
@@ -145,8 +147,20 @@ function eventPayload() {
   }))
 }
 
+function unlockCredentials() {
+  credentialsUnlocked.value = true
+}
+
+function apiErrorMessage(error: unknown, fallback: string) {
+  const responseMessage = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message
+  return typeof responseMessage === 'string' && responseMessage.trim()
+    ? responseMessage
+    : error instanceof Error ? error.message : fallback
+}
+
 async function reload() {
   loading.value = true
+  credentialsUnlocked.value = false
   try {
     const [result, logs] = await Promise.all([getSystemNotificationSettings(), getNotificationDeliveries()])
     Object.assign(settings, result.global)
@@ -202,7 +216,7 @@ async function testPrivate() {
     ElMessage.success(result.message)
     await reload()
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '机器人私信测试失败')
+    ElMessage.error(apiErrorMessage(error, '机器人私信测试失败'))
     await reload()
   }
 }
@@ -217,7 +231,7 @@ async function testGroup(group: NotificationGroupSetting) {
     ElMessage.success(result.message)
     await reload()
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '群机器人测试失败')
+    ElMessage.error(apiErrorMessage(error, '群机器人测试失败'))
     await reload()
   }
 }
@@ -251,18 +265,24 @@ onMounted(reload)
       <el-card shadow="never">
         <template #header><strong>钉钉机器人私信</strong></template>
         <el-alert v-if="!settings.encryptionKeyConfigured" type="warning" :closable="false" show-icon title="服务端尚未配置 APP_NOTIFICATION_ENCRYPTION_KEY。机器人凭证不会以明文保存。" />
-        <div class="credential-grid">
-          <el-form-item label="RobotCode"><el-input v-model="settings.robotCode" /></el-form-item>
-          <el-form-item label="Client ID"><el-input v-model="settings.robotClientId" /></el-form-item>
-          <el-form-item label="Client Secret">
-            <el-input v-model="settings.robotClientSecret" type="password" show-password :placeholder="settings.robotClientSecretConfigured ? settings.robotClientSecretMask : '填写机器人 Client Secret'" />
-          </el-form-item>
-          <el-form-item label="测试接收账号">
-            <el-select v-model="testUserId" filterable placeholder="选择组织账号">
-              <el-option v-for="account in accountOptions" :key="account.userId" :value="account.userId" :label="account.label" :disabled="!account.dingtalkUserId" />
-            </el-select>
-          </el-form-item>
-        </div>
+        <el-form class="credential-form" autocomplete="off" @submit.prevent>
+          <div class="credential-autofill-trap" aria-hidden="true">
+            <input tabindex="-1" type="text" name="username" autocomplete="username" />
+            <input tabindex="-1" type="password" name="password" autocomplete="current-password" />
+          </div>
+          <div class="credential-grid">
+            <el-form-item label="RobotCode"><el-input v-model="settings.robotCode" name="plm-notification-robot-code" autocomplete="off" :readonly="!credentialsUnlocked" @focus="unlockCredentials" /></el-form-item>
+            <el-form-item label="Client ID"><el-input v-model="settings.robotClientId" name="plm-notification-client-id" autocomplete="off" :readonly="!credentialsUnlocked" @focus="unlockCredentials" /></el-form-item>
+            <el-form-item label="Client Secret">
+              <el-input v-model="settings.robotClientSecret" name="plm-notification-client-secret" type="password" show-password autocomplete="new-password" :readonly="!credentialsUnlocked" @focus="unlockCredentials" :placeholder="settings.robotClientSecretConfigured ? settings.robotClientSecretMask : '填写机器人 Client Secret'" />
+            </el-form-item>
+            <el-form-item label="测试接收账号">
+              <el-select v-model="testUserId" filterable placeholder="选择组织账号">
+                <el-option v-for="account in accountOptions" :key="account.userId" :value="account.userId" :label="account.label" :disabled="!account.dingtalkUserId" />
+              </el-select>
+            </el-form-item>
+          </div>
+        </el-form>
         <div class="button-row">
           <el-checkbox v-if="settings.robotClientSecretConfigured" v-model="settings.clearRobotClientSecret">清除已保存的 Client Secret</el-checkbox>
           <el-button :disabled="!settings.encryptionKeyConfigured" @click="testPrivate">测试机器人私信</el-button>
@@ -323,9 +343,9 @@ onMounted(reload)
 
     <el-dialog v-model="groupEditorVisible" :title="groupDraft.groupId ? '编辑群机器人' : '添加群机器人'" width="620px" destroy-on-close>
       <el-form label-position="top">
-        <el-form-item label="群配置名称"><el-input v-model="groupDraft.groupName" /></el-form-item>
-        <el-form-item label="Webhook"><el-input v-model="groupDraft.webhook" type="password" show-password :placeholder="groupDraft.webhookConfigured ? '已保存，留空则保持不变' : '钉钉群机器人 Webhook'" /></el-form-item>
-        <el-form-item label="加签密钥"><el-input v-model="groupDraft.signSecret" type="password" show-password :placeholder="groupDraft.signSecretConfigured ? '已保存，留空则保持不变' : '未启用加签时可留空'" /></el-form-item>
+        <el-form-item label="群配置名称"><el-input v-model="groupDraft.groupName" name="plm-notification-group-name" autocomplete="off" /></el-form-item>
+        <el-form-item label="Webhook"><el-input v-model="groupDraft.webhook" name="plm-notification-group-webhook" type="password" show-password autocomplete="new-password" :placeholder="groupDraft.webhookConfigured ? '已保存，留空则保持不变' : '钉钉群机器人 Webhook'" /></el-form-item>
+        <el-form-item label="加签密钥"><el-input v-model="groupDraft.signSecret" name="plm-notification-group-sign-secret" type="password" show-password autocomplete="new-password" :placeholder="groupDraft.signSecretConfigured ? '已保存，留空则保持不变' : '未启用加签时可留空'" /></el-form-item>
         <el-checkbox v-if="groupDraft.webhookConfigured" v-model="groupDraft.clearWebhook">清除已保存的 Webhook</el-checkbox>
         <el-checkbox v-if="groupDraft.signSecretConfigured" v-model="groupDraft.clearSignSecret">清除已保存的加签密钥</el-checkbox>
         <el-form-item label="固定 @ 人员"><el-select v-model="groupDraft.fixedAtUserIds" multiple filterable><el-option v-for="account in accountOptions" :key="account.userId" :label="account.label" :value="account.userId" :disabled="!account.dingtalkUserId" /></el-select></el-form-item>
@@ -337,5 +357,5 @@ onMounted(reload)
 </template>
 
 <style scoped>
-.notification-settings{display:flex;flex-direction:column;gap:14px}.switch-grid,.credential-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.card-heading,.button-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.button-row{justify-content:flex-start;margin-top:8px}.event-channel{display:flex;flex-direction:column;align-items:flex-start;gap:7px}.event-channel :deep(.el-checkbox-group){display:flex;flex-wrap:wrap}.event-channel :deep(.el-select){width:100%}.hint{margin:12px 0 0;color:var(--el-text-color-secondary)}footer{display:flex;justify-content:flex-end}@media(max-width:760px){.switch-grid,.credential-grid{grid-template-columns:1fr}}
+.notification-settings{display:flex;flex-direction:column;gap:14px}.switch-grid,.credential-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.credential-form{position:relative}.credential-autofill-trap{position:absolute;left:-10000px;top:-10000px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}.card-heading,.button-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.button-row{justify-content:flex-start;margin-top:8px}.event-channel{display:flex;flex-direction:column;align-items:flex-start;gap:7px}.event-channel :deep(.el-checkbox-group){display:flex;flex-wrap:wrap}.event-channel :deep(.el-select){width:100%}.hint{margin:12px 0 0;color:var(--el-text-color-secondary)}footer{display:flex;justify-content:flex-end}@media(max-width:760px){.switch-grid,.credential-grid{grid-template-columns:1fr}}
 </style>
