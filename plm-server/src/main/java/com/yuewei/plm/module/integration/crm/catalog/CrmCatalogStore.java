@@ -481,6 +481,57 @@ class CrmCatalogStore {
                 """, Long.toString(localId), product, localId);
     }
 
+    @Transactional
+    void rememberExternalReceipt(long product, long localSkuId, String itemCode, String crmSkuId) {
+        if (itemCode == null || itemCode.isBlank() || crmSkuId == null || crmSkuId.isBlank()) {
+            throw invalid("CRM SKU 回执缺少 CRM ID 或完整成品码");
+        }
+        String externalSkuId = Long.toString(localSkuId);
+        ordinary(product, localSkuId);
+        var rows = jdbc.queryForList("""
+                select local_sku_id as "localSkuId",crm_sku_id as "crmSkuId",crm_item_code as "itemCode"
+                  from plm_crm_catalog_sku
+                 where product_id=? and external_sku_id=?
+                 for update
+                """, product, externalSkuId);
+        if (rows.size() != 1 || !(rows.get(0).get("localSkuId") instanceof Number localId)
+                || localId.longValue() != localSkuId) {
+            throw invalid("CRM SKU 回执没有绑定到唯一的 PLM 普通 SKU：" + itemCode);
+        }
+        String currentCrmId = Objects.toString(rows.get(0).get("crmSkuId"), "").trim();
+        String currentItemCode = Objects.toString(rows.get(0).get("itemCode"), "").trim();
+        if ((!currentCrmId.isBlank() && !currentCrmId.equals(crmSkuId))
+                || (!currentItemCode.isBlank() && !currentItemCode.equals(itemCode))) {
+            throw invalid("CRM SKU 已存在不同的 PLM 绑定回执：" + itemCode);
+        }
+        boolean usedElsewhere = Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from plm_crm_catalog_sku
+                 where crm_sku_id=? and (product_id<>? or external_sku_id<>?))
+                """, Boolean.class, crmSkuId, product, externalSkuId));
+        if (usedElsewhere) {
+            throw invalid("CRM SKU ID 已绑定到其他 PLM 成品，不能重复绑定：" + crmSkuId);
+        }
+        var primaryPairings = jdbc.queryForList("""
+                select crm_sku_id from plm_crm_catalog_sku_pairing
+                 where product_id=? and external_sku_id=? and role='PRIMARY' and mapping_status='ACTIVE'
+                 for update
+                """, String.class, product, externalSkuId);
+        if (primaryPairings.stream().anyMatch(existing -> !existing.equals(crmSkuId))) {
+            throw invalid("CRM SKU 已有不同的主绑定，请通过 CRM 配对流程核对：" + itemCode);
+        }
+        int updated = jdbc.update("""
+                update plm_crm_catalog_sku
+                   set crm_sku_id=?,crm_item_code=?
+                 where product_id=? and external_sku_id=? and local_sku_id=?
+                   and (crm_sku_id is null or crm_sku_id=?)
+                   and (crm_item_code is null or crm_item_code=?)
+                """, crmSkuId, itemCode, product, externalSkuId, localSkuId, crmSkuId, itemCode);
+        if (updated != 1) {
+            throw invalid("CRM SKU 绑定在保存期间发生变化，请重新核对：" + itemCode);
+        }
+        rememberSkuPairing(product, externalSkuId, crmSkuId, "PRIMARY");
+    }
+
     String legacySkuId(String sku) {
         return jdbc.queryForObject("select legacy_crm_sku_id from plm_crm_catalog_sku where external_sku_id=?", String.class, sku);
     }

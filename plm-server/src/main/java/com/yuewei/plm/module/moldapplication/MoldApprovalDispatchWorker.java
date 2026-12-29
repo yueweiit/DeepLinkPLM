@@ -51,6 +51,7 @@ public class MoldApprovalDispatchWorker {
     @PreDestroy void stop(){executor.shutdownNow();}
 
     private void dispatchActions(){
+        refreshActionDependencies();
         var rows=jdbc.queryForList("""
                 select action_event_id,instance_id,application_id,step_no,action_code,status,payload::text as payload,
                        attempt_count,retry_requested
@@ -63,6 +64,12 @@ public class MoldApprovalDispatchWorker {
 
     private void dispatchAction(Map<String,Object> row)throws Exception{
         long id=number(row.get("action_event_id"));String action=Objects.toString(row.get("action_code"),"");JsonNode payload=read(row.get("payload"));
+        if(hasUnresolvedDependencies(id)){
+            if(!"running".equals(row.get("status"))) {
+                jdbc.update("update plm_mold_approval_action_outbox set status='waiting_dependency',last_error='等待前置 CRM 成品 SKU 同步完成',updated_at=now() where action_event_id=? and status in ('pending','retry')",id);
+            }
+            return;
+        }
         if("PLM_CODE_FORMALIZE".equals(action)){
             applications.formalizeInternalApprovalNode(number(row.get("application_id")),number(row.get("instance_id")),number(payload.path("taskId").asText()),payload.path("connectorEvent").path("approvalNodeCode").asText(),number(payload.path("actorUserId").asText()));
             jdbc.update("update plm_mold_approval_action_outbox set status='completed',last_error=null,retry_requested=false,updated_at=now() where action_event_id=?",id);
@@ -77,6 +84,49 @@ public class MoldApprovalDispatchWorker {
         }
         JsonNode status=call("GET","/plm/approval-delivery-status?kind=event&requestId="+encode(requestId),null);
         finishDelivery("plm_mold_approval_action_outbox",id,status,number(row.get("instance_id")),"action");
+    }
+
+    private void refreshActionDependencies(){
+        jdbc.update("""
+                update plm_mold_approval_action_outbox action
+                   set status='waiting_dependency',
+                       last_error='等待前置 CRM 成品 SKU 同步完成',
+                       updated_at=now()
+                 where action.status in ('pending','retry')
+                   and exists (
+                       select 1
+                         from plm_mold_approval_action_dependency dependency
+                         join plm_mold_approval_action_outbox prerequisite
+                           on prerequisite.action_event_id=dependency.prerequisite_action_event_id
+                        where dependency.dependent_action_event_id=action.action_event_id
+                          and prerequisite.status<>'completed'
+                   )
+                """);
+        jdbc.update("""
+                update plm_mold_approval_action_outbox action
+                   set status='pending',last_error=null,updated_at=now()
+                 where action.status='waiting_dependency'
+                   and not exists (
+                       select 1
+                         from plm_mold_approval_action_dependency dependency
+                         join plm_mold_approval_action_outbox prerequisite
+                           on prerequisite.action_event_id=dependency.prerequisite_action_event_id
+                        where dependency.dependent_action_event_id=action.action_event_id
+                          and prerequisite.status<>'completed'
+                   )
+                """);
+    }
+
+    private boolean hasUnresolvedDependencies(long actionEventId){
+        Integer count=jdbc.queryForObject("""
+                select count(*)
+                  from plm_mold_approval_action_dependency dependency
+                  join plm_mold_approval_action_outbox prerequisite
+                    on prerequisite.action_event_id=dependency.prerequisite_action_event_id
+                 where dependency.dependent_action_event_id=?
+                   and prerequisite.status<>'completed'
+                """,Integer.class,actionEventId);
+        return count!=null&&count>0;
     }
 
     private void dispatchNotifications(){

@@ -373,6 +373,36 @@ class CrmCatalogWorkflowTest {
         verify(crm, never()).sync(any());
     }
 
+    @Test void connectorReceiptIsSavedOnlyForTheVerifiedMainSeriesAndExactReleasedPlmSku() {
+        var sku=sku(230,22,"1122","01");
+        var connector=new DingTalkCrmSkuDelivery(crm,data,store,writes);
+        when(crm.configured()).thenReturn(true);
+        when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED"));
+        when(crm.skuPage("series","",1)).thenReturn(read("""
+                {"total":1,"records":[{"id":"crm-230","itemCode":"NBA4030112201",
+                  "phoneModelId":"phone-2","modelCode":"1122","productSeriesId":"series",
+                  "organizationId":"org","colorShortCode":"01","colorCode":"01"}]}
+                """));
+        when(data.skus(product,null,null," and s.status='released'")).thenReturn(List.of(sku));
+
+        var result=connector.reconcileExternal(35,sku.itemCode(),"BA","1122","01",
+                "亮甲 2.0","Samsung","SM A17 5G","黑色","https://crm.example",true);
+
+        assertThat(result).containsEntry("status","existing").containsEntry("skuId","crm-230");
+        verify(store).rememberExternalReceipt(35,230,sku.itemCode(),"crm-230");
+    }
+
+    @Test void connectorReceiptDoesNotBindWhenItsCrmSiteDiffersFromPlm() {
+        var connector=new DingTalkCrmSkuDelivery(crm,data,store,writes);
+        when(crm.configured()).thenReturn(true);
+
+        assertThatThrownBy(() -> connector.reconcileExternal(35,"NBA4030112201","BA","1122","01",
+                "亮甲 2.0","Samsung","SM A17 5G","黑色","https://other-crm.example",true))
+                .hasMessageContaining("CRM 站点不一致");
+
+        verify(store,never()).rememberExternalReceipt(anyLong(),anyLong(),anyString(),anyString());
+    }
+
     @Test void plmFirstMeansTheConnectorChecksTheExistingSkuWithoutGettingAWritePermit() {
         var sku = sku(230,22,"1122","01");
         var connector = new DingTalkCrmSkuDelivery(crm, data, store, writes);

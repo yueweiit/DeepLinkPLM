@@ -57,7 +57,8 @@ public class MoldApplicationConnectorController {
                                        String leaseToken,String status,String externalId,Object responsePayload,String failureReason) {}
     public record ExternalCrmSkuResolution(long productLineId,String itemCode,String productSpecificCode,
                                            String phoneModelCode,String colorCode,String productName,
-                                           String brandName,String modelName,String colorName) {}
+                                           String brandName,String modelName,String colorName,
+                                           String crmBaseUrl,boolean rememberReceipt) {}
     public record ApprovalMoldStatusRequest(long productLineId,String requestId,java.util.List<String> skuCodes,boolean retryRequested) {}
     public record ApprovalMoldStatusQuery(long productLineId,long jobId) {}
     @PostMapping("/mold-code-reservations") public ResponseVO<?> reserve(@RequestHeader(value="Authorization",required=false) String token,@RequestBody ConnectorReservation body,HttpServletRequest r){
@@ -224,7 +225,8 @@ public class MoldApplicationConnectorController {
         authenticate(token);if(!props.isCentralCodeEnabled())throw new BusinessException(50301,"中央编码服务尚未启用");
         if(crmSkuDelivery==null)throw new BusinessException(50301,"PLM CRM 核验服务暂不可用");
         var result=crmSkuDelivery.reconcileExternal(body.productLineId(),body.itemCode(),body.productSpecificCode(),
-            body.phoneModelCode(),body.colorCode(),body.productName(),body.brandName(),body.modelName(),body.colorName());
+            body.phoneModelCode(),body.colorCode(),body.productName(),body.brandName(),body.modelName(),body.colorName(),
+            body.crmBaseUrl(),body.rememberReceipt());
         return ResponseVO.success(result,RequestIdUtil.getRequestId(r),OffsetDateTime.now());
     }
     private ResponseVO<?> pending(HttpServletRequest r,String reason){return ResponseVO.success(Map.of("resolutionStatus","pending","materialResolutionStatus","pending","reason",reason,"externalWriteEnabled",false),RequestIdUtil.getRequestId(r),OffsetDateTime.now());}

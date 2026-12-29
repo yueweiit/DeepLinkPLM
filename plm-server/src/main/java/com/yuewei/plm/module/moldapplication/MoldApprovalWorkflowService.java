@@ -21,6 +21,8 @@ import java.util.*;
 public class MoldApprovalWorkflowService {
     private static final Set<String> SOURCES = Set.of("model", "research");
     private static final Set<String> ACTIONS = Set.of("PLM_CODE_FORMALIZE", "ERP_MATERIAL_SYNC", "CRM_SKU_SYNC", "CRM_MARK_MOLDED");
+    private static final Map<String, Set<String>> ACTION_DEPENDENCIES = Map.of(
+            "CRM_MARK_MOLDED", Set.of("CRM_SKU_SYNC"));
     private static final Set<String> EVENTS = Set.of("task_assigned", "node_result", "final_result", "sync_error", "cc");
     private static final Set<String> CHANNELS = Set.of("plm", "dingtalk_personal", "dingtalk_group");
     private final JdbcTemplate jdbc;
@@ -247,7 +249,7 @@ public class MoldApprovalWorkflowService {
         var rows=jdbc.queryForList("select i.instance_id from plm_mold_approval_instance i join plm_mold_application a on a.application_id=i.application_id where i.application_id=? and i.deleted_flag=0 and a.deleted_flag=0 order by i.instance_id desc limit 1",applicationId);
         if(rows.isEmpty())return Map.of("instance",Map.of(),"events",List.of(),"actions",List.of(),"notifications",List.of());
         Long id=((Number)rows.get(0).get("instance_id")).longValue();
-        return Map.of("instance",instance(id),"events",jdbc.queryForList("select event_id as \"eventId\",task_id as \"taskId\",event_type as \"eventType\",event_data as data,actor_user_id as \"actorUserId\",created_at as \"createdAt\" from plm_mold_approval_event where instance_id=? order by event_id",id),"actions",jdbc.queryForList("select action_event_id as \"actionEventId\",step_no as \"stepNo\",action_code as \"actionCode\",status,last_error as \"lastError\",attempt_count as \"attemptCount\",updated_at as \"updatedAt\" from plm_mold_approval_action_outbox where instance_id=? order by action_event_id",id),"notifications",jdbc.queryForList("select notification_id as \"notificationId\",event_type as \"eventType\",channel,recipient_user_id as \"recipientUserId\",status,last_error as \"lastError\",created_at as \"createdAt\" from plm_mold_approval_notification where instance_id=? order by notification_id",id));
+        return Map.of("instance",instance(id),"events",jdbc.queryForList("select event_id as \"eventId\",task_id as \"taskId\",event_type as \"eventType\",event_data as data,actor_user_id as \"actorUserId\",created_at as \"createdAt\" from plm_mold_approval_event where instance_id=? order by event_id",id),"actions",actionDetails(id),"notifications",jdbc.queryForList("select notification_id as \"notificationId\",event_type as \"eventType\",channel,recipient_user_id as \"recipientUserId\",status,last_error as \"lastError\",created_at as \"createdAt\" from plm_mold_approval_notification where instance_id=? order by notification_id",id));
     }
 
     public Map<String,Object> myNotifications() {
@@ -297,7 +299,7 @@ public class MoldApprovalWorkflowService {
         JsonNode snapshot=readJson(value.get("workflowSnapshot"));
         if(snapshot.isObject())((ObjectNode)snapshot).set("notificationSettings",visibleNotificationSettings(snapshot.path("notificationSettings")));
         value.put("workflowSnapshot",snapshot);
-        value.put("actions",jdbc.queryForList("select action_event_id as \"actionEventId\",step_no as \"stepNo\",action_code as \"actionCode\",status,last_error as \"lastError\",attempt_count as \"attemptCount\",updated_at as \"updatedAt\" from plm_mold_approval_action_outbox where instance_id=? order by action_event_id",id));
+        value.put("actions",actionDetails(id));
         value.put("notifications",jdbc.queryForList("select notification_id as \"notificationId\",event_type as \"eventType\",channel,recipient_user_id as \"recipientUserId\",status,last_error as \"lastError\",created_at as \"createdAt\" from plm_mold_approval_notification where instance_id=? order by notification_id",id));
         value.put("events",jdbc.queryForList("select event_id as \"eventId\",task_id as \"taskId\",event_type as \"eventType\",event_data as data,actor_user_id as \"actorUserId\",created_at as \"createdAt\" from plm_mold_approval_event where instance_id=? order by event_id",id));
         return value;
@@ -532,7 +534,42 @@ public class MoldApprovalWorkflowService {
         for(JsonNode value:node.path("actions")){
             String action=value.asText();String key=instance+":"+step+":"+action;
             jdbc.update("insert into plm_mold_approval_action_outbox(action_key,instance_id,application_id,step_no,action_code,payload) values(?,?,?,?,?,?::jsonb) on conflict(action_key) do nothing",key,instance,application,step,action,write(payload));
+            Long actionEventId=jdbc.queryForObject("select action_event_id from plm_mold_approval_action_outbox where action_key=?",Long.class,key);
+            attachActionDependencies(actionEventId,instance,step,action);
         }
+    }
+    private void attachActionDependencies(long actionEventId, long instanceId, int step, String action) {
+        for (String prerequisiteCode : ACTION_DEPENDENCIES.getOrDefault(action, Set.of())) {
+            var prerequisites = jdbc.queryForList("""
+                    select action_event_id
+                      from plm_mold_approval_action_outbox
+                     where instance_id=? and step_no<? and action_code=?
+                     order by action_event_id
+                    """, Long.class, instanceId, step, prerequisiteCode);
+            for (Long prerequisiteId : prerequisites) {
+                jdbc.update("""
+                        insert into plm_mold_approval_action_dependency(
+                            dependent_action_event_id,prerequisite_action_event_id)
+                        values(?,?) on conflict do nothing
+                        """, actionEventId, prerequisiteId);
+            }
+        }
+    }
+    private List<Map<String,Object>> actionDetails(long instanceId){
+        return jdbc.queryForList("""
+                select action.action_event_id as "actionEventId",action.step_no as "stepNo",
+                       action.action_code as "actionCode",action.status,action.last_error as "lastError",
+                       action.attempt_count as "attemptCount",action.updated_at as "updatedAt",
+                       (select count(*)
+                          from plm_mold_approval_action_dependency dependency
+                          join plm_mold_approval_action_outbox prerequisite
+                            on prerequisite.action_event_id=dependency.prerequisite_action_event_id
+                         where dependency.dependent_action_event_id=action.action_event_id
+                           and prerequisite.status<>'completed') as "waitingDependencyCount"
+                  from plm_mold_approval_action_outbox action
+                 where action.instance_id=?
+                 order by action.action_event_id
+                """,instanceId);
     }
     @Transactional
     public void enqueueSyncError(long instanceId,long actionEventId,String message){

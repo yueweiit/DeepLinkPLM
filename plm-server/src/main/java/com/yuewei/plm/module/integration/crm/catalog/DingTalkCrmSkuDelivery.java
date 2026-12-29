@@ -1,6 +1,7 @@
 package com.yuewei.plm.module.integration.crm.catalog;
 
 import com.yuewei.plm.common.exception.BusinessException;
+import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -23,13 +24,24 @@ public class DingTalkCrmSkuDelivery {
                                                   String productSpecificCode, String phoneModelCode,
                                                   String colorCode, String productName, String brandName,
                                                   String modelName, String colorName) {
+        return reconcileExternal(productLineId, itemCode, productSpecificCode, phoneModelCode, colorCode,
+                productName, brandName, modelName, colorName, null, false);
+    }
+
+    public Map<String, Object> reconcileExternal(long productLineId, String itemCode,
+                                                  String productSpecificCode, String phoneModelCode,
+                                                  String colorCode, String productName, String brandName,
+                                                  String modelName, String colorName,
+                                                  String requestedCrmBaseUrl, boolean rememberReceipt) {
         if (productLineId <= 0 || itemCode == null || itemCode.isBlank()
                 || productSpecificCode == null || !productSpecificCode.matches("[A-Z]{2}")
                 || phoneModelCode == null || !phoneModelCode.matches("[0-9]{4}")
                 || colorCode == null || !colorCode.matches("[A-Z0-9]{2}")) {
             throw invalid("CRM 同步核对缺少产品、手机码、颜色码或成品编码");
         }
-        var parts = new com.yuewei.plm.common.util.ProductBusinessCodeGenerator().parseProductStateCode(itemCode);
+        var codeGenerator=new ProductBusinessCodeGenerator();
+        var parts = codeGenerator.parseProductStateCode(itemCode);
+        String expectedSeriesCode=codeGenerator.generateProductLineCode(productSpecificCode,parts.operationCode());
         if (!parts.productSpecificCode().equals(productSpecificCode)
                 || !parts.phoneModelCode().equals(phoneModelCode)
                 || !parts.colorCode().equals(colorCode)) {
@@ -40,14 +52,18 @@ public class DingTalkCrmSkuDelivery {
             throw invalid("连接器成品码与 PLM 产品线编码不一致：" + itemCode);
         }
         if (!crm.configured()) return waiting("等待 PLM 配置 CRM 目录连接");
+        if (requestedCrmBaseUrl != null && !requestedCrmBaseUrl.isBlank()
+                && !crm.target().equals(requestedCrmBaseUrl.trim().replaceAll("/+$", ""))) {
+            throw invalid("连接器与 PLM 当前配置的 CRM 站点不一致");
+        }
         try {
             var link = crm.result(productLineId);
             if (link.isNull()) return waiting("等待 PLM 创建或绑定 CRM 产品系列");
             String seriesId = required(link, "productSeriesId");
             var series = crm.series(seriesId);
             String organizationId = required(series, "organizationId");
-            if (!required(series, "seriesCode").equals(productSpecificCode)) {
-                throw invalid("CRM 系列编码与 PLM 产品特定码不一致，请核对产品关联");
+            if (!required(series, "seriesCode").equals(expectedSeriesCode)) {
+                throw invalid("CRM 系列编码与本次成品编码的产品和工序段不一致，请核对产品关联");
             }
             var candidates = CrmOrdinarySkuIdentity.sameCode(
                     CrmOrdinarySkuIdentity.seriesSkus(crm, seriesId), itemCode);
@@ -69,13 +85,44 @@ public class DingTalkCrmSkuDelivery {
                     || candidateColor.matches("[0-9]{2}") && !colorCode.equals(candidateColor)) {
                 throw invalid("CRM 同码 SKU 的系列、型号或颜色与连接器成品资料不一致：" + itemCode);
             }
-            return Map.of("status", "existing", "skuId", required(candidate, "id"),
+            String crmSkuId = required(candidate, "id");
+            if (rememberReceipt) {
+                rememberExternalReceipt(line, itemCode, productSpecificCode, phoneModelCode, colorCode, crmSkuId);
+            }
+            return Map.of("status", "existing", "skuId", crmSkuId,
                     "productSeriesId", seriesId, "organizationId", organizationId,
                     "crmBaseUrl", crm.target(), "seriesName", required(series, "seriesNameZh"));
         } catch (CrmCatalogClient.Failure failure) {
             if (failure.retryable()) return waiting(failure.getMessage());
             throw new BusinessException(40901, failure.getMessage());
         }
+    }
+
+    private void rememberExternalReceipt(CrmCatalogData.Product line, String itemCode,
+                                         String productSpecificCode, String phoneModelCode,
+                                         String colorCode, String crmSkuId) {
+        var matches = data.skus(line, null, null, " and s.status='released'").stream()
+                .filter(sku -> itemCode.equals(sku.itemCode()))
+                .toList();
+        if (matches.size() != 1) {
+            throw invalid("CRM SKU 成功，但 PLM 没有唯一的正式成品 SKU 可绑定：" + itemCode);
+        }
+        var sku = matches.get(0);
+        if (!productSpecificCode.equals(line.specificCode())
+                || !phoneModelCode.equals(sku.phoneCode())
+                || !colorCode.equals(sku.colorCode())) {
+            throw invalid("CRM SKU 回执与 PLM 正式成品 SKU 身份不一致：" + itemCode);
+        }
+        store.rememberExternalReceipt(line.id(), sku.id(), itemCode, crmSkuId);
+    }
+
+    private String expectedSeriesCode(String productSpecificCode, String itemCode) {
+        var codeGenerator = new ProductBusinessCodeGenerator();
+        var parts = codeGenerator.parseProductStateCode(itemCode);
+        if (!productSpecificCode.equals(parts.productSpecificCode())) {
+            throw invalid("CRM 同步成品码与 PLM 产品特定码不一致：" + itemCode);
+        }
+        return codeGenerator.generateProductLineCode(productSpecificCode, parts.operationCode());
     }
 
     /** Prepare a connector-owned upsert without creating a formal PLM SKU. */
@@ -94,8 +141,8 @@ public class DingTalkCrmSkuDelivery {
             if (link.isNull()) return waiting("等待 PLM 创建或绑定 CRM 产品系列");
             seriesId = required(link, "productSeriesId");
             var series = crm.series(seriesId);
-            if (!productSpecificCode.equals(required(series, "seriesCode"))) {
-                throw invalid("CRM 系列编码与 PLM 产品特定码不一致，请核对产品关联");
+            if (!expectedSeriesCode(productSpecificCode, itemCode).equals(required(series, "seriesCode"))) {
+                throw invalid("CRM 系列编码与本次成品编码的产品和工序段不一致，请核对产品关联");
             }
             organizationId = required(series, "organizationId");
         } catch (CrmCatalogClient.Failure failure) {
