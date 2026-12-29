@@ -1,5 +1,6 @@
 import request, { unwrapResponse } from '../request'
 import type { Language } from '@/locales/language'
+import type { SupportedTimeZone } from '@/utils/timeZone'
 
 export type AccountType = 'internal' | 'supplier' | 'mexico' | 'overseas_sales'
 export type ScopeMode = 'all' | 'assigned' | 'own' | 'selected'
@@ -40,11 +41,13 @@ export interface AccountIdentity {
   status: AccountStatus
   dingtalkUserId: string | null
   accountType: AccountType
+  preferredTimeZone?: SupportedTimeZone
 }
 export interface OrganizationAccount extends AccountIdentity {
   userId: number
   allPermissions?: boolean
   preferredLanguage?: Language
+  preferredTimeZone?: SupportedTimeZone
   version: number
   roles: Pick<RoleDefinition, 'roleId' | 'name'>[]
 }
@@ -58,6 +61,7 @@ export interface AccountConfiguration {
   beforeVersion: number | null
   account: (AccountIdentity & { password: string }) | null
   roles: Pick<AccountRoles, 'assignments'> | null
+  preferredTimeZone?: SupportedTimeZone
 }
 export interface RoleMember {
   userId: number

@@ -10,6 +10,7 @@ import { useUserStore } from '@/stores/user'
 import { useCachedRequest } from '@/composables/useCachedRequest'
 import PageContainer from '@/components/PageContainer/index.vue'
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
+import { formatDateTime } from '@/utils/format'
 
 const route=useRoute()||{query:{}};
 const projectId=computed(()=>Number(route.query.projectId)||undefined);
@@ -37,7 +38,7 @@ watch(()=>user.token,()=>{generation++;clearTimeout(timer);request.clear();reque
 function clearFilters() { operatorUserId.value=undefined;action.value='';timeRange.value=null }
 function open(row:OperationLogItem) { selected.value=row;detailVisible.value=true }
 const display=(value:unknown)=>value==null || value===''?'未记录':String(value)
-const timestamp=(value:string)=>value.replace('T',' ')
+const timestamp=(value:string)=>formatDateTime(value)
 const loginName=(id:number | null)=>accounts.value.find(account=>account.userId===id)?.username
 const detail = computed(()=>{
   if(!selected.value?.detailJson)return '该历史记录未保存详情。'

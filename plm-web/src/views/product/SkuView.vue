@@ -30,7 +30,7 @@ import type {
   SkuProcessRouteRow
 } from '@/types/foundation'
 import type { ProductSummary } from '@/types/product'
-import { formatAmount, formatDate } from '@/utils/format'
+import { formatAmount, formatDate, formatDateTime } from '@/utils/format'
 import { toInProgressProjectRoute } from '@/utils/projectRoute'
 import CrmSkuPairingDialog from '@/views/project/components/CrmSkuPairingDialog.vue'
 import { CRM_PAIRING_LIMIT } from '@/api/modules/crmCatalogSync'
@@ -450,7 +450,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
           <p class="sku-product-card__series">{{ product.seriesName }}</p>
           <div class="sku-product-card__meta">
             <span>{{ getSkuCount(product) }}{{ uiText(" 个 SKU") }}</span>
-            <span class="subtle-text">{{ uiText("更新 ") }}{{ formatDate(product.lastActiveAt) }}</span>
+            <span class="subtle-text">{{ uiText("更新 ") }}{{ formatDateTime(product.lastActiveAt) }}</span>
           </div>
         </button>
       </div>
@@ -708,7 +708,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
               <template #default="{ row }">{{ row.stageLabel || row.category }}</template>
             </el-table-column>
             <el-table-column :label='uiText("更新时间")' width="130">
-              <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
+              <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
             </el-table-column>
             <el-table-column :label='uiText("操作")' width="130" fixed="right">
               <template #default="{ row }">

@@ -2,8 +2,8 @@
 import { useUserStore } from '@/stores/user'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import dayjs from 'dayjs'
 import { t as uiText } from '@/locales'
+import { formatDateTime } from '@/utils/format'
 import ErpGroupPicker from './ErpGroupPicker.vue'
 import {
   confirmErpPreview, erpCatalogJobs, erpCatalogSources, erpCatalogStatus, previewErpGroup, previewErpItems, retryErpJob,
@@ -371,7 +371,7 @@ onBeforeUnmount(() => window.clearInterval(poll))
         <el-table-column prop="result.note" :label="uiText('核对说明')" min-width="245" />
         <el-table-column prop="actor" :label="uiText('提交人')" width="110" />
         <el-table-column :label="uiText('更新时间')" width="155">
-          <template #default="{ row }">{{ dayjs(row.updatedAt).format('YYYY-MM-DD HH:mm') }}</template>
+          <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
         </el-table-column>
         <el-table-column :label="uiText('操作')" width="185">
           <template #default="{ row }">

@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Plus, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { formatDateTime } from '@/utils/format'
 
 import {
   getProcessCenterSnapshot,
@@ -750,7 +751,7 @@ function returnToCurrent() {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="updatedAt" :label='uiText("最近更新")' width="140" />
+          <el-table-column :label='uiText("最近更新")' width="170"><template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template></el-table-column>
           <el-table-column :label='uiText("操作")' width="150" fixed="right">
             <template #default="{ row }">
               <div class="table-actions">
@@ -778,7 +779,7 @@ function returnToCurrent() {
           <div v-for="item in activeDetail.changes" :key="`${item.versionNo}-${item.changedAt}`" class="change-card">
             <div class="toolbar-row">
               <strong>{{ uiText("版本 ") }}{{ item.versionNo }} / {{ item.changeType }}</strong>
-              <span>{{ item.changedAt }}</span>
+              <span>{{ formatDateTime(item.changedAt) }}</span>
             </div>
             <p class="page-panel-desc">{{ item.changeReason }}</p>
             <p class="subtle-text">{{ uiText("涉及工序：") }}{{ item.affectedOperations.join('、') }}</p>

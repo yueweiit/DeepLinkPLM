@@ -22,6 +22,8 @@ public class CurrentUserVO {
     private boolean canMaintainEngineeringData;
     @Builder.Default
     private String preferredLanguage = "zh-CN";
+    @Builder.Default
+    private String preferredTimeZone = "Asia/Shanghai";
 
     public static CurrentUserVO from(CurrentUser currentUser) {
         return CurrentUserVO.builder()

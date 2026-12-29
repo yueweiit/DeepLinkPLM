@@ -116,7 +116,7 @@ public final class MoldEngineeringPlan {
     static List<Long> phones(JsonNode plan) {
         var result=new TreeSet<Long>();if(present(plan))for(JsonNode spec:plan.path("specifications"))for(JsonNode id:spec.path("phoneModelIds"))result.add(id.asLong());return new ArrayList<>(result);
     }
-    static boolean includesPhone(Map<String,Object> application,long phone) {
+    public static boolean includesPhone(Map<String,Object> application,long phone) {
         var plan=from(application);return present(plan)?phones(plan).contains(phone):Objects.equals(application.get("phoneModelId"),phone);
     }
     static boolean hasCompleteScope(JsonNode plan) {

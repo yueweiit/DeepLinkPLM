@@ -53,7 +53,7 @@ public class ProductDevelopmentService {
         var p=product(projectId,true);DevelopmentRules.require(isLaunch(p),"自动关联须保留原新品项目");
         access.requirePermission("project:write");
         var rows=jdbc.queryForList("""
-            select application_id,mold_set_id,phone_model_id from plm_mold_application
+            select a.application_id,a.mold_set_id,a.phone_model_id from plm_mold_application a
             where application_id=? and product_line_id=? and project_id=? and source_system='plm' and deleted_flag=0
               and approval_granted and execution_status='active' and mold_set_id is not null
               and source_snapshot_json->'researchSubmission'->>'mode'='research'
@@ -316,7 +316,7 @@ public class ProductDevelopmentService {
         var result=new LinkedHashMap<String,Object>();result.put("eligible",reason==null);result.put("reason",reason);result.put("canCreate",canCreate);result.put("phoneModelIds",phones);return result;
     }
     private List<Long> researchPhoneIds(Map<String,Object> state){
-        for(String key:List.of("planDraft","plan","profileDraft")){var value=DevelopmentWorkflowStore.map(state.get(key));if(value.containsKey("phoneModelIds"))return DevelopmentRules.ids(value.get("phoneModelIds"));}
+        for(String key:List.of("plan","planDraft","profileDraft")){var value=DevelopmentWorkflowStore.map(state.get(key));if(value.containsKey("phoneModelIds"))return DevelopmentRules.ids(value.get("phoneModelIds"));}
         return List.of();
     }
 
@@ -331,7 +331,9 @@ public class ProductDevelopmentService {
         access.requirePermission("project:write");var product=lock?requireDevelopmentEditable(id):product(id,false);var state=workflow.load(id);workflow.check(state,version);
         var entry=moldApplicationEntry(product,state);DevelopmentRules.require(Boolean.TRUE.equals(entry.get("eligible")),text(entry.get("reason")));
         var profile=DevelopmentWorkflowStore.map(state.get("profileDraft"));
-        var knownPhones=DevelopmentRules.ids(entry.get("phoneModelIds"));if(!lock&&phoneId==null&&knownPhones.size()==1)phoneId=knownPhones.get(0);
+        var knownPhones=DevelopmentRules.ids(entry.get("phoneModelIds"));
+        if(phoneId!=null)DevelopmentRules.require(knownPhones.contains(phoneId),"所选手机型号不在新品研发当前计划范围内，请先更新并确认开发计划");
+        if(!lock&&phoneId==null&&knownPhones.size()==1)phoneId=knownPhones.get(0);
         Map<String,Object> phone=phoneId==null?Map.of():launch.phoneSnapshots(List.of(phoneId)).get(0);var result=new LinkedHashMap<String,Object>();
         result.put("projectId",id);result.put("productName",profile.getOrDefault("productName",product.getProductName()));result.put("productCode",product.getProductCode());
         result.put("productSpecificCode",product.getProductSpecificCode());result.put("canMaintainProductIdentity",ResearchLaunchService.canMaintainProductIdentity(product.getProductSpecificCode(),product.getStatus(),product.getLockStatus(),access));

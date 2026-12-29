@@ -2,10 +2,11 @@ import { clearSavedWorkspace } from './workspace'
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref } from 'vue'
 
-import { getProfileByToken, loginByPassword, loginByDingTalkCode, logout as logoutApi, saveOwnLanguage } from '@/api/modules/auth'
+import { getProfileByToken, loginByPassword, loginByDingTalkCode, logout as logoutApi, saveOwnLanguage, saveOwnTimeZone } from '@/api/modules/auth'
 import { normalizeLanguage, setLanguage, type Language } from '@/locales/language'
 import type { UserProfile } from '@/types/common'
 import { clearSessionExpiry, registerSessionInvalidation, setSessionExpiry, SESSION_EXPIRY_STORAGE_KEY } from '@/api/request'
+import { defaultTimeZoneForRole, setStoredTimeZone, type SupportedTimeZone } from '@/utils/timeZone'
 
 export const useUserStore = defineStore('user', () => {
   const token = ref(localStorage.getItem('plm_token') || '')
@@ -22,6 +23,7 @@ export const useUserStore = defineStore('user', () => {
     token.value = ''
     profile.value = null
     permissions.value = []
+    setStoredTimeZone(undefined)
     if (!expectedToken || !storedToken || storedToken === expectedToken) {
       clearSessionExpiry(expectedToken)
       localStorage.removeItem('plm_token')
@@ -38,6 +40,7 @@ export const useUserStore = defineStore('user', () => {
     token.value = payload.token
     profile.value = payload.profile
     permissions.value = payload.permissions
+    setStoredTimeZone(payload.profile.preferredTimeZone, payload.profile.roleCode)
     setLanguage(normalizeLanguage(payload.profile.preferredLanguage))
     localStorage.setItem('plm_token', payload.token)
     const expiresInSeconds = payload.expiresInSeconds || 24 * 60 * 60
@@ -67,6 +70,7 @@ export const useUserStore = defineStore('user', () => {
     if (token.value !== restoringToken) return
     profile.value = session.profile
     permissions.value = session.permissions
+    setStoredTimeZone(session.profile.preferredTimeZone, session.profile.roleCode)
     setLanguage(normalizeLanguage(session.profile.preferredLanguage))
     if (!localStorage.getItem(SESSION_EXPIRY_STORAGE_KEY)) setSessionExpiry(restoringToken, Date.now() + 24 * 60 * 60 * 1000)
   }
@@ -94,6 +98,19 @@ export const useUserStore = defineStore('user', () => {
     setLanguage(result.preferredLanguage)
   }
 
+  async function changeTimeZone(preferredTimeZone: SupportedTimeZone) {
+    if (!profile.value) {
+      setStoredTimeZone(preferredTimeZone)
+      return
+    }
+    const changingToken = token.value
+    const current = profile.value.preferredTimeZone || defaultTimeZoneForRole(profile.value.roleCode)
+    const result = await saveOwnTimeZone(preferredTimeZone, current)
+    if (changingToken !== token.value || !profile.value) return
+    profile.value = { ...profile.value, preferredTimeZone: result.preferredTimeZone }
+    setStoredTimeZone(result.preferredTimeZone, profile.value.roleCode)
+  }
+
   function hasPermission(permission?: string) {
     if (!permission) {
       return true
@@ -118,6 +135,7 @@ export const useUserStore = defineStore('user', () => {
     hasPermission,
     canConfigureBomTemplates,
     canSyncMesBoms,
-    changeLanguage
+    changeLanguage,
+    changeTimeZone
   }
 })

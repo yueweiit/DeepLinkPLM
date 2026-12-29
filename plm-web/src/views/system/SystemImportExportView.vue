@@ -17,7 +17,7 @@ import {
 } from '@/api/modules/importExport'
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
 import PageContainer from '@/components/PageContainer/index.vue'
-import { formatDate } from '@/utils/format'
+import { formatDateTime } from '@/utils/format'
 import { saveBlob } from '@/utils/file'
 
 const objectOptions: Array<{ label: string; value: ImportExportObjectType; desc: string }> = [
@@ -219,7 +219,7 @@ onMounted(loadBatches)
           <template #default="{ row }"><el-tag effect="light">{{ row.status }}</el-tag></template>
         </el-table-column>
         <el-table-column :label='uiText("导入时间")' width="160">
-          <template #default="{ row }">{{ formatDate(row.createdAt) }}</template>
+          <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
         <el-table-column prop="createdBy" :label='uiText("操作人")' width="120" />
       </el-table>
@@ -234,7 +234,7 @@ onMounted(loadBatches)
             <div><dt>{{ uiText("总数") }}</dt><dd>{{ batch.totalCount }}</dd></div>
             <div><dt>{{ uiText("成功") }}</dt><dd>{{ batch.successCount }}</dd></div>
             <div><dt>{{ uiText("失败") }}</dt><dd>{{ batch.failCount }}</dd></div>
-            <div><dt>{{ uiText("导入时间") }}</dt><dd>{{ formatDate(batch.createdAt) }}</dd></div>
+            <div><dt>{{ uiText("导入时间") }}</dt><dd>{{ formatDateTime(batch.createdAt) }}</dd></div>
             <div><dt>{{ uiText("操作人") }}</dt><dd>{{ batch.createdBy }}</dd></div>
           </dl>
         </article>

@@ -14,6 +14,7 @@ import { moldHandlerName } from '@/utils/moldApplicationHandlers'
 import MoldApplicationFile from './MoldApplicationFile.vue'
 import {holeTypeNames} from '@/utils/engineeringPlan'
 import '../application-drawer.scss'
+import { formatDateTime } from '@/utils/format'
 const props=defineProps<{options?:api.MoldOptions;projectId?:number|null;researchHost?:boolean}>()
 const emit=defineEmits<{changed:[row:api.MoldApplication];deleted:[id:number];edit:[row:api.MoldApplication];'other-phone':[projectId:number];error:[message:string]}>()
 const user=useUserStore(),workspace=useCollaborationWorkspace(),router=useRouter(),{width:viewportWidth}=useWindowSize()
@@ -42,7 +43,7 @@ const registrationBasePhoneId=computed(()=>detail.value?.phoneModelId||detail.va
 const researchProjectId=(row:api.MoldApplication)=>row.sourceSnapshot?.research?.projectId||(props.researchHost?expectedProject.value||props.projectId||undefined:undefined)
 const controls=computed(()=>(detail.value?.submissionControls?.length?detail.value.submissionControls:options.value?.controls)?.filter(c=>!['DDPhotoField','DDAttachment'].includes(c.type)&&!['generatedCodes','informationComplete'].includes(c.key)&&!(detail.value?.dingtalkNewProductMoldFlow&&c.key==='productName'))||[])
 const statusNames:Record<string,string>={draft:'草稿',submitting:'提交中',submission_unknown:'提交待核对',submitted:'审批中',withdrawing:'撤回中',withdrawal_unknown:'撤回待核对',terminated:'已终止',completed:'流程已结束',converted:'已转项目',RUNNING:'运行中',COMPLETED:'流程已结束',TERMINATED:'已终止'}
-function chinaTime(value:string|null|undefined,dateOnly=false){if(!value)return '';const d=new Date(value);if(Number.isNaN(d.getTime()))return value;return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',...(dateOnly?{}:{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}).format(d)}
+function chinaTime(value:string|null|undefined){return value?formatDateTime(value):''}
 const operationTitles = new Map([
   ['START_PROCESS_INSTANCE', '发起审批'],
   ['EXECUTE_TASK_NORMAL', '处理审批'],

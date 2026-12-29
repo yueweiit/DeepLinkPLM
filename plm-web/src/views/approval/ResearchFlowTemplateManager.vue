@@ -19,6 +19,7 @@ import {
 import { copyWorkflowTemplate, getWorkflowTemplates } from '@/api/modules/approval'
 import type { WorkflowTemplate } from '@/types/common'
 import { useUserStore } from '@/stores/user'
+import { formatDateTime } from '@/utils/format'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -266,7 +267,7 @@ onMounted(reload)
       <el-table-column prop="versionNo" :label='uiText("版本")' width="80" />
       <el-table-column :label='uiText("节点")' width="80"><template #default="scope">{{ scope.row.nodes?.length || 0 }}</template></el-table-column>
       <el-table-column :label='uiText("状态")' width="120"><template #default="scope"><el-tag :type="scope.row.status === 'published' ? 'success' : 'info'">{{ scope.row.status === 'published' ? uiText('已发布') : uiText('草稿') }}</el-tag><el-tag v-if="scope.row.defaultFlag" type="warning" class="default">{{ uiText('默认') }}</el-tag></template></el-table-column>
-      <el-table-column prop="updatedAt" :label='uiText("更新时间")' min-width="170" />
+      <el-table-column :label='uiText("更新时间")' min-width="170"><template #default="scope">{{ formatDateTime(scope.row.updatedAt) }}</template></el-table-column>
       <el-table-column :label='uiText("操作")' width="370" fixed="right">
         <template #default="scope">
           <el-button link type="primary" :icon="View" @click="view(scope.row)">{{ uiText('查看') }}</el-button>

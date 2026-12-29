@@ -69,7 +69,7 @@ public class LaunchDevelopmentWorkflow {
             if(d.containsKey("engineeringPlan")) {
                 require(appId==0,"沿用已有模具不新增开模审批");d.put("manufacturingSnapshots",confirmedManufacturingReuse(id,moldId,s,d));
             }
-            if(appId>0){var apps=jdbc.queryForList("select application_id,mold_set_id,phone_model_id from plm_mold_application where application_id=? and deleted_flag=0 and (project_id=? or product_line_id=?)",appId,id,id);require(!apps.isEmpty(),"请选择属于本项目的原开模申请");var app=apps.get(0);require(ids(map(s.get("plan")).get("phoneModelIds")).contains(number(app.get("phone_model_id"))),"申请机型不在当前计划内");moldId=number(app.get("mold_set_id"));d.put("applicationSnapshot",app);}
+            if(appId>0){var apps=jdbc.queryForList("select application_id,mold_set_id,phone_model_id,source_snapshot_json::text as \"sourceSnapshotJson\",execution_resolution_json::text as \"executionResolutionJson\" from plm_mold_application where application_id=? and deleted_flag=0 and (project_id=? or product_line_id=?)",appId,id,id);require(!apps.isEmpty(),"请选择属于本项目的原开模申请");var app=apps.get(0);var plannedPhones=ids(map(s.get("plan")).get("phoneModelIds"));require(plannedPhones.stream().anyMatch(phoneId->moldApplicationIncludesPhone(app,phoneId)),"申请机型不在当前计划内");moldId=number(app.get("mold_set_id"));app.remove("sourceSnapshotJson");app.remove("executionResolutionJson");d.put("applicationSnapshot",app);}
             require(moldId>0||appId>0,"请选择模具或原开模申请");
             if(moldId>0){var row=molds.snapshotForDevelopment(moldId);verifyMoldScope(id,moldId,s);if(Boolean.TRUE.equals(d.get("reuseConfirmed"))){filled(d.get("reason"),"已有模具采用依据");require("ready".equals(row.get("pcStatus"))&&"ready".equals(row.get("tpuStatus")),"已有模具PC／TPU尚未确认可用");requireReusableMold(id,moldId,s);}d.put("moldSetId",moldId);d.put("moldSnapshot",row);}
             require(appendMoldLink(s,d),"此模具／申请已经关联");
@@ -330,6 +330,14 @@ public class LaunchDevelopmentWorkflow {
         var links=records(state.get("moldLinks"));long mold=number(data.get("moldSetId")),application=number(data.get("applicationId"));
         if(links.stream().anyMatch(link->application>0&&number(link.get("applicationId"))==application||mold>0&&number(link.get("moldSetId"))==mold))return false;
         links.add(new LinkedHashMap<>(data));state.put("moldLinks",links);state.remove("noMold");state.remove("finalized");return true;
+    }
+    private boolean moldApplicationIncludesPhone(Map<String,Object> application,long phoneModelId){
+        var scope=new LinkedHashMap<String,Object>();scope.put("phoneModelId",application.get("phone_model_id"));
+        try{
+            var source=application.get("sourceSnapshotJson");if(source!=null)scope.put("sourceSnapshot",json.readTree(source.toString()));
+            var resolution=application.get("executionResolutionJson");if(resolution!=null)scope.put("executionResolution",json.readTree(resolution.toString()));
+        }catch(java.io.IOException error){throw invalid("原开模申请来源资料无法读取");}
+        return com.yuewei.plm.module.moldapplication.MoldEngineeringPlan.includesPhone(scope,phoneModelId);
     }
     private List<Long> verifyMoldScope(long projectId,long moldId,Map<String,Object> state){
         access.requireMold(moldId);var rows=new LinkedHashSet<>(jdbc.queryForList("select phone_model_id from plm_collaboration_phone_set_compatibility where mold_set_id=?",Long.class,moldId));

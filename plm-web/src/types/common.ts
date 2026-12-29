@@ -49,6 +49,7 @@ export type MoldAction = 'modify' | 'new' | 'none'
 
 export interface UserProfile {
   preferredLanguage?: import('@/locales/language').Language
+  preferredTimeZone?: import('@/utils/timeZone').SupportedTimeZone
   canMaintainEngineeringData?: boolean
   userId: number
   userName: string

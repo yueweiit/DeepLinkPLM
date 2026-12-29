@@ -21,4 +21,5 @@ public class SysUser extends BaseEntity {
     private Integer formalFlag;
     private Boolean allPermissions;
     private String status;
+    private String preferredTimeZone;
 }

@@ -3,6 +3,7 @@ import { t as uiText } from '@/locales'
 
 import { computed } from 'vue'
 import type { ProductionDocumentPreviewFile } from '@/types/foundation'
+import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{
   modelValue: boolean
@@ -33,7 +34,7 @@ const fileMeta = computed(() => {
     { label: '版本', value: props.file.versionNo },
     { label: '状态', value: props.file.status || '--' },
     { label: '负责人', value: props.file.owner || '--' },
-    { label: '更新时间', value: props.file.updatedAt || '--' }
+    { label: '更新时间', value: formatDateTime(props.file.updatedAt) }
   ]
 })
 

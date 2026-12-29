@@ -2,6 +2,7 @@
 import { t as uiText } from '@/locales'
 
 import type { DevelopmentMaterial } from "@/api/modules/productResearch";
+import { formatDateTime } from '@/utils/format';
 defineOptions({ name: "ResearchSnapshot" });
 defineProps<{ value: unknown; depth?: number }>();
 defineEmits<{ view: [DevelopmentMaterial] }>();
@@ -159,6 +160,12 @@ function scalar(value: unknown) {
   if (typeof value === "boolean") return value ? "是" : "否";
   return values[String(value)] || String(value);
 }
+function displayFieldValue(key: string, value: unknown) {
+  if (key.endsWith('At') && typeof value === 'string' && /T\d{2}:\d{2}/.test(value)) {
+    return formatDateTime(value)
+  }
+  return scalar(value)
+}
 function isMaterial(v: unknown): v is DevelopmentMaterial {
   return (
     !!v && typeof v === "object" && "type" in v && "id" in v && "name" in v
@@ -224,7 +231,7 @@ function fields(v: object) {
           :value="v"
           :depth="(depth || 0) + 1"
           @view="$emit('view', $event)"
-        /><span v-else class="text">{{ scalar(v) }}</span>
+        /><span v-else class="text">{{ displayFieldValue(k, v) }}</span>
       </div></template
     ><span v-else>{{ scalar(value) }}</span>
   </div>

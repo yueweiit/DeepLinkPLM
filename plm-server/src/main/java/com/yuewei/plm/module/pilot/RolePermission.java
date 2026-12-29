@@ -48,7 +48,7 @@ public final class RolePermission {
     public record AccountRoleChanges(@NotNull @Size(max = 100) List<@NotNull @Valid Assignment> assignments) {}
 
     public record AccountConfigurationInput(@Positive Long beforeVersion, @Valid AccountInput account,
-                                            @Valid AccountRoleChanges roles) {}
+                                            @Valid AccountRoleChanges roles, String preferredTimeZone) {}
 
     record Grant(Definition role, Scope memberScope) {
         boolean permits(String action) { return role.permissions().contains(action); }

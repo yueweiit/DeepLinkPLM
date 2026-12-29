@@ -10,6 +10,7 @@ import type { BomLedgerRow, BomProductRow, BomSkuRow, BomWorkbench } from '@/typ
 import HistoricalBomImportDialog from './components/HistoricalBomImportDialog.vue'
 import CurrentProductCatalog from '@/views/project/components/CurrentProductCatalog.vue'
 import {getMasterDataStatus,type MasterDataStatus} from '@/api/modules/masterData'
+import { formatDateTime } from '@/utils/format'
 
 defineOptions({ name: 'BomCenterView' })
 const masterDataStatus=ref<MasterDataStatus>(),legacy=ref(false)
@@ -184,7 +185,7 @@ onUnmounted(() => clearTimeout(searchTimer))
           <code>{{ product.productCode }}</code>
           <dl>
             <div><dt>{{ uiText("正式 BOM 数量") }}</dt><dd>{{ product.bomCount }}</dd></div>
-            <div><dt>{{ uiText("最近更新时间") }}</dt><dd>{{ product.updatedAt ? product.updatedAt.slice(0, 16).replace('T', ' ') : '--' }}</dd></div>
+            <div><dt>{{ uiText("最近更新时间") }}</dt><dd>{{ formatDateTime(product.updatedAt) }}</dd></div>
           </dl>
           <footer><el-button data-test="bom-product" type="primary" plain @click="openProduct(product)">{{ uiText("查看 BOM") }}</el-button></footer>
         </article>
@@ -197,7 +198,7 @@ onUnmounted(() => clearTimeout(searchTimer))
             <td><code>{{ product.productCode }}</code></td>
             <td><el-button link type="primary" @click="openProduct(product)">{{ product.productName }}</el-button></td>
             <td>{{ product.bomCount }}</td>
-            <td>{{ product.updatedAt ? product.updatedAt.slice(0, 16).replace('T', ' ') : '--' }}</td>
+            <td>{{ formatDateTime(product.updatedAt) }}</td>
             <td><el-button data-test="bom-product" link type="primary" @click="openProduct(product)">{{ uiText("查看 BOM") }}</el-button></td>
           </tr></tbody>
         </table>
@@ -215,7 +216,7 @@ onUnmounted(() => clearTimeout(searchTimer))
             <div><dt>{{ uiText("路线数") }}</dt><dd>{{ row.routeCount }}</dd></div>
             <div><dt>{{ uiText("关联 SKU") }}</dt><dd>{{ row.skuCount }}</dd></div>
             <div><dt>{{ uiText("来源") }}</dt><dd>{{ row.sourceType }}</dd></div>
-            <div class="bom-card__wide"><dt>{{ uiText("更新时间") }}</dt><dd>{{ row.updatedAt ? row.updatedAt.slice(0, 16).replace('T', ' ') : '--' }}</dd></div>
+            <div class="bom-card__wide"><dt>{{ uiText("更新时间") }}</dt><dd>{{ formatDateTime(row.updatedAt) }}</dd></div>
           </dl>
           <footer>
             <el-button data-test="bom-skus" :loading="skuLoading === row.productBomId" @click="openSkus(row)">{{ uiText("关联 SKU") }}</el-button>
@@ -235,7 +236,7 @@ onUnmounted(() => clearTimeout(searchTimer))
               <td>{{ row.versionNo }}</td><td>{{ row.routeCount }}</td>
               <td><el-button data-test="bom-skus" :loading="skuLoading === row.productBomId" link type="primary" @click="openSkus(row)">{{ row.skuCount }}{{ uiText(" 个关联 SKU") }}</el-button></td>
               <td><el-tag size="small" effect="light">{{ row.status }}</el-tag></td><td>{{ row.sourceType }}</td>
-              <td>{{ row.updatedAt ? row.updatedAt.slice(0, 16).replace('T', ' ') : '--' }}</td>
+              <td>{{ formatDateTime(row.updatedAt) }}</td>
               <td class="row-actions"><el-button data-test="bom-detail" :loading="detailLoading === row.productBomId" link type="primary" @click="openDetail(row)">{{ uiText("详情") }}</el-button><el-button link :icon="ArrowRight" @click="goWorkbench(row)">{{ uiText("工作台") }}</el-button></td>
             </tr>
           </tbody>

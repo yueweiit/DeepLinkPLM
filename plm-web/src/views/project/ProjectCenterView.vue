@@ -54,7 +54,7 @@ import TimelineAttachmentPanel from './components/TimelineAttachmentPanel.vue'
 import type { CommonStatus } from '@/types/common'
 import type { BomCompareRow, ProductBomItemRow, ProductDetailPresentation, ProductTimelineNode, ProductionDocumentPreviewFile, SkuProcessRouteRow } from '@/types/foundation'
 import type { ProductBasicInfo, ProductSummary } from '@/types/product'
-import { formatAmount, formatDate } from '@/utils/format'
+import { formatAmount, formatDate, formatDateTime } from '@/utils/format'
 import { toArchivedProductRoute } from '@/utils/projectRoute'
 import { findCurrentTimelineStep, mapTimelineStages, mapTimelineSteps, type TimelineStageView } from '@/utils/timelineAdapter'
 
@@ -1920,7 +1920,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
               </div>
               <div class="info-card">
                 <span class="subtle-text">{{ uiText("发运时间") }}</span>
-                <strong>{{ moldTransferExpress.shippedAt ? formatDate(moldTransferExpress.shippedAt, 'YYYY-MM-DD HH:mm') : '--' }}</strong>
+                <strong>{{ formatDateTime(moldTransferExpress.shippedAt) }}</strong>
               </div>
             </div>
           </section>
@@ -1933,7 +1933,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
             <div class="info-card">
               <span class="subtle-text">{{ uiText("最近动作") }}</span>
               <strong>{{ uiText(String((getTimelineActionLabel(timelineLastAction)) ?? '')) }}</strong>
-              <span class="subtle-text">{{ timelineLastOperatedAt ? formatDate(timelineLastOperatedAt) : '--' }}</span>
+              <span class="subtle-text">{{ formatDateTime(timelineLastOperatedAt) }}</span>
             </div>
             <div class="info-card">
               <span class="subtle-text">{{ uiText("最近操作人") }}</span>
@@ -1950,12 +1950,12 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
             <div class="info-card">
               <span class="subtle-text">{{ uiText("接收人 / 时间") }}</span>
               <strong>{{ activeProductFlowNode?.receiverUserName || activeProductFlowNode?.receiverRole || '--' }}</strong>
-              <span class="subtle-text">{{ activeProductFlowNode?.receivedAt || '--' }}</span>
+              <span class="subtle-text">{{ formatDate(activeProductFlowNode?.receivedAt) }}</span>
             </div>
             <div class="info-card">
               <span class="subtle-text">{{ uiText("推动人 / 时间") }}</span>
               <strong>{{ activeProductFlowNode?.promoterUserName || activeProductFlowNode?.promoterRole || activeProductFlowNode?.ownerRole || '--' }}</strong>
-              <span class="subtle-text">{{ activeProductFlowNode?.promotedAt || (activeProductFlowNode?.status === 'current' ? uiText('推进中') : '--') }}</span>
+              <span class="subtle-text">{{ activeProductFlowNode?.promotedAt ? formatDate(activeProductFlowNode.promotedAt) : activeProductFlowNode?.status === 'current' ? uiText('推进中') : '--' }}</span>
             </div>
             <div class="info-card">
               <span class="subtle-text">{{ uiText("下一接收方") }}</span>
@@ -2084,9 +2084,9 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
             <div class="info-card"><span class="subtle-text">{{ uiText("版本") }}</span><strong>{{ detailTarget.versionNo }}</strong></div>
             <div class="info-card"><span class="subtle-text">{{ uiText("型号") }}</span><strong>{{ detailTarget.model || '--' }}</strong></div>
             <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("模具编码") }}</span><strong>{{ detailTarget.moldCodes || '--' }}</strong></div>
-            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("运模时间") }}</span><strong>{{ detailTarget.moldTransferAt ? formatDate(detailTarget.moldTransferAt, 'YYYY-MM-DD HH:mm') : '--' }}</strong></div>
-            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("预计到达时间") }}</span><strong>{{ detailTarget.expectedArrivalAt ? formatDate(detailTarget.expectedArrivalAt, 'YYYY-MM-DD HH:mm') : '--' }}</strong></div>
-            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("实际到达时间") }}</span><strong>{{ detailTarget.actualArrivalAt ? formatDate(detailTarget.actualArrivalAt, 'YYYY-MM-DD HH:mm') : '--' }}</strong></div>
+            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("运模时间") }}</span><strong>{{ formatDateTime(detailTarget.moldTransferAt) }}</strong></div>
+            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("预计到达时间") }}</span><strong>{{ formatDateTime(detailTarget.expectedArrivalAt) }}</strong></div>
+            <div v-if="detailTarget.productType === 'model_variant'" class="info-card"><span class="subtle-text">{{ uiText("实际到达时间") }}</span><strong>{{ formatDateTime(detailTarget.actualArrivalAt) }}</strong></div>
             <div class="info-card"><span class="subtle-text">{{ uiText("颜色") }}</span><strong>{{ formatScalarOrArray(detailTarget.color) }}</strong></div>
             <div v-if="isProductDetailDialog" class="info-card"><span class="subtle-text">{{ uiText("材质") }}</span><strong>{{ formatScalarOrArray(detailTarget.material) }}</strong></div>
             <div v-if="isProductDetailDialog" class="info-card"><span class="subtle-text">{{ uiText("客户来源") }}</span><strong>{{ detailTarget.customerName || uiText('内部立项') }}</strong></div>
@@ -2195,12 +2195,12 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("接收人 / 时间") }}</span>
                   <strong>{{ activeProductFlowStage.receiverUserName || '--' }}</strong>
-                  <span class="subtle-text">{{ activeProductFlowStage.receivedAt || '--' }}</span>
+                  <span class="subtle-text">{{ formatDate(activeProductFlowStage.receivedAt) }}</span>
                 </div>
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("推动人 / 时间") }}</span>
                   <strong>{{ activeProductFlowStage.promoterUserName || activeProductFlowStage.promoterRole || '--' }}</strong>
-                  <span class="subtle-text">{{ activeProductFlowStage.promotedAt || '--' }}</span>
+                  <span class="subtle-text">{{ formatDate(activeProductFlowStage.promotedAt) }}</span>
                 </div>
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("下一步") }}</span>
@@ -2273,7 +2273,7 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
             <el-table-column prop="testItem" :label='uiText("测试项目")' min-width="150" />
             <el-table-column prop="resultLabel" :label='uiText("测试结果")' width="120" />
             <el-table-column prop="owner" :label='uiText("负责人")' width="140" />
-            <el-table-column prop="testedAt" :label='uiText("测试时间")' width="130" />
+            <el-table-column :label='uiText("测试时间")' width="150"><template #default="{ row }">{{ formatDate(row.testedAt) }}</template></el-table-column>
             <el-table-column prop="note" :label='uiText("结论说明")' min-width="260" />
           </el-table>
           <el-empty v-if="!detailPresentation?.qualityRecords?.length" :description='uiText("暂无质量记录")' />
@@ -2349,12 +2349,12 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("接收人 / 时间") }}</span>
                   <strong>{{ activeSkuFlowStage.receiverUserName || '--' }}</strong>
-                  <span class="subtle-text">{{ activeSkuFlowStage.receivedAt || '--' }}</span>
+                  <span class="subtle-text">{{ formatDate(activeSkuFlowStage.receivedAt) }}</span>
                 </div>
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("推动人 / 时间") }}</span>
                   <strong>{{ activeSkuFlowStage.promoterUserName || activeSkuFlowStage.promoterRole || '--' }}</strong>
-                  <span class="subtle-text">{{ activeSkuFlowStage.promotedAt || '--' }}</span>
+                  <span class="subtle-text">{{ formatDate(activeSkuFlowStage.promotedAt) }}</span>
                 </div>
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("下一步") }}</span>
@@ -2396,13 +2396,13 @@ onMounted(()=>{void productionPermissions.ensure();void loadData()})
                       <template #default="{ row }">{{ row.receiverUserName || row.receiverRole || '--' }}</template>
                     </el-table-column>
                     <el-table-column :label='uiText("接收时间")' width="110">
-                      <template #default="{ row }">{{ row.receivedAt || '--' }}</template>
+                      <template #default="{ row }">{{ formatDate(row.receivedAt) }}</template>
                     </el-table-column>
                     <el-table-column :label='uiText("推动人")' width="110">
                       <template #default="{ row }">{{ row.promoterUserName || row.promoterRole || '--' }}</template>
                     </el-table-column>
                     <el-table-column :label='uiText("推动时间")' width="110">
-                      <template #default="{ row }">{{ row.promotedAt || '--' }}</template>
+                      <template #default="{ row }">{{ formatDate(row.promotedAt) }}</template>
                     </el-table-column>
                     <el-table-column :label='uiText("状态")' width="100">
                       <template #default="{ row }">

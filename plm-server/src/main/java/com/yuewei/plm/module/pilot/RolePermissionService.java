@@ -53,15 +53,27 @@ public class RolePermissionService {
             long userId = ((Number) row.remove("user_id")).longValue();
             roleNames.computeIfAbsent(userId, id -> new ArrayList<>()).add(row);
         }
-        var rows = jdbc.queryForList("""
-            select u.user_id as "userId",u.username,u.display_name as "displayName",u.department_name as "departmentName",
-                   u.status,u.preferred_language as "preferredLanguage",u.all_permissions as "allPermissions",
-                   p.role_code as "roleCode",p.dingtalk_user_id as "dingtalkUserId",
-                   coalesce(v.version_no,1) version
-            from sys_user u left join plm_pilot_account p using(user_id)
-            left join plm_permission_account v using(user_id)
-            where u.deleted_flag=0 order by u.username,u.user_id
-            """);
+        List<Map<String,Object>> rows;
+        try {
+            rows = jdbc.queryForList("""
+                select u.user_id as "userId",u.username,u.display_name as "displayName",u.department_name as "departmentName",
+                       u.status,u.preferred_language as "preferredLanguage",u.preferred_time_zone as "preferredTimeZone",
+                       u.all_permissions as "allPermissions",p.role_code as "roleCode",p.dingtalk_user_id as "dingtalkUserId",
+                       coalesce(v.version_no,1) version
+                from sys_user u left join plm_pilot_account p using(user_id)
+                left join plm_permission_account v using(user_id)
+                where u.deleted_flag=0 order by u.username,u.user_id
+                """);
+        } catch (org.springframework.dao.DataAccessException ignored) {
+            rows = jdbc.queryForList("""
+                select u.user_id as "userId",u.username,u.display_name as "displayName",u.department_name as "departmentName",
+                       u.status,u.preferred_language as "preferredLanguage",u.all_permissions as "allPermissions",
+                       p.role_code as "roleCode",p.dingtalk_user_id as "dingtalkUserId",coalesce(v.version_no,1) version
+                from sys_user u left join plm_pilot_account p using(user_id)
+                left join plm_permission_account v using(user_id)
+                where u.deleted_flag=0 order by u.username,u.user_id
+                """);
+        }
         for (var row : rows) {
             row.put("accountType", RolePermissionCatalog.accountType((String) row.get("roleCode")));
             row.put("roles", roleNames.getOrDefault(((Number) row.get("userId")).longValue(), List.of()));
@@ -74,6 +86,7 @@ public class RolePermissionService {
         CurrentUser actor = editor();
         var identity = input.account();
         var roles = input.roles();
+        boolean created = id == null && identity != null;
         if (identity == null && (id == null || roles == null)) {
             throw invalid("请填写要保存的账号信息或角色");
         }
@@ -85,8 +98,40 @@ public class RolePermissionService {
             if (identity != null) version = store.version(id);
             writeAccountRoles(id, roles, version, request, actor);
         }
+        String requestedTimeZone = input.preferredTimeZone();
+        if (requestedTimeZone == null && created && identity != null && "mexico".equals(identity.accountType())) {
+            requestedTimeZone = "America/Mexico_City";
+        }
+        if (requestedTimeZone != null) {
+            if (id == null) throw invalid("账号不存在");
+            Long version = identity != null || roles != null ? store.version(id) : input.beforeVersion();
+            writePreferredTimeZone(id, requestedTimeZone, version, request, actor);
+        }
         return id;
     }
+
+    private void writePreferredTimeZone(long userId, String timeZone, Long beforeVersion,
+                                       HttpServletRequest request, CurrentUser actor) {
+        if (!SUPPORTED_TIME_ZONES.contains(timeZone)) throw invalid("时区设置无效");
+        var before = account(userId);
+        requireManagedAccount(actor, before);
+        checkVersion(store.version(userId), beforeVersion);
+        String current;
+        try {
+            current = jdbc.queryForObject("select preferred_time_zone from sys_user where user_id=?", String.class, userId);
+        } catch (org.springframework.dao.DataAccessException ignored) {
+            throw invalid("当前数据库尚未完成时区迁移");
+        }
+        if (Objects.equals(current, timeZone)) return;
+        jdbc.update("update sys_user set preferred_time_zone=?,updated_at=now(),updated_by=? where user_id=?",
+            timeZone, actor.username(), userId);
+        bumpAccount(userId);
+        audit("USER_TIME_ZONE_UPDATE", "PILOT_USER", userId,
+            Map.of("preferredTimeZone", current), Map.of("preferredTimeZone", timeZone), request, actor);
+    }
+
+    private static final Set<String> SUPPORTED_TIME_ZONES = Set.of(
+        "Asia/Shanghai", "America/Mexico_City", "America/Tijuana", "America/Cancun");
 
     @Transactional
     long saveAccount(Long id, AccountInput input, HttpServletRequest request) {

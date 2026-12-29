@@ -8,6 +8,7 @@ import LanguageSwitcher from '@/components/LanguageSwitcher/index.vue'
 import { t } from '@/locales'
 import { useUserStore } from '@/stores/user'
 import { confirmLogout } from '@/utils/confirmLogout'
+import { defaultTimeZoneForRole, isSupportedTimeZone, TIME_ZONE_OPTIONS, type SupportedTimeZone } from '@/utils/timeZone'
 
 const user = useUserStore()
 const router = useRouter()
@@ -88,6 +89,19 @@ async function logout() {
     else ElMessage.warning(t('本机已退出，服务端注销未确认'))
   })
 }
+
+async function changeTimeZone(value: unknown) {
+  if (!isSupportedTimeZone(value)) return
+  try {
+    await user.changeTimeZone(value as SupportedTimeZone)
+    ElMessage.success(t('时区设置已保存'))
+  } catch {
+    ElMessage.error(t('时区设置保存失败'))
+  }
+}
+
+const currentTimeZone = computed(() => profile.value?.preferredTimeZone
+  || defaultTimeZoneForRole(profile.value?.roleCode))
 </script>
 
 <template>
@@ -119,6 +133,15 @@ async function logout() {
           <p>{{ t('选择界面显示语言') }}</p>
         </div>
         <LanguageSwitcher />
+      </div>
+      <div class="mobile-profile__setting-row" aria-labelledby="mobile-profile-time-zone">
+        <div class="mobile-profile__section-copy">
+          <h2 id="mobile-profile-time-zone">{{ t('时区设置') }}</h2>
+          <p>{{ t('具体时间按当前账号时区显示') }}</p>
+        </div>
+        <el-select :model-value="currentTimeZone" class="mobile-profile__time-zone" @change="changeTimeZone">
+          <el-option v-for="zone in TIME_ZONE_OPTIONS" :key="zone.value" :label="t(zone.label)" :value="zone.value" />
+        </el-select>
       </div>
       <div class="mobile-profile__setting-row mobile-profile__security" aria-labelledby="mobile-profile-security">
         <div class="mobile-profile__section-copy">
@@ -183,6 +206,7 @@ async function logout() {
 .mobile-profile__section-copy{min-width:0}
 .mobile-profile__section-copy p{margin:4px 0 0;color:#71807b;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 .mobile-profile__setting-row :deep(.language-switcher){width:112px;max-width:112px;min-height:38px}
+.mobile-profile__time-zone{width:210px;max-width:42%}
 .mobile-profile__actions{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:0;padding-top:0}
 .mobile-profile__actions :deep(.el-button){width:100%;min-width:0;min-height:48px;margin:0;font-weight:600}
 .mobile-profile__password{border-color:#236b61;background:#236b61}
@@ -190,5 +214,5 @@ async function logout() {
 .mobile-profile__logout{border-color:#efcdcd;background:#fff;color:#bd3434}
 .mobile-profile__logout:hover,.mobile-profile__logout:focus-visible{border-color:#dca8a8;background:#fff3f2;color:#a62e2e}
 .mobile-profile__password-error{margin:-14px 0 12px;color:#c53b3b;font-size:12px;line-height:1.4}
-@media(max-width:359px){.mobile-profile__identity{align-items:flex-start;padding:14px}.mobile-profile__actions{grid-template-columns:1fr}.mobile-profile__setting-row{align-items:flex-start;flex-direction:column}.mobile-profile__setting-row :deep(.language-switcher){width:100%;max-width:100%}}
+@media(max-width:359px){.mobile-profile__identity{align-items:flex-start;padding:14px}.mobile-profile__actions{grid-template-columns:1fr}.mobile-profile__setting-row{align-items:flex-start;flex-direction:column}.mobile-profile__setting-row :deep(.language-switcher),.mobile-profile__time-zone{width:100%;max-width:100%}}
 </style>

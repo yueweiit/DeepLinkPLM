@@ -8,6 +8,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { previewUnitCost, researchAction, type ProductResearchDetail, type UnitCostRow, type UnitCostSheet, type UnitCostExtraColumn } from '@/api/modules/productResearch'
 import { costGroups as groups, costModes, costColumns, costColumnLabel, validateCostExtraColumns, newCostRow, pasteCostRows, patchCostRows, fillCostRows, type CostColumn } from './unitCostEditing'
+import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ detail: ProductResearchDetail; embedded?: boolean; editing?: boolean;costScopeId?:string }>()
 const emit = defineEmits<{ updated: [ProductResearchDetail] }>()
@@ -239,7 +240,7 @@ defineExpose({ canLeave: leave, save, saveProjectCosts, beginEdit, cancelEdit, i
         <label v-for="column in hiddenExtraColumns" :key="column.id" class="detail-text hidden-extra-value" :data-hidden-extra="column.id"><span>{{ column.label }} · {{ uiText('已隐藏的补充资料') }}</span><span class="full-text">{{ row.extraValues?.[column.id] ?? '—' }}</span></label>
       </div></td></tr></template><tr v-if="!sheet.rows.length"><td :colspan="sheet.displayCurrency ? 9 : 8" class="empty-cost">{{ uiText('新增明细后，可直接粘贴 Excel 多行。') }}<el-button v-if="editable && !embedded" link :disabled="!writable" @click="addRow()">{{ uiText('新增明细') }}</el-button></td></tr></tbody>
     </table></div>
-    <p v-if="!editable && sheet.confirmedAt" class="confirmed-note">{{ sheet.confirmedBy }} · {{ sheet.confirmedAt }}<template v-if="sheet.reason"> · {{ sheet.reason }}</template></p>
+    <p v-if="!editable && sheet.confirmedAt" class="confirmed-note">{{ sheet.confirmedBy }} · {{ formatDateTime(sheet.confirmedAt) }}<template v-if="sheet.reason"> · {{ sheet.reason }}</template></p>
   </section>
 </template>
 

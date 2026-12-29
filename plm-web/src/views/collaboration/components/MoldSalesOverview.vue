@@ -12,6 +12,7 @@ import {useMoldSalesPreferences,moldSalesProductKey as productKey,type MoldSales
 import MoldSalesMatrix from './MoldSalesMatrix.vue'
 import MoldCostEditor from './MoldCostEditor.vue'
 import MoldSalesHistoryReview from './MoldSalesHistoryReview.vue'
+import { formatDate, formatDateTime } from '@/utils/format'
 const props=withDefaults(defineProps<{mode?:'sales'|'production'}>(),{mode:'sales'})
 const emit=defineEmits<{maintain:[itemId?:number]}>()
 const production=computed(()=>props.mode==='production'),workspace=useCollaborationWorkspace()
@@ -67,9 +68,9 @@ const qty=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFormat('zh-CN'
 const money=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4}).format(n)
 const date=(s:string|null|undefined)=>{
  if(!s)return '尚未更新'
- if(/^\d{4}-\d{2}-\d{2}$/.test(s))return s
- const value=new Date(/^\d+$/.test(s)?Number(s):s)
- return Number.isNaN(value.getTime())?'日期待核对':value.toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
+ if(/^\d{4}-\d{2}-\d{2}$/.test(s))return formatDate(s)
+ const formatted=formatDateTime(s)
+ return formatted==='--'?'日期待核对':formatted
 }
 const canMaintainCost=computed(()=>status.value?.canReadCost===true&&status.value.canWriteCost===true)
 const costLabel=(cost:api.MoldCost,row?:api.MoldSalesGroup)=>cost.source==='actual'?'实际成本':row?.sourceOnly?'单套参考':'预算参考'

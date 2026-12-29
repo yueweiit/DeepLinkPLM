@@ -7,6 +7,7 @@ import { Filter, Search } from '@element-plus/icons-vue'
 import { getOrders, type OrderStatus, type OrderVO } from '@/api/modules/order'
 import FixedTableViewport from '@/components/FixedTableViewport/index.vue'
 import PageContainer from '@/components/PageContainer/index.vue'
+import { formatDateTime } from '@/utils/format'
 
 const filters = reactive({ progress: 'all', source: '', keyword: '' })
 const mobileFiltersExpanded = ref(false)
@@ -44,7 +45,7 @@ onMounted(load)
         <el-table-column :label='uiText("类型")' width="120"><template #default="{ row }">{{ typeNames[row.orderType as keyof typeof typeNames] || row.orderType }}</template></el-table-column>
         <el-table-column prop="productName" :label='uiText("关联产品")' min-width="180" />
         <el-table-column :label='uiText("状态")' width="110"><template #default="{ row }"><el-tag>{{ statusNames[row.status as OrderStatus] }}</el-tag></template></el-table-column>
-        <el-table-column prop="createdAt" :label='uiText("时间")' min-width="150" />
+        <el-table-column :label='uiText("时间")' min-width="160"><template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template></el-table-column>
         <el-table-column :label='uiText("操作")' width="90" fixed="right"><template #default><el-button link type="primary">{{ uiText("更多") }}</el-button></template></el-table-column>
       </el-table>
       </FixedTableViewport>
@@ -60,7 +61,7 @@ onMounted(load)
             <div><dt>{{ uiText("手机型号") }}</dt><dd>{{ row.projectType === 'product_line' ? '--' : (row.phoneModel || '--') }}</dd></div>
             <div><dt>{{ uiText("订单类型") }}</dt><dd>{{ typeNames[row.orderType] }}</dd></div>
             <div><dt>{{ uiText("钉钉审批编号") }}</dt><dd>{{ row.dingTalkApprovalNo || '--' }}</dd></div>
-            <div><dt>{{ uiText("创建时间") }}</dt><dd>{{ row.createdAt?.replace('T', ' ') || '--' }}</dd></div>
+            <div><dt>{{ uiText("创建时间") }}</dt><dd>{{ formatDateTime(row.createdAt) }}</dd></div>
           </dl>
         </article>
       </div>

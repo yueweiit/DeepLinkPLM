@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import PageContainer from '@/components/PageContainer/index.vue'
 import { getNotifications, markNotificationRead } from '@/api/modules/notifications'
+import { formatDateTime } from '@/utils/format'
 
 const loading = ref(false)
 const items = ref<Array<Record<string, unknown>>>([])
@@ -55,7 +56,7 @@ onMounted(reload)
         <el-table-column label="来源" width="190"><template #default="scope">{{ moduleName(scope.row) }}</template></el-table-column>
         <el-table-column prop="title" label="通知" min-width="200" />
         <el-table-column prop="message" label="内容" min-width="320" show-overflow-tooltip />
-        <el-table-column prop="createdAt" label="时间" min-width="180" />
+        <el-table-column label="时间" min-width="180"><template #default="scope">{{ formatDateTime(String(scope.row.createdAt || '')) }}</template></el-table-column>
       </el-table>
     </section>
     <el-dialog v-model="detailVisible" title="系统通知" width="min(640px, 92vw)">
@@ -63,7 +64,7 @@ onMounted(reload)
         <el-descriptions border :column="1">
           <el-descriptions-item label="来源">{{ moduleName(selected) }}</el-descriptions-item>
           <el-descriptions-item label="通知">{{ selected.title }}</el-descriptions-item>
-          <el-descriptions-item label="时间">{{ selected.createdAt }}</el-descriptions-item>
+          <el-descriptions-item label="时间">{{ formatDateTime(String(selected.createdAt || '')) }}</el-descriptions-item>
         </el-descriptions>
         <p class="message">{{ selected.message }}</p>
       </template>

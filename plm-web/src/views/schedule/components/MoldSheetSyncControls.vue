@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { t as uiText, currentLanguage } from '@/locales'
+import { t as uiText } from '@/locales'
 
 import {computed,onActivated,onDeactivated,onBeforeUnmount,onMounted,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import * as api from '@/api/modules/moldSheetSync'
 import type {PlanField} from '@/types/collaboration'
+import { formatDateTime } from '@/utils/format'
 const props=defineProps<{dirty:boolean;fields:PlanField[]}>()
 const emit=defineEmits<{updated:[]}>()
 const status=ref<api.SheetSyncStatus>(),error=ref(''),busy=ref(false),visible=ref(false)
@@ -22,7 +23,7 @@ const frequencyText=computed(()=>{
 })
 const label=(key:string)=>props.fields.find(f=>f.key===key)?.label||key
 function selectResume(key:string,checked:unknown){resumeKeys.value=checked?[...new Set([...resumeKeys.value,key])]:resumeKeys.value.filter(k=>k!==key)}
-const dateText=(value:string|null|undefined)=>value?new Date(value).toLocaleString(currentLanguage.value==='es'?'es-MX':'zh-CN',{hour12:false}):uiText('尚未成功更新')
+const dateText=(value:string|null|undefined)=>value?formatDateTime(value):uiText('尚未成功更新')
 function take(value:api.SheetSyncStatus){
   if(!alive)return
   if(status.value&&value.version<status.value.version)return

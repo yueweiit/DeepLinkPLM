@@ -15,6 +15,7 @@ import {
   type NotificationGroupSetting,
   type NotificationSettingsResponse
 } from '@/api/modules/notifications'
+import { formatDateTime } from '@/utils/format'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -334,7 +335,7 @@ onMounted(reload)
           <el-table-column prop="channel" label="渠道" width="150" />
           <el-table-column prop="status" label="状态" width="120" />
           <el-table-column prop="lastError" label="结果或错误" min-width="230" show-overflow-tooltip />
-          <el-table-column prop="createdAt" label="时间" min-width="170" />
+          <el-table-column label="时间" min-width="170"><template #default="scope">{{ formatDateTime(String(scope.row.createdAt || '')) }}</template></el-table-column>
           <el-table-column label="操作" width="85"><template #default="scope"><el-button v-if="scope.row.recordKind==='event' && ['failed','pending_review'].includes(String(scope.row.status))" link type="primary" @click="retry(scope.row)">重试</el-button></template></el-table-column>
         </el-table>
       </el-card>

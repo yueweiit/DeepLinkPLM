@@ -70,4 +70,33 @@ class LaunchDevelopmentWorkflowTest {
         assertThat(DevelopmentWorkflowStore.map(state.get("plan"))).doesNotContainKeys("pilotDate","launchDate");
     }
 
+    @Test void pendingMoldApplicationUsesItsSpecifiedPhonesWhenTheCodeBaseIsUnset(){
+        var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);var access=mock(com.yuewei.plm.module.pilot.PilotAccessService.class);var service=mock(ProductDevelopmentService.class);
+        var product=new com.yuewei.plm.repository.entity.Product();product.setCurrentStepNo(5);
+        var application=new HashMap<String,Object>();application.put("application_id",110473L);application.put("mold_set_id",null);application.put("phone_model_id",null);application.put("executionResolutionJson",null);
+        application.put("sourceSnapshotJson","{\"engineeringPlan\":{\"codeRuleVersion\":2,\"handling\":\"pending\",\"specifications\":[{\"key\":\"spec-1\",\"holeType\":\"large\",\"phoneModelIds\":[4],\"structureDescription\":\"测试规格\"}]}}");
+        when(jdbc.queryForList(startsWith("select application_id,mold_set_id,phone_model_id"),eq(110473L),eq(42L),eq(42L))).thenReturn(List.of(application));
+        var flow=new LaunchDevelopmentWorkflow(jdbc,new ObjectMapper(),access,mock(DevelopmentWorkflowStore.class),mock(com.yuewei.plm.module.collaboration.MoldScheduleService.class),mock(com.yuewei.plm.module.development.DevelopmentFinanceService.class),mock(LaunchReviewWorkflow.class),mock(com.yuewei.plm.module.moldreference.PhoneModelReferenceService.class));
+        var state=new HashMap<String,Object>();state.put("plan",Map.of("phoneModelIds",List.of(4L)));
+        var link=new HashMap<String,Object>();link.put("applicationId",110473L);link.put("moldSetId",0L);
+
+        flow.action(42,product,state,"mold_link",link,service);
+
+        var savedLinks=(List<?>)state.get("moldLinks");assertThat(savedLinks).hasSize(1);assertThat(((Map<?,?>)savedLinks.get(0)).get("applicationId")).isEqualTo(110473L);
+    }
+
+    @Test void pendingMoldApplicationStillRejectsPhonesOutsideTheConfirmedProjectPlan(){
+        var jdbc=mock(org.springframework.jdbc.core.JdbcTemplate.class);var access=mock(com.yuewei.plm.module.pilot.PilotAccessService.class);var service=mock(ProductDevelopmentService.class);
+        var product=new com.yuewei.plm.repository.entity.Product();product.setCurrentStepNo(5);
+        var application=new HashMap<String,Object>();application.put("application_id",110473L);application.put("mold_set_id",null);application.put("phone_model_id",null);application.put("executionResolutionJson",null);
+        application.put("sourceSnapshotJson","{\"engineeringPlan\":{\"codeRuleVersion\":2,\"handling\":\"pending\",\"specifications\":[{\"key\":\"spec-1\",\"holeType\":\"large\",\"phoneModelIds\":[5],\"structureDescription\":\"测试规格\"}]}}");
+        when(jdbc.queryForList(startsWith("select application_id,mold_set_id,phone_model_id"),eq(110473L),eq(42L),eq(42L))).thenReturn(List.of(application));
+        var flow=new LaunchDevelopmentWorkflow(jdbc,new ObjectMapper(),access,mock(DevelopmentWorkflowStore.class),mock(com.yuewei.plm.module.collaboration.MoldScheduleService.class),mock(com.yuewei.plm.module.development.DevelopmentFinanceService.class),mock(LaunchReviewWorkflow.class),mock(com.yuewei.plm.module.moldreference.PhoneModelReferenceService.class));
+        var state=new HashMap<String,Object>();state.put("plan",Map.of("phoneModelIds",List.of(4L)));
+        var link=new HashMap<String,Object>();link.put("applicationId",110473L);link.put("moldSetId",0L);
+
+        assertThatThrownBy(()->flow.action(42,product,state,"mold_link",link,service)).hasMessageContaining("申请机型不在当前计划内");
+        assertThat(state).doesNotContainKey("moldLinks");
+    }
+
 }

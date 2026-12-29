@@ -12,6 +12,7 @@ import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompati
 import ManufacturingRelationPicker from '@/views/mold/components/ManufacturingRelationPicker.vue'
 import {holeTypeNames} from '@/utils/engineeringPlan'
 import CrmCatalogSyncDialog from '@/views/project/components/CrmCatalogSyncDialog.vue'
+import {formatDateTime} from '@/utils/format'
 
 type PhoneDisplayRole='reference'|'target'
 type PhoneDisplay={name:string;roles:PhoneDisplayRole[]}
@@ -176,7 +177,7 @@ onBeforeUnmount(()=>{++loadEpoch;++productEpoch;++entityListEpoch})
     </el-dialog>
     <el-dialog v-model="open" :title="uiText(readonly?'查看共模映射':editingId?'维护共模映射':'新增映射')" width="min(720px,96vw)" :before-close="close" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <el-alert v-if="saveError" :title="saveError" type="error" :closable="false"/>
-      <p v-if="source">{{uiText('主档')}} #{{source.itemId}} · {{uiText('实物套')}} #{{source.moldSetId}} · {{uiText('更新时间')}} {{source.updatedAt||'—'}}</p>
+      <p v-if="source">{{uiText('主档')}} #{{source.itemId}} · {{uiText('实物套')}} #{{source.moldSetId}} · {{uiText('更新时间')}} {{formatDateTime(source.updatedAt)}}</p>
       <el-alert v-if="source?.relationCurrent===false" :title="uiText('依据已变化，请重新核对')" type="warning" :closable="false"/>
       <el-form label-position="top" :disabled="saving||readonly">
         <el-form-item :label="uiText('产品')" required><el-select :model-value="form.productLineId||undefined" :placeholder="uiText('产品')" filterable remote :remote-method="searchProducts" :loading="productBusy" :disabled="!!editingId" @update:model-value="form.productLineId=$event;clearRelation()"><el-option v-for="p in products" :key="p.productId" :value="p.productId" :label="p.productName"/></el-select></el-form-item>

@@ -21,7 +21,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
   Map.entry("/api/v1/collaboration-plans","collaboration:view"),Map.entry("/api/v1/molds","collaboration:view"),Map.entry("/api/v1/code-items","product:view"),
   Map.entry("/api/v1/file-center","file:read"),Map.entry("/api/v1/reports","report:view"));
  private static final Set<String> SELF=Set.of("/api/v1/auth/profile","/api/v1/auth/logout","/api/v1/auth/language",
-    "/api/v1/auth/password","/api/v1/pilot/me");
+    "/api/v1/auth/time-zone","/api/v1/auth/password","/api/v1/pilot/me");
  @Override public boolean preHandle(HttpServletRequest r,HttpServletResponse response,Object handler){
   if(CurrentUserContext.get().isEmpty())return true;
   var a=access.access();CurrentUserContext.set(a.actor());if(a.actor().allPermissions())return true;
@@ -39,6 +39,7 @@ public class PilotSecurityInterceptor implements HandlerInterceptor {
    return domesticPermission(read||simulation?"approval:view":"approval:write");
   }
   if(r.getMethod().equals("PATCH")&&path.matches("/api/v1/pilot/users/\\d+/language"))return domesticPermission("pilot:admin");
+  if(r.getMethod().equals("PATCH")&&path.matches("/api/v1/pilot/users/\\d+/time-zone"))return domesticPermission("pilot:admin");
   if(resource(path,"/api/v1/integrations/crm/mold-schedules")||resource(path,"/api/v1/erp-catalog-sync")
       ||path.equals("/api/v1/pilot-delivery/configuration")||resource(path,"/api/v1/pilot-delivery/tasks")){
    return domesticPermission(read?"integration:view":"integration:write");

@@ -14,6 +14,7 @@ import {
   type AttachmentVO
 } from '@/api/modules/attachment'
 import { useAttachmentViewer } from '@/composables/useAttachmentViewer'
+import { formatDateTime } from '@/utils/format'
 import {
   ENGINEERING_UPLOAD_ACCEPT,
   FILE_CATEGORY_OPTIONS,
@@ -199,7 +200,7 @@ watch([() => props.projectId, () => props.nodeKey, () => props.scope], loadAttac
         <el-table-column prop="versionNo" :label='uiText("版本")' width="90" />
         <el-table-column :label='uiText("大小")' width="100"><template #default="{ row }">{{ formatFileSize(row.fileSize) }}</template></el-table-column>
         <el-table-column prop="createdBy" :label='uiText("上传人")' width="120" />
-        <el-table-column prop="createdAt" :label='uiText("上传时间")' min-width="170" />
+        <el-table-column :label='uiText("上传时间")' min-width="170"><template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template></el-table-column>
         <el-table-column prop="remark" :label='uiText("备注")' min-width="150"><template #default="{ row }">{{ row.remark || '--' }}</template></el-table-column>
         <el-table-column :label='uiText("操作")' width="150" fixed="right">
           <template #default="{ row }">

@@ -67,10 +67,22 @@ public class PilotAccessService {
   var result=com.yuewei.plm.module.auth.vo.CurrentUserVO.from(a.actor());
   result.setPermissions(a.permissions());result.setRoleCode(a.role());
   result.setCanMaintainEngineeringData(canMaintainEngineeringData(a));
-  var preferences=jdbc.queryForMap("select department_name,preferred_language from sys_user where user_id=?",a.actor().userId());
+  var preferences = preferences(a.actor().userId());
   result.setDepartmentName((String)preferences.get("department_name"));
   result.setPreferredLanguage((String)preferences.get("preferred_language"));
+  result.setPreferredTimeZone(Objects.toString(preferences.get("preferred_time_zone"), defaultTimeZone(a.role())));
   return result;
+ }
+ private Map<String,Object> preferences(long userId) {
+  try {
+   return jdbc.queryForMap("select department_name,preferred_language,preferred_time_zone from sys_user where user_id=?", userId);
+  } catch (org.springframework.dao.DataAccessException ignored) {
+   // Older isolated databases may not have run the time zone migration yet.
+   return jdbc.queryForMap("select department_name,preferred_language from sys_user where user_id=?", userId);
+  }
+ }
+ private static String defaultTimeZone(String role) {
+  return "mexico".equals(role) ? "America/Mexico_City" : "Asia/Shanghai";
  }
  public CurrentUser actor(){return access().actor();}
  public long actorId(){return actor().userId();}

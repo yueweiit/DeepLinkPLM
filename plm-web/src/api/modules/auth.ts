@@ -1,6 +1,7 @@
 import request, { unwrapResponse } from '../request'
 import type { UserProfile } from '@/types/common'
 import { normalizeLanguage, type Language } from '@/locales/language'
+import { defaultTimeZoneForRole, isSupportedTimeZone, type SupportedTimeZone } from '@/utils/timeZone'
 
 export interface LoginRequest {
   username: string
@@ -14,6 +15,7 @@ export interface ChangePasswordRequest {
 
 interface BackendCurrentUser {
   preferredLanguage?: string
+  preferredTimeZone?: string
   userId: number
   username: string
   displayName: string
@@ -47,11 +49,13 @@ export interface ProfileResponse {
 }
 
 function toProfile(user: BackendCurrentUser): UserProfile {
+  const roleCode = user.roleCode
   return {
     preferredLanguage: normalizeLanguage(user.preferredLanguage),
+    preferredTimeZone: isSupportedTimeZone(user.preferredTimeZone) ? user.preferredTimeZone : defaultTimeZoneForRole(roleCode),
     userId: Number(user.userId),
     canMaintainEngineeringData: user.allPermissions || user.canMaintainEngineeringData === true,
-    roleCode: user.roleCode,
+    roleCode,
     userName: user.displayName || user.username,
     roleName: user.allPermissions ? '全部权限' : ({ domestic: '国内职责', finance: '财务', supplier: '供应商', mexico: '墨西哥' } as Record<string,string>)[user.roleCode || ''] || '工程',
     department: user.departmentName || '未分配部门'
@@ -83,6 +87,10 @@ export const loginByPassword = login
 
 export async function saveOwnLanguage(language: Language, originalLanguage: Language): Promise<{preferredLanguage: Language}> {
   return unwrapResponse(await request.patch('/auth/language', {language, originalLanguage}))
+}
+
+export async function saveOwnTimeZone(preferredTimeZone: SupportedTimeZone, originalPreferredTimeZone: SupportedTimeZone): Promise<{preferredTimeZone: SupportedTimeZone}> {
+  return unwrapResponse(await request.patch('/auth/time-zone', { preferredTimeZone, originalPreferredTimeZone }))
 }
 
 export async function changeOwnPassword(input: ChangePasswordRequest): Promise<void> {

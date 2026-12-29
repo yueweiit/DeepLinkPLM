@@ -52,6 +52,7 @@ public class PilotUserService {
             insert into plm_pilot_account(user_id,role_code,dingtalk_user_id,created_by,updated_by)
             values(?,?,?,?,?)
             """, id, identityCode, ding, actor.username(), actor.username());
+        setDefaultTimeZone(id, accountType, actor.username());
 
         var detail = new LinkedHashMap<String, Object>();
         detail.put("username", input.username());
@@ -63,6 +64,19 @@ public class PilotUserService {
         logs.logRequired(OperationLogCreateCommand.builder().request(request).action("PERMISSION_ACCOUNT_CREATE")
             .businessType("PILOT_USER").businessId(Long.toString(id)).detailJson(json.valueToTree(detail).toString()).build(), actor);
         return id;
+    }
+
+    private void setDefaultTimeZone(long userId, String accountType, String operator) {
+        Boolean available = jdbc.queryForObject("""
+            select exists (
+                select 1 from information_schema.columns
+                where table_name='sys_user' and column_name='preferred_time_zone'
+            )
+            """, Boolean.class);
+        if (Boolean.TRUE.equals(available)) {
+            jdbc.update("update sys_user set preferred_time_zone=?,updated_at=now(),updated_by=? where user_id=?",
+                "mexico".equals(accountType) ? "America/Mexico_City" : "Asia/Shanghai", operator, userId);
+        }
     }
 
     private long count(String sql, Object value) {

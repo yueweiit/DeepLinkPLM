@@ -21,6 +21,7 @@ import MoldApplicationEditor from '@/views/mold-applications/components/MoldAppl
 import SharedCompatiblePhoneSelector from '@/views/mold/components/SharedCompatiblePhoneSelector.vue'
 import {toArchivedProductRoute,toArchivedSkuRoute} from '@/utils/projectRoute'
 import {phoneCoverageNames as states,moldReviewTarget,moldReviewActionName} from '@/utils/phoneCoverage'
+import { formatDate } from '@/utils/format'
 import type { MoldOpportunityView, MarketPhoneModel, MarketPhoneCoverageState, MarketPhoneQuery, MarketPhonePage, MarketWatchConfig, MarketPhoneMold, MarketPhoneProduct } from '@/types/marketWatch'
 import type { CompatiblePhone, PhoneBrand } from '@/types/molds'
 import type { ProductLineOption } from '@/types/collaboration'
@@ -44,7 +45,7 @@ const canWriteMarket=computed(()=>user.hasPermission('market-watch:write'))
 const canMatch=computed(()=>!!result.value?.capabilities.canMatch)
 const canMaintain=computed(()=>canWriteMarket.value&&!!result.value?.capabilities.canMaintainReference)
 function label(state:string){return states[state as MarketPhoneCoverageState]||(moldApi.moldBusinessStatusNames as Record<string,string>)[state]||state}
-function date(value:string|null|undefined){if(!value)return '—';const d=new Date(value);return Number.isNaN(d.getTime())?value:new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(d)}
+function date(value:string|null|undefined){return value?formatDate(value):'—'}
 function image(row:MarketPhoneModel){return row.images?.find(url=>!failedImages.value.has(url))||''}
 function failImage(url:string){if(url)failedImages.value.add(url)}
 function openProduct(product:MarketPhoneProduct){detailVisible.value=false;return router.push(product.productType==='sku'?toArchivedSkuRoute(product.productId):toArchivedProductRoute(product.productId))}

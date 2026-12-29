@@ -12,6 +12,7 @@ import ProductProductionControl from '@/components/ProductionMetadata/ProductPro
 import BomProcessMaterials from './BomProcessMaterials.vue'
 import BomEngineeringConfirm from './BomEngineeringConfirm.vue'
 import { colorLabel, materialLabel, preferredRecipe, productLabel, stateLabel, versionLabel } from '../catalogPresentation'
+import { formatDateTime } from '@/utils/format'
 
 const props=defineProps<{colors:BomCatalogColor[];initial:BomCatalogColor;mesBomRefreshEnabled?:boolean}>()
 const emit=defineEmits<{close:[];changed:[];color:[id:string]}>()
@@ -105,7 +106,7 @@ onUnmounted(()=>{generation++})
         <BomProcessMaterials v-if="recipe" :key="recipe.bomRouteId" :recipe="recipe"/>
         <el-empty v-else :description="row.objectType==='partner'?t('采购成品，无自制 BOM'):t('暂无适用 BOM')" :image-size="56"/>
         <details :key="row.sourceId+'-'+routeId" class="recipe-files"><summary>{{t('配方资料')}}</summary>
-          <dl v-if="recipe"><dt>{{t('配方编号')}}</dt><dd>{{recipe.bomCode}}</dd><dt>{{t('工程版本')}}</dt><dd>{{recipe.versionNo}}</dd><dt>{{t('工艺路线')}}</dt><dd>{{recipe.routeCode}}</dd><template v-if="recipe.confirmedBy"><dt>{{t('工程确认')}}</dt><dd>{{recipe.confirmedBy}} · {{recipe.confirmedAt}}</dd></template></dl>
+          <dl v-if="recipe"><dt>{{t('配方编号')}}</dt><dd>{{recipe.bomCode}}</dd><dt>{{t('工程版本')}}</dt><dd>{{recipe.versionNo}}</dd><dt>{{t('工艺路线')}}</dt><dd>{{recipe.routeCode}}</dd><template v-if="recipe.confirmedBy"><dt>{{t('工程确认')}}</dt><dd>{{recipe.confirmedBy}} · {{formatDateTime(recipe.confirmedAt)}}</dd></template></dl>
           <details v-if="recipe?.graph.nodes.length"><summary>{{t('工艺节点与依赖')}}</summary><ol><li v-for="node in recipe.graph.nodes" :key="node.id">{{node.name}} · {{node.nodeCode}}</li></ol><div v-for="edge in recipe.graph.edges" :key="edge.id">{{recipe.graph.nodes.find(n=>n.id===edge.fromNodeId)?.name}} → {{recipe.graph.nodes.find(n=>n.id===edge.toNodeId)?.name}} {{edge.label}}</div></details>
           <details><summary>{{t('来源资料')}}</summary><dl><template v-for="(v,k) in detail.source" :key="k"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template></dl></details>
           <el-button size="small" @click="archive">{{row.objectType==='partner'?t('打开合作产品'):t('产品档案')}}</el-button>

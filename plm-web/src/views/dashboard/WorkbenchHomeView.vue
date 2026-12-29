@@ -6,6 +6,7 @@ import { useUserStore } from '@/stores/user'
 import { homeCount, type HomeItem, type HomeSection, type HomeSource, type SourceState } from '@/api/modules/workbenchHome'
 import { useWorkbenchHome } from './useWorkbenchHome'
 import { workbenchHomeRoute } from './workbenchHomeRoutes'
+import { formatDateTime } from '@/utils/format'
 
 defineOptions({ name: 'WorkbenchHomeView' })
 const user = useUserStore(), router = useRouter()
@@ -54,9 +55,9 @@ function search() { page.value = 1 }
       <div class="home-source-status">
         <span>{{ sourceText(source) }}</span><span v-if="result">{{ stateText(result.sourceState) }}</span>
         <span v-if="result?.totalElements != null">{{ t('home.sourceTotal', { count: result.totalElements }) }}</span>
-        <span v-if="result?.readAt">{{ t('home.readAt') }} {{ result.readAt }}</span>
+        <span v-if="result?.readAt">{{ t('home.readAt') }} {{ formatDateTime(result.readAt) }}</span>
       </div>
-      <p v-if="source === 'mold_application'" class="home-note">{{ t('home.snapshotNote') }} {{ result?.sourceUpdatedAt || t('home.syncUnknown') }}</p>
+      <p v-if="source === 'mold_application'" class="home-note">{{ t('home.snapshotNote') }} {{ result?.sourceUpdatedAt ? formatDateTime(result.sourceUpdatedAt) : t('home.syncUnknown') }}</p>
       <p v-if="section === 'projects'" class="home-note">{{ t('home.readinessNote') }}</p>
       <el-alert v-if="error || result?.sourceState === 'error'" :title="t('home.loadFailed')" type="error" :closable="false" />
       <el-alert v-else-if="result && result.sourceState !== 'ok'" :title="stateText(result.sourceState)" :type="result.sourceState === 'stale' ? 'warning' : 'info'" :closable="false" />
@@ -67,7 +68,7 @@ function search() { page.value = 1 }
         <el-table-column v-if="source === 'mold_application'" :label="t('home.approvalState')" min-width="165"><template #default="{ row }"><div>{{ approvalText(row.approvalFlowState || row.businessStatus) }}</div><el-tag v-if="row.approvalGranted" size="small" type="success">{{ t('home.authorized') }}</el-tag></template></el-table-column>
         <el-table-column :label="t('home.action')" min-width="230"><template #default="{ row }"><div>{{ t(row.nextAction || 'home.viewSource') }}</div><small v-if="row.blocker" class="blocker">{{ t(row.blocker) }}</small></template></el-table-column>
         <el-table-column v-if="source === 'research' || source === 'schedule'" :label="t(source === 'research' ? 'home.projectDue' : 'home.due')" min-width="130"><template #default="{ row }"><span :class="{ blocker: row.overdue }">{{ row.dueDate || t('home.noDue') }}</span></template></el-table-column>
-        <el-table-column v-if="source === 'mold_application'" :label="t('home.sourceUpdated')" min-width="170"><template #default="{ row }">{{ row.sourceUpdatedAt || t('home.syncUnknown') }}</template></el-table-column>
+        <el-table-column v-if="source === 'mold_application'" :label="t('home.sourceUpdated')" min-width="170"><template #default="{ row }">{{ row.sourceUpdatedAt ? formatDateTime(row.sourceUpdatedAt) : t('home.syncUnknown') }}</template></el-table-column>
         <el-table-column :label="t('操作')" width="110" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="!workbenchHomeRoute(row)" @click="open(row)">{{ t('home.go') }}</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-if="result?.totalElements != null" v-model:current-page="page" v-model:page-size="size" :page-sizes="[20, 50, 100]" :total="result.totalElements" layout="total, sizes, prev, pager, next" @size-change="page = 1" />

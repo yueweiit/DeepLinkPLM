@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 
 import { getProductBomSummary } from '@/api/modules/bom'
 import type { BomSummary } from '@/types/bom'
+import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ productId: number }>()
 const loading = ref(false)
@@ -52,7 +53,7 @@ watch(() => props.productId, load, { immediate: true })
 
       <section v-if="mode === 'test'" class="viewer-section">
         <template v-if="summary?.testTotalCost != null">
-          <div class="test-total"><span>{{ uiText("测试阶段最终敲定总成本") }}</span><strong>{{ summary.testTotalCost }}</strong><small>{{ uiText("版本 ") }}{{ summary.testVersionNo || '--' }} · {{ summary.testCalculatedAt?.slice(0, 16).replace('T', ' ') || '--' }}</small></div>
+          <div class="test-total"><span>{{ uiText("测试阶段最终敲定总成本") }}</span><strong>{{ summary.testTotalCost }}</strong><small>{{ uiText("版本 ") }}{{ summary.testVersionNo || '--' }} · {{ formatDateTime(summary.testCalculatedAt) }}</small></div>
         </template>
         <el-empty v-else :description='uiText("暂无测试 BOM")' />
       </section>

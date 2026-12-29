@@ -15,7 +15,7 @@ import type {
   SystemFieldScope,
   SystemFieldStatus
 } from '@/types/common'
-import { formatDate } from '@/utils/format'
+import { formatDateTime } from '@/utils/format'
 
 const systemFieldInputTypeLabels: Record<SystemFieldInputType, string> = {
   text: '文本',
@@ -295,7 +295,7 @@ function getInputTypeLabel(type: SystemFieldInputType) {
             <template #default="{ row }">{{ row.options.length }}</template>
           </el-table-column>
           <el-table-column :label='uiText("更新时间")' width="120">
-            <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
+            <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
           </el-table-column>
           <el-table-column :label='uiText("操作")' width="140" fixed="right">
             <template #default="{ row }">
@@ -330,7 +330,7 @@ function getInputTypeLabel(type: SystemFieldInputType) {
           <el-descriptions-item :label='uiText("是否可编辑")'>{{ selectedField.editable ? uiText('是') : uiText('否') }}</el-descriptions-item>
           <el-descriptions-item :label='uiText("状态")'>{{ selectedField.status === 'active' ? uiText('启用') : uiText('停用') }}</el-descriptions-item>
           <el-descriptions-item :label='uiText("排序")'>{{ selectedField.sortNo }}</el-descriptions-item>
-          <el-descriptions-item :label='uiText("更新时间")'>{{ formatDate(selectedField.updatedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label='uiText("更新时间")'>{{ formatDateTime(selectedField.updatedAt) }}</el-descriptions-item>
         </el-descriptions>
 
         <section v-if="selectedField.usageScenes.length">

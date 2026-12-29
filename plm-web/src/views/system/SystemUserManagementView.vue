@@ -11,6 +11,7 @@ import {
   isProtectedAccount, isProtectedRole, rolePermissionError, saveAccountConfiguration, type AccountIdentity, type AccountRoles,
   type AccountType, type OrganizationAccount, type RoleDefinition, type RoleScope,
 } from '@/api/modules/rolePermissions'
+import { defaultTimeZoneForRole, TIME_ZONE_OPTIONS, timeZoneLabel, type SupportedTimeZone } from '@/utils/timeZone'
 
 const userStore = useUserStore()
 const accounts = ref<OrganizationAccount[]>([])
@@ -48,9 +49,11 @@ const roleVersionConflict = computed(() => !!editing.value && !!grants.value && 
 const editorReady = computed(() => !editing.value || (!!grants.value && !roleVersionConflict.value))
 
 function accountFields(account?: OrganizationAccount): AccountIdentity {
+  const accountType = account?.accountType ?? 'internal'
   return {
     username: account?.username ?? '', displayName: account?.displayName ?? '', departmentName: account?.departmentName ?? '',
-    status: account?.status ?? 'active', dingtalkUserId: account?.dingtalkUserId ?? '', accountType: account?.accountType ?? 'internal',
+    status: account?.status ?? 'active', dingtalkUserId: account?.dingtalkUserId ?? '', accountType,
+    preferredTimeZone: account?.preferredTimeZone ?? defaultTimeZoneForRole(accountType === 'mexico' ? 'mexico' : undefined),
   }
 }
 async function load() {
@@ -110,7 +113,27 @@ async function saveEditor() {
   if (saving.value || !editorReady.value) return
   const account = editing.value
   const values = form.value
-  const identityChanged = !account || password.value !== '' || JSON.stringify(values) !== JSON.stringify(accountFields(account))
+  const identityValues = {
+    username: values.username,
+    displayName: values.displayName,
+    departmentName: values.departmentName,
+    status: values.status,
+    dingtalkUserId: values.dingtalkUserId,
+    accountType: values.accountType,
+  }
+  const currentIdentity = accountFields(account)
+  const currentIdentityValues = {
+    username: currentIdentity.username,
+    displayName: currentIdentity.displayName,
+    departmentName: currentIdentity.departmentName,
+    status: currentIdentity.status,
+    dingtalkUserId: currentIdentity.dingtalkUserId,
+    accountType: currentIdentity.accountType,
+  }
+  const identityChanged = !account || password.value !== '' || JSON.stringify(identityValues) !== JSON.stringify(currentIdentityValues)
+  const defaultForAccount = defaultTimeZoneForRole(values.accountType === 'mexico' ? 'mexico' : undefined)
+  const currentTimeZone = account?.preferredTimeZone ?? defaultForAccount
+  const timeZoneChanged = values.preferredTimeZone !== currentTimeZone
   if (identityChanged && (!values.username.trim() || !values.displayName.trim() || !values.departmentName.trim())) {
     editError.value = t('请填写账号、姓名和部门')
     return
@@ -131,11 +154,13 @@ async function saveEditor() {
   saving.value = true
   editError.value = ''
   try {
-    const { userId } = await saveAccountConfiguration(account?.userId ?? null, {
+    const payload = {
       beforeVersion: account?.version ?? null,
-      account: identityChanged ? { ...values, username: values.username.trim(), password: password.value } : null,
+      account: identityChanged ? { ...identityValues, username: values.username.trim(), password: password.value } : null,
       roles: rolesChanged ? { assignments } : null,
-    })
+    } as Parameters<typeof saveAccountConfiguration>[1]
+    if (timeZoneChanged) payload.preferredTimeZone = values.preferredTimeZone as SupportedTimeZone
+    const { userId } = await saveAccountConfiguration(account?.userId ?? null, payload)
     drawerOpen.value = false
     ElMessage.success(t('账号已保存'))
     await Promise.allSettled([
@@ -222,6 +247,11 @@ onMounted(load)
           </select>
         </template>
       </el-table-column>
+      <el-table-column :label="t('默认时区')" min-width="170">
+        <template #default="{ row }">
+          <span>{{ t(timeZoneLabel(row.preferredTimeZone, row.accountType === 'mexico' ? 'mexico' : undefined)) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column :label="t('操作')" width="76" fixed="right">
         <template #default="{ row }">
           <el-button v-if="userStore.hasPermission('*') || !isProtectedAccount(row, roles)" type="primary" link @click="openEditor(row)">{{ t('编辑') }}</el-button>
@@ -248,6 +278,11 @@ onMounted(load)
           <el-radio-group v-model="form.status"><el-radio value="active">{{ t('启用') }}</el-radio><el-radio value="inactive">{{ t('停用') }}</el-radio></el-radio-group>
         </el-form-item>
         <el-form-item :label="t('钉钉 UserID')"><el-input v-model="form.dingtalkUserId" /></el-form-item>
+        <el-form-item :label="t('默认时区')">
+          <el-select v-model="form.preferredTimeZone" filterable>
+            <el-option v-for="zone in TIME_ZONE_OPTIONS" :key="zone.value" :label="t(zone.label)" :value="zone.value" />
+          </el-select>
+        </el-form-item>
         <el-form-item :label="t(editing ? '重设密码（留空不修改）' : '初始密码（至少12位）')" :required="!editing">
           <el-input v-model="password" type="password" show-password autocomplete="new-password" />
         </el-form-item>

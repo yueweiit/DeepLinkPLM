@@ -4,6 +4,7 @@ import { t as uiText } from '@/locales'
 import { canSelectMoldSupplier, moldSupplierOptions } from "@/utils/supplierBusiness";
 import { partnerError as requestError } from "@/utils/partnerError";
 import { getStatusColor } from "@/utils/status";
+import { formatDateTime } from "@/utils/format";
 import { computed, defineAsyncComponent, nextTick, reactive, ref, watch } from "vue";
 import {
   useRoute,
@@ -1737,7 +1738,7 @@ function resultLabel(value: string) {
                 <h3 class="work-heading">{{ uiText("本批发模与物流") }}</h3>
                 <div class="toolbar"><el-button v-if="user.hasPermission('schedule:read')" @click="openSource('/mold-schedules',{projectId:id})">{{ uiText("登记实际发模／物流") }}</el-button><el-button v-if="editable" type="primary" :disabled="busy" @click="confirmShipmentBatch">{{ uiText("确认本批发模") }}</el-button><el-button v-if="workflow.finalized&&detail.canPublish&&!published&&!identity" @click="publicationOpen=true">{{ uiText("形成正式包") }}</el-button><el-button v-if="canMaintainPublished" @click="openTask('start_revision')">{{ uiText("发起资料修订") }}</el-button></div>
                 <article v-for="m in molds" :key="m.moldSetId" class="mold-row" :data-readiness-target="`shipment:${m.moldSetId}`"><strong>{{m.assetNumber||m.setName}}</strong><span>{{m.compatibleModels}}</span><span>{{m.actualShipDate||uiText('尚未发模')}}</span><el-button link @click="openSource('/mold-schedules',{projectId:id,moldSetId:m.moldSetId})">{{ uiText("查看／维护") }}</el-button></article>
-                <el-form class="step-fields" label-position="top" :disabled="!editable||busy"><el-form-item :label='uiText("本批模具套")' required><el-select v-model="stepForm.moldSetIds" multiple><el-option v-for="m in molds" :key="m.moldSetId" :value="m.moldSetId" :label="m.assetNumber||m.setName||String(m.moldSetId)"/></el-select></el-form-item><el-form-item :label='uiText("墨西哥收货地点／接收方")' required data-readiness-target="shipment"><el-input v-model="stepForm.recipient"/></el-form-item><el-form-item :label='uiText("物流说明")'><el-input v-model="stepForm.notes" type="textarea" autosize/></el-form-item><el-form-item :label='uiText("更正已确认批次时填写原因")'><el-input v-model="stepForm.reason" type="textarea" autosize/></el-form-item></el-form><article v-for="batch in (workflow.shipmentBatches as Form[]||[])" :key="batch.id" class="business-row"><strong>{{ uiText("发模批次 ") }}{{batch.id}}</strong><span>{{batch.recipient}} · {{batch.confirmedBy}} · {{batch.confirmedAt}}</span><el-button link @click="inspect(batch,'已确认发模批次')">{{ uiText("查看本批依据") }}</el-button></article>
+                <el-form class="step-fields" label-position="top" :disabled="!editable||busy"><el-form-item :label='uiText("本批模具套")' required><el-select v-model="stepForm.moldSetIds" multiple><el-option v-for="m in molds" :key="m.moldSetId" :value="m.moldSetId" :label="m.assetNumber||m.setName||String(m.moldSetId)"/></el-select></el-form-item><el-form-item :label='uiText("墨西哥收货地点／接收方")' required data-readiness-target="shipment"><el-input v-model="stepForm.recipient"/></el-form-item><el-form-item :label='uiText("物流说明")'><el-input v-model="stepForm.notes" type="textarea" autosize/></el-form-item><el-form-item :label='uiText("更正已确认批次时填写原因")'><el-input v-model="stepForm.reason" type="textarea" autosize/></el-form-item></el-form><article v-for="batch in (workflow.shipmentBatches as Form[]||[])" :key="batch.id" class="business-row"><strong>{{ uiText("发模批次 ") }}{{batch.id}}</strong><span>{{batch.recipient}} · {{batch.confirmedBy}} · {{formatDateTime(batch.confirmedAt)}}</span><el-button link @click="inspect(batch,'已确认发模批次')">{{ uiText("查看本批依据") }}</el-button></article>
               </template>
               <template v-else-if="workKind === 'sample'"
                 ><h3 class="work-heading">{{stage.step===3?uiText('3D 打样与实际收样'):uiText('试模样品与收样')}}</h3><div class="toolbar">
@@ -2139,7 +2140,7 @@ function resultLabel(value: string) {
                   {{ (workflow.launched as any).channels }}
                 </p>
                 <p v-if="currentPackage">{{ uiText(" 当前正式包 ") }}{{ currentPackage.versionNo }} ·
-                  {{ currentPackage.publishedAt
+                  {{ formatDateTime(currentPackage.publishedAt)
                   }}<el-button
                     link
                     @click="inspect(currentPackage, '当前正式包')"

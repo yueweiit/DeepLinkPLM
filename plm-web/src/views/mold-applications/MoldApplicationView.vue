@@ -11,6 +11,7 @@ import * as api from '@/api/modules/moldApplications'
 import { phoneMemberName } from '@/utils/phoneMembers'
 import MoldApplicationDetailDrawer from './components/MoldApplicationDetailDrawer.vue'
 import './application-drawer.scss'
+import { formatDate } from '@/utils/format'
 
 const props = withDefaults(defineProps<{
   pageTitle?: string
@@ -31,7 +32,7 @@ function stage(r:api.MoldApplication):api.MoldBusinessStatus{return r.businessSt
 const hasHistoricalAssociation=(r:api.MoldApplication)=>!!r.historicalAssociation?.associationOnly
 const label=(r:api.MoldApplication)=>api.moldBusinessStatusNames[stage(r)]
 const stageType=(r:api.MoldApplication)=>hasHistoricalAssociation(r)?'info':stage(r)==='approved'?'success':['rejected','terminated'].includes(stage(r))?'danger':'info'
-function chinaTime(value:string|null|undefined,dateOnly=false){if(!value)return '';const d=new Date(value);if(Number.isNaN(d.getTime()))return value;return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',...(dateOnly?{}:{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})}).format(d)}
+function chinaTime(value:string|null|undefined){return value?formatDate(value):''}
 const totalCount=computed(()=>summary.value?.counts.reduce((n,r)=>n+Number(r.count),0)||0)
 const count=(state:api.MoldBusinessStatus)=>summary.value?.businessCounts?.find(r=>r.businessStatus===state)?.count??0
 const activeFilters=computed(()=>Number(!!query.tipo)+Number(!!query.originator)+Number(!!dateRange.value.length))
@@ -86,7 +87,7 @@ onMounted(start);watch(()=>workspace.revision,()=>{if(options.value)void load()}
             <div role="cell" class="record-tipo">{{ row.tipo||'—' }}</div>
             <div role="cell" class="record-status"><el-tag size="small" :type="stageType(row)">{{ uiText(label(row)) }}</el-tag><small v-if="hasHistoricalAssociation(row)">{{ uiText("已补明确历史关系") }}</small><small v-if="row.executionStatus==='paused'&&!hasHistoricalAssociation(row)">{{ uiText("开模暂停") }}</small><small v-else-if="row.executionStatus==='terminated'&&!hasHistoricalAssociation(row)">{{ uiText("工程已终止") }}</small><small v-if="row.provisioningStatus==='blocked'">{{ uiText("建档待处理") }}</small></div>
             <div role="cell" class="record-codes"><span v-for="code in moldCodes(row)" :key="code">{{ code }}</span><span v-if="!row.generatedCodes">—</span></div>
-            <div role="cell" class="record-person"><span>{{ row.originatorName||uiText('本人草稿') }}</span><small>{{ chinaTime(row.sourceCreatedAt||row.createdAt,true)||'—' }}</small></div>
+            <div role="cell" class="record-person"><span>{{ row.originatorName||uiText('本人草稿') }}</span><small>{{ chinaTime(row.sourceCreatedAt||row.createdAt)||'—' }}</small></div>
             <div role="cell" class="record-date"><small class="compact-label">{{ uiText("交期") }}</small>{{ row.form.expectedDeliveryDate||'—' }}</div>
             <div role="cell" class="record-project"><el-button v-if="row.projectId||researchProjectId(row)" size="small" link @click="openProject(row)">{{ uiText(researchProjectId(row)?"打开新品项目":"打开项目") }}</el-button><el-button v-if="row.canDeleteDraft" link size="small" type="danger" :loading="deletingId===row.applicationId" :disabled="deletingId!==null" @click.stop="removeDraft(row)">{{ uiText("删除草稿") }}</el-button><small v-else-if="!row.projectId&&!researchProjectId(row)">{{ uiText("未转入") }}</small></div>
           </div><el-empty v-if="!rows.length&&!loading" :description='uiText("没有符合条件的申请")' :image-size="64"/>

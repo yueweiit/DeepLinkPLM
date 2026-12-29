@@ -5,6 +5,7 @@ import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {useUserStore} from '@/stores/user'
 import {getMoldCost,saveMoldCost,type ActualCostAmounts,type MoldCostEditor} from '@/api/modules/moldSales'
+import { formatDateTime } from '@/utils/format'
 
 const props=defineProps<{modelValue:boolean;groupId?:number;canWrite:boolean}>()
 const emit=defineEmits<{ 'update:modelValue':[value:boolean]; saved:[] }>()
@@ -15,7 +16,7 @@ let epoch=0,disposed=false
 const editable=computed(()=>props.canWrite&&snapshot.value?.canWrite===true)
 const busy=computed(()=>loading.value||saving.value)
 const money=(amount:number)=>new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}).format(amount)
-const date=(value:string)=>new Date(value).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
+const date=(value:string)=>formatDateTime(value)
 // Store input as decimal text; sum integer cents rather than adding binary fractions.
 function cents(value:string){const text=value.trim();if(!/^\d+(?:\.\d{1,2})?$/.test(text))return null;const [whole,fraction='']=text.split('.');const result=Number(whole)*100+Number(fraction.padEnd(2,'0'));return Number.isSafeInteger(result)?result:null}
 const totalPreview=computed(()=>{const values=fields.map(([key])=>cents(amounts[key])),sum=values.reduce<number>((total,value)=>total+(value||0),0);return values.some(v=>v===null)||!Number.isSafeInteger(sum)?null:sum/100})

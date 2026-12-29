@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { getProductCodeLedger, type ProductCodeLedgerRow } from '@/api/modules/productIdentity'
 import { useUserStore } from '@/stores/user'
+import { formatDateTime } from '@/utils/format'
 
 const user=useUserStore()
 const rows=ref<ProductCodeLedgerRow[]>([])
@@ -109,7 +110,7 @@ onMounted(()=>void load())
       <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="stateType(row.state)">{{stateLabel(row.state)}}</el-tag></template></el-table-column>
       <el-table-column label="引用锁定" width="100"><template #default="{row}">{{row.referenced?'是':'否'}}</template></el-table-column>
       <el-table-column prop="reservedBy" label="预留人" width="130"/>
-      <el-table-column prop="reservedAt" label="预留时间" min-width="170"/>
+      <el-table-column label="预留时间" min-width="170"><template #default="{ row }">{{ formatDateTime(row.reservedAt) }}</template></el-table-column>
       <el-table-column label="来源" min-width="180"><template #default="{row}">{{row.sourceSystem}} · {{row.sourceRecordId||'—'}}</template></el-table-column>
       <el-table-column label="冲突与历史" min-width="220"><template #default="{row}"><el-tooltip v-if="row.conflicts||row.conflictDetails||row.metadata" placement="top-start" :content="historyDetails(row)" :raw-content="false"><span class="history" :class="{conflicted:row.state==='conflict'}">{{historySummary(row)||'查看详情'}}</span></el-tooltip><span v-else>—</span></template></el-table-column>
     </el-table>

@@ -4,6 +4,7 @@ import { t as uiText } from '@/locales'
 import { canSelectMoldSupplier, moldSupplierOptions } from '@/utils/supplierBusiness';
 import { computed } from 'vue';
 import { materialKey, type DevelopmentMaterial, type EngineeringSummary, type ResearchSupplierOption, type SupplierAssignment } from '@/api/modules/productResearch';
+import { formatDateTime } from '@/utils/format';
 
 const props=defineProps<{
   assignments:SupplierAssignment[]; selected:string[]; materials:DevelopmentMaterial[];
@@ -49,7 +50,7 @@ function canReplace(assignment:SupplierAssignment){return props.canChangeSupplie
 
 <template>
   <section class="engineering-basis" :aria-label='uiText("供应商与工程方案")' data-readiness-target="engineering">
-    <header class="section-heading"><div><h3>{{ uiText("供应商与工程方案") }}</h3><el-tag size="small" :type="current?'success':'warning'">{{current?uiText('当前方案已确认'):summary?.confirmed?uiText('方案已变化，待重新确认'):uiText('尚未集中确认')}}</el-tag><span v-if="summary?.basis?.confirmedAt" class="muted">{{summary.basis.confirmedBy}} · {{summary.basis.confirmedAt}}</span></div><el-button v-if="canManageSupplier" link :disabled="busy" @click="emit('suppliers')">{{ uiText("维护供应商资料 ↗") }}</el-button></header>
+    <header class="section-heading"><div><h3>{{ uiText("供应商与工程方案") }}</h3><el-tag size="small" :type="current?'success':'warning'">{{current?uiText('当前方案已确认'):summary?.confirmed?uiText('方案已变化，待重新确认'):uiText('尚未集中确认')}}</el-tag><span v-if="summary?.basis?.confirmedAt" class="muted">{{summary.basis.confirmedBy}} · {{formatDateTime(summary.basis.confirmedAt)}}</span></div><el-button v-if="canManageSupplier" link :disabled="busy" @click="emit('suppliers')">{{ uiText("维护供应商资料 ↗") }}</el-button></header>
     <div class="supplier-heading"><strong>{{ uiText("产品特定编码：") }}{{productSpecificCode||uiText('待分配')}}</strong><el-button v-if="canMaintainProductIdentity" link :disabled="busy" @click="emit('identity')">{{ uiText("维护产品编码 ↗") }}</el-button></div>
     <div class="supplier-heading"><strong>{{ uiText("供应商分工") }}</strong><el-button v-if="assignmentsEditable" :disabled="busy" link type="primary" @click="add">{{ uiText("添加供方") }}</el-button><span class="muted"></span></div>
     <p v-if="suppliersRestricted" role="status">{{ uiText("供应商分工包含当前无权查看的资料，原关系保留；请有权人员办理供方变更。") }}</p>

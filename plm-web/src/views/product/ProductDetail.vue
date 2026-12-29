@@ -435,12 +435,12 @@ onMounted(loadData)
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("接收人") }}</span>
                   <strong>{{ activeTimelineNode.receiverUserName || activeTimelineNode.receiverRole || '--' }}</strong>
-                  <span class="subtle-text" v-if="activeTimelineNode.receivedAt">{{ uiText("接收时间：") }}{{ activeTimelineNode.receivedAt }}</span>
+                  <span class="subtle-text" v-if="activeTimelineNode.receivedAt">{{ uiText("接收时间：") }}{{ formatDate(activeTimelineNode.receivedAt) }}</span>
                 </div>
                 <div class="info-card">
                   <span class="subtle-text">{{ uiText("推动人") }}</span>
                   <strong>{{ activeTimelineNode.promoterUserName || activeTimelineNode.promoterRole || activeTimelineNode.ownerRole }}</strong>
-                  <span class="subtle-text" v-if="activeTimelineNode.promotedAt">{{ uiText("推动时间：") }}{{ activeTimelineNode.promotedAt }}</span>
+                  <span class="subtle-text" v-if="activeTimelineNode.promotedAt">{{ uiText("推动时间：") }}{{ formatDate(activeTimelineNode.promotedAt) }}</span>
                   <span class="subtle-text" v-else-if="activeTimelineNode.status === 'current'">{{ uiText("当前节点推进中") }}</span>
                 </div>
               </div>

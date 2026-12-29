@@ -7,6 +7,7 @@ import com.yuewei.plm.module.auth.dto.ChangePasswordDTO;
 import com.yuewei.plm.module.auth.dto.LoginDTO;
 import com.yuewei.plm.module.auth.service.AuthService;
 import com.yuewei.plm.module.auth.service.UserLanguageService;
+import com.yuewei.plm.module.auth.service.UserTimeZoneService;
 import com.yuewei.plm.module.auth.vo.CurrentUserVO;
 import com.yuewei.plm.module.auth.vo.LoginVO;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,11 +29,18 @@ public class AuthController {
 
     private final AuthService authService;
     private final UserLanguageService languages;
+    private final UserTimeZoneService timeZones;
 
     @PatchMapping("/language")
     public ResponseVO<UserLanguageService.Result> language(@Valid @RequestBody UserLanguageService.Input input,
                                                           HttpServletRequest request) {
         return ResponseVO.success(languages.save(null, input, request), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
+    }
+
+    @PatchMapping("/time-zone")
+    public ResponseVO<UserTimeZoneService.Result> timeZone(@Valid @RequestBody UserTimeZoneService.Input input,
+                                                            HttpServletRequest request) {
+        return ResponseVO.success(timeZones.save(null, input, request), RequestIdUtil.getRequestId(request), OffsetDateTime.now());
     }
 
     @PatchMapping("/password")
