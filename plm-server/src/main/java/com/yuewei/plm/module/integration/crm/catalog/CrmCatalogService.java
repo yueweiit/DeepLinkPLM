@@ -33,6 +33,7 @@ public class CrmCatalogService {
     private final CrmCatalogWorkflow workflow;
     private final PilotAccessService access;
     private final ObjectMapper json;
+    private final CrmSkuBindingTasks bindingTasks;
 
     public long enqueueApprovalMoldStatus(long productId,String requestId,Long priorJobId,boolean retryRequested) {
         var line=resolve(productId);
@@ -117,28 +118,64 @@ public class CrmCatalogService {
                 "linkedMoldSetIds",store.linkedMolds(Long.toString(sku.id())),
                 "inContext",line.id()==context || sku.parentId()==context || sku.id()==context)).toList());
         result.put("mappings",mappings);
-        result.putAll(status(line.id(),ids,mappings.stream().map(CrmCatalogData.Mapping::id).toList()));
+        result.putAll(status(line,context,all,mappings.stream().map(CrmCatalogData.Mapping::id).toList()));
         return result;
     }
 
     Map<String,Object> status(long context) {
         var line = resolve(context);
-        var ids = data.skus(line,context == line.id() ? null : context,null,visibility()).stream().map(CrmCatalogData.Sku::id).toList();
+        var skus = data.skus(line,context == line.id() ? null : context,null,visibility());
+        var ids = skus.stream().map(CrmCatalogData.Sku::id).toList();
         var mappings = data.mappings(line.id()).stream().filter(m -> ids.containsAll(m.skuIds()))
                 .map(CrmCatalogData.Mapping::id).toList();
-        return status(line.id(),ids,mappings);
+        return status(line,context,skus,mappings);
     }
 
-    private Map<String,Object> status(long product, List<Long> visible, List<Long> mappings) {
+    private Map<String,Object> status(CrmCatalogData.Product line, long context,
+                                      List<CrmCatalogData.Sku> skus, List<Long> mappings) {
+        long product = line.id();
+        var visible = skus.stream().map(CrmCatalogData.Sku::id).collect(java.util.stream.Collectors.toSet());
         var receiptRows = store.receipts(product).stream().filter(row ->
                 row.get("localSkuId") instanceof Number sku && visible.contains(sku.longValue()) ||
                 row.get("mappingId") instanceof Number mapping && mappings.contains(mapping.longValue())).toList();
         var status = new LinkedHashMap<String,Object>();
         status.put("jobs",store.latest(product));
         status.put("receipts",receiptRows);
+        status.put("skuBindingTasks",visibleBindingTasks(line, context, skus));
         status.put("modelSync",store.modelStatus(product));
         status.put("link",store.product(product));
         return status;
+    }
+
+    private List<CrmSkuBindingTasks.Receipt> visibleBindingTasks(CrmCatalogData.Product line, long context,
+                                                                List<CrmCatalogData.Sku> skus) {
+        var rows = bindingTasks.receipts(line.id());
+        if (rows.isEmpty()) return rows;
+        var visibleIds = skus.stream().map(CrmCatalogData.Sku::id).collect(java.util.stream.Collectors.toSet());
+        var visibleCodes = skus.stream().map(CrmCatalogData.Sku::itemCode).collect(java.util.stream.Collectors.toSet());
+        boolean lineWide = line.id() == context && (!access.usesRoleScopes()
+                || access.canUseUnscoped("project:view") || access.canUseUnscoped("collaboration:view"));
+        var phoneCodes = lineWide ? Set.<String>of() : data.visibleProjectPhoneCodes(line.id(), context, visibility());
+        return rows.stream().filter(row -> lineWide
+                || (row.localSkuId() != null && visibleIds.contains(row.localSkuId()))
+                || (row.localSkuId() == null || "pending_review".equals(row.status()))
+                    && (visibleCodes.contains(row.itemCode()) || phoneCodes.contains(row.phoneModelCode()))).toList();
+    }
+
+    Map<String, Object> retrySkuBinding(long context, long taskId) {
+        var line = resolve(context);
+        access.requireActionOn("product:write", "product", context);
+        var skus = data.skus(line, line.id() == context ? null : context, null, visibility());
+        var task = visibleBindingTasks(line, context, skus).stream().filter(row -> row.bindingTaskId() == taskId)
+                .findFirst().orElseThrow(() -> invalid("当前项目没有对应的 CRM SKU 绑定任务"));
+        if (!Set.of("pending_review", "failed").contains(task.status())) {
+            throw invalid("此 CRM SKU 绑定任务当前无需重新核验");
+        }
+        for (var sku : skus) {
+            if (sku.itemCode().equals(task.itemCode())) access.requireActionOn("product:write", "product", sku.id());
+        }
+        if (!bindingTasks.retry(line.id(), taskId)) throw invalid("CRM SKU 绑定任务已变化，请刷新");
+        return Map.of("bindingTaskId", taskId);
     }
 
     Map<String,Object> dictionaries(long context) {

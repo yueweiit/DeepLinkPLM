@@ -534,6 +534,10 @@ public class MoldApprovalWorkflowService {
         for(JsonNode value:node.path("actions")){
             String action=value.asText();String key=instance+":"+step+":"+action;
             jdbc.update("insert into plm_mold_approval_action_outbox(action_key,instance_id,application_id,step_no,action_code,payload) values(?,?,?,?,?,?::jsonb) on conflict(action_key) do nothing",key,instance,application,step,action,write(payload));
+        }
+        for(JsonNode value:node.path("actions")){
+            String action=value.asText();String key=instance+":"+step+":"+action;
+            if(!ACTION_DEPENDENCIES.containsKey(action))continue;
             Long actionEventId=jdbc.queryForObject("select action_event_id from plm_mold_approval_action_outbox where action_key=?",Long.class,key);
             attachActionDependencies(actionEventId,instance,step,action);
         }
@@ -543,7 +547,7 @@ public class MoldApprovalWorkflowService {
             var prerequisites = jdbc.queryForList("""
                     select action_event_id
                       from plm_mold_approval_action_outbox
-                     where instance_id=? and step_no<? and action_code=?
+                     where instance_id=? and step_no<=? and action_code=?
                      order by action_event_id
                     """, Long.class, instanceId, step, prerequisiteCode);
             for (Long prerequisiteId : prerequisites) {

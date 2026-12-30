@@ -6,9 +6,9 @@ import { t as uiText } from '@/locales'
 import { useUserStore } from '@/stores/user'
 import {
   findCrmProducts, getCrmDictionaries, getCrmSkuCandidates, getCrmSyncOptions, getCrmSyncStatus,
-  retryCrmSync, submitCrmSync,
+  retryCrmSkuBinding, retryCrmSync, submitCrmSync,
   type CrmCatalogAction, type CrmDictionary, type CrmOrderMode, type CrmProductCandidate, type CrmSkuCandidate, type CrmSpecField,
-  type CrmSyncInput, type CrmSyncJob, type CrmSyncOptions
+  type CrmSkuBindingTask, type CrmSyncInput, type CrmSyncJob, type CrmSyncOptions
 } from '@/api/modules/crmCatalogSync'
 
 const props = defineProps<{ contextId: number; modelProjectName?: string; launch?: boolean; mappingCodes?: string[] }>()
@@ -25,6 +25,7 @@ const keyword = ref('')
 const searchPage = ref(1)
 const searchTotal = ref(0)
 const busy = ref(false)
+const bindingRetryId = ref<number>()
 const searching = ref(false)
 const error = ref('')
 const action = ref<CrmCatalogAction>('UPDATE')
@@ -81,6 +82,25 @@ const missingPublicationOrderMode = computed(() => create.value && action.value 
   && !!template.value && selectedOrderModes.value.length === 0)
 const bindingOnly = computed(() => action.value === 'UPDATE' && !create.value && !options.value?.link && !hasSelection.value)
 const running = computed(() => options.value?.jobs.some(j => ['pending', 'running'].includes(j.state)) ?? false)
+const receiptRows = computed(() => {
+  const receipts = options.value?.receipts ?? []
+  const tasks = options.value?.skuBindingTasks ?? []
+  const receiptKey = (itemCode: string, crmSkuId: string | null) => JSON.stringify([itemCode, crmSkuId])
+  const receiptsByKey = new Map(receipts.map(row => [receiptKey(row.itemCode, row.crmSkuId), row]))
+  const taskKeys = new Set(tasks.map(row => receiptKey(row.itemCode, row.crmSkuId)))
+  return [
+    ...tasks.map(task => ({
+      ...receiptsByKey.get(receiptKey(task.itemCode, task.crmSkuId)),
+      ...task,
+      externalSkuId: task.localSkuId == null ? null : String(task.localSkuId),
+    })),
+    ...receipts.filter(row => !taskKeys.has(receiptKey(row.itemCode, row.crmSkuId)))
+      .map(row => ({ ...row, bindingTaskId: null, status: 'bound' as const, reason: '' }))
+  ]
+})
+const bindingLabels: Record<CrmSkuBindingTask['status'], string> = {
+  waiting: '待绑定', running: '待绑定', bound: '已绑定', pending_review: '待核对', failed: '失败'
+}
 const canSubmit = computed(() => {
   const current = options.value
   if (!current?.enabled || !current.canWrite || running.value || busy.value) return false
@@ -118,6 +138,7 @@ function setSpec(skuId: number, field: string, value: unknown) {
 async function open() {
   const current = ++epoch
   busy.value = true
+  bindingRetryId.value = undefined
   error.value = ''
   options.value = undefined
   candidates.value = []
@@ -142,6 +163,7 @@ async function open() {
     const data = await getCrmSyncOptions(props.contextId)
     if (current !== epoch) return
     options.value = data
+    schedulePoll()
     action.value = props.launch && data.canPublish ? 'PUBLISH' : 'UPDATE'
     productMode.value = props.launch && data.canPublish ? 'create' : 'bind'
     keyword.value = data.product.name
@@ -164,7 +186,6 @@ async function open() {
       if (typeof savedTemplate === 'string') templateId.value = savedTemplate
       if (data.link && data.canWrite) await loadSkuCandidates(data.link.seriesId, current)
     }
-    schedulePoll()
   } catch (e) {
     if (current === epoch) error.value = message(e)
   } finally {
@@ -225,7 +246,7 @@ async function refresh() {
 
 function schedulePoll() {
   if (timer) clearTimeout(timer)
-  if (!visible.value || !options.value?.enabled) return
+  if (!visible.value || !options.value || (!options.value.enabled && !options.value.skuBindingTasks?.length)) return
   timer = setTimeout(async () => {
     try { await refresh() } catch { /* The next poll can recover from a transient read failure. */ }
     schedulePoll()
@@ -293,6 +314,20 @@ async function retry(job: CrmSyncJob) {
     error.value = message(e)
   } finally {
     busy.value = false
+  }
+}
+
+async function retrySkuBinding(taskId: number) {
+  const current = epoch
+  bindingRetryId.value = taskId
+  error.value = ''
+  try {
+    await retryCrmSkuBinding(props.contextId, taskId)
+    if (current === epoch) await refresh()
+  } catch (e) {
+    if (current === epoch) error.value = message(e)
+  } finally {
+    if (current === epoch) bindingRetryId.value = undefined
   }
 }
 
@@ -462,14 +497,31 @@ onBeforeUnmount(() => { ++epoch; if (timer) clearTimeout(timer) })
             </template>
           </el-form>
         </template>
-        <template v-if="options.receipts.length">
+        <template v-if="receiptRows.length">
           <h4>{{ uiText('CRM SKU 回执') }}</h4>
-          <el-table :data="options.receipts" size="small">
-            <el-table-column prop="externalSkuId" label="externalSkuId" min-width="140" show-overflow-tooltip/>
-            <el-table-column prop="crmSkuId" label="CRM SKU ID" min-width="150" show-overflow-tooltip/>
-            <el-table-column prop="itemCode" :label="uiText('CRM 完整编码')" min-width="170"/>
+          <el-table :data="receiptRows" size="small">
+            <el-table-column prop="itemCode" :label="uiText('CRM 完整编码')" min-width="155"/>
+            <el-table-column prop="externalSkuId" label="PLM SKU ID" min-width="100" show-overflow-tooltip/>
+            <el-table-column prop="crmSkuId" label="CRM SKU ID" min-width="130" show-overflow-tooltip/>
+            <el-table-column :label="uiText('绑定状态')" min-width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'bound' ? 'success' : row.status === 'failed' ? 'danger' : 'warning'">
+                  {{ uiText(bindingLabels[row.status as CrmSkuBindingTask['status']]) }}
+                </el-tag>
+              </template>
+            </el-table-column>
             <el-table-column :label="uiText('开模状态')" min-width="100">
               <template #default="{ row }">{{ row.moldStatus === '1' ? uiText('已开模') : row.moldStatus === '2' ? uiText('未开模') : '—' }}</template>
+            </el-table-column>
+            <el-table-column :label="uiText('原因')" min-width="160" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.reason ? uiText(row.reason) : '—' }}</template>
+            </el-table-column>
+            <el-table-column v-if="options.canWrite" :label="uiText('操作')" min-width="100">
+              <template #default="{ row }">
+                <el-button v-if="row.bindingTaskId && ['pending_review', 'failed'].includes(row.status)"
+                  link type="primary" :disabled="bindingRetryId !== undefined" :loading="bindingRetryId === row.bindingTaskId"
+                  @click="retrySkuBinding(row.bindingTaskId)">{{ uiText('重新核验') }}</el-button>
+              </template>
             </el-table-column>
           </el-table>
         </template>

@@ -3,12 +3,14 @@ package com.yuewei.plm.module.moldapplication;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.yuewei.plm.common.exception.BusinessException;
+import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
+import com.yuewei.plm.module.integration.crm.catalog.CrmSkuBindingTasks;
 import com.yuewei.plm.module.notification.DingTalkRobotNotificationClient;
 import com.yuewei.plm.module.notification.SystemNotificationService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -20,9 +22,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.List;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
@@ -41,6 +42,7 @@ public class MoldApprovalDispatchWorker {
     private final MoldApprovalWorkflowService workflows;
     private final MoldDingTalkClient dingTalk;
     private final SystemNotificationService notifications;
+    private final CrmSkuBindingTasks bindingTasks;
     private final AtomicBoolean running=new AtomicBoolean();
     private final ExecutorService executor=Executors.newSingleThreadExecutor(task->{var thread=new Thread(task,"plm-mold-approval-dispatch");thread.setDaemon(true);return thread;});
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -50,13 +52,15 @@ public class MoldApprovalDispatchWorker {
 
     @PreDestroy void stop(){executor.shutdownNow();}
 
-    private void dispatchActions(){
+    void dispatchActions(){
         refreshActionDependencies();
         var rows=jdbc.queryForList("""
                 select action_event_id,instance_id,application_id,step_no,action_code,status,payload::text as payload,
-                       attempt_count,retry_requested
+                       attempt_count,retry_requested,crm_binding_receipt::text as crm_binding_receipt
                   from plm_mold_approval_action_outbox
-                 where status in ('pending','retry','running') and next_attempt_at<=now()
+                 where next_attempt_at<=now()
+                   and (status in ('pending','retry','running','waiting_binding')
+                        or status='pending_review' and crm_binding_receipt is not null)
                  order by next_attempt_at,action_event_id limit 20
                 """);
         for(var row:rows)try{dispatchAction(row);}catch(Exception failure){failAction(row.get("action_event_id"),row.get("instance_id"),failure.getMessage());}
@@ -75,6 +79,10 @@ public class MoldApprovalDispatchWorker {
             jdbc.update("update plm_mold_approval_action_outbox set status='completed',last_error=null,retry_requested=false,updated_at=now() where action_event_id=?",id);
             return;
         }
+        if ("CRM_SKU_SYNC".equals(action) && row.get("crm_binding_receipt") != null) {
+            checkSkuBindings(row, payload, read(row.get("crm_binding_receipt")));
+            return;
+        }
         String requestId="mold-approval-action-"+id;
         if(!"running".equals(row.get("status"))){
             var body=json.createObjectNode().put("requestId",requestId).put("actionCode",action).put("retryRequested",Boolean.TRUE.equals(row.get("retry_requested")));
@@ -83,7 +91,74 @@ public class MoldApprovalDispatchWorker {
             return;
         }
         JsonNode status=call("GET","/plm/approval-delivery-status?kind=event&requestId="+encode(requestId),null);
+        if ("CRM_SKU_SYNC".equals(action) && "done".equals(status.path("state").asText())) {
+            saveSkuBindingReceipt(row, payload, status);
+            return;
+        }
         finishDelivery("plm_mold_approval_action_outbox",id,status,number(row.get("instance_id")),"action");
+    }
+
+    private void saveSkuBindingReceipt(Map<String,Object> row, JsonNode payload, JsonNode delivery) {
+        var codes = skuCodes(delivery);
+        String target = crmTarget(delivery);
+        if (codes.isEmpty() || !delivery.path("crmSkuCodes").isArray() || target.isBlank()) {
+            reviewAction(row.get("action_event_id"), row.get("instance_id"),
+                    "连接器未提供成品同步清单，请更新连接器后重试");
+            return;
+        }
+        if (payload.path("connectorEvent").path("productLineId").asLong() <= 0) {
+            reviewAction(row.get("action_event_id"), row.get("instance_id"), "开模申请的产品线无效");
+            return;
+        }
+        try {
+            var generator = new ProductBusinessCodeGenerator();
+            for (String code : codes) generator.parseProductStateCode(code);
+        } catch (BusinessException invalid) {
+            reviewAction(row.get("action_event_id"), row.get("instance_id"), "连接器返回了无效的完整成品编码");
+            return;
+        }
+        var receipt = json.createObjectNode().put("crmBaseUrl", target);
+        receipt.set("crmSkuCodes", json.valueToTree(codes));
+        jdbc.update("""
+                update plm_mold_approval_action_outbox
+                   set crm_binding_receipt=?::jsonb,status='waiting_binding',last_error='等待核验 PLM SKU 绑定',
+                       next_attempt_at=now(),updated_at=now()
+                 where action_event_id=? and status='running'
+                """, receipt.toString(), row.get("action_event_id"));
+    }
+
+    private void checkSkuBindings(Map<String,Object> row, JsonNode payload, JsonNode receipt) {
+        long product = payload.path("connectorEvent").path("productLineId").asLong();
+        String target = crmTarget(receipt);
+        var codes = skuCodes(receipt);
+        boolean retryRequested = Boolean.TRUE.equals(row.get("retry_requested"));
+        if (retryRequested) bindingTasks.retryApprovalBindings(product, target, codes);
+        var progress = bindingTasks.approvalProgress(product, target, codes);
+        int changed = jdbc.update("""
+                update plm_mold_approval_action_outbox
+                   set status=?,last_error=?,retry_requested=false,updated_at=now(),
+                       next_attempt_at=now()+(? * interval '1 second')
+                 where action_event_id=? and status=? and retry_requested=?
+                """, progress.status(), progress.reason().isBlank() ? null : clip(progress.reason()),
+                "pending_review".equals(progress.status()) ? 60 : 15,
+                row.get("action_event_id"), row.get("status"), retryRequested);
+        if (changed == 1 && "pending_review".equals(progress.status()) && !"pending_review".equals(row.get("status"))) {
+            workflows.enqueueSyncError(number(row.get("instance_id")), number(row.get("action_event_id")),
+                    "开模审批 CRM SKU 绑定待核对：" + clip(progress.reason()));
+        }
+    }
+
+    private static List<String> skuCodes(JsonNode receipt) {
+        var codes = new LinkedHashSet<String>();
+        for (JsonNode value : receipt.path("crmSkuCodes")) {
+            if (!value.isTextual() || value.asText().isBlank()) return List.of();
+            codes.add(value.asText());
+        }
+        return List.copyOf(codes);
+    }
+
+    private static String crmTarget(JsonNode receipt) {
+        return receipt.path("crmBaseUrl").asText("").strip().replaceAll("/+$", "");
     }
 
     private void refreshActionDependencies(){

@@ -4,7 +4,8 @@ import { computed, defineComponent } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   getCrmSyncOptions: vi.fn(), getCrmDictionaries: vi.fn(), getCrmSyncStatus: vi.fn(),
-  findCrmProducts: vi.fn(), getCrmSkuCandidates: vi.fn(), submitCrmSync: vi.fn(), retryCrmSync: vi.fn()
+  findCrmProducts: vi.fn(), getCrmSkuCandidates: vi.fn(), submitCrmSync: vi.fn(), retryCrmSync: vi.fn(),
+  retryCrmSkuBinding: vi.fn()
 }))
 vi.mock('@/api/modules/crmCatalogSync', () => api)
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ token: 'verified-session' }) }))
@@ -41,6 +42,7 @@ function openLaunchDialog(mappingCodes: string[] = [], renderReceipts = false, l
           template: `<textarea v-if="type === 'textarea'" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)"/>
             <input v-else :value="modelValue" @input="$emit('update:modelValue', $event.target.value)"/>` },
         ElAlert: true,
+        ElTag: { template: '<span><slot/></span>' },
         ElPagination: true, ElEmpty: true, ElInputNumber: true,
         ElTable: !renderReceipts, ElTableColumn: !renderReceipts
       }
@@ -226,6 +228,41 @@ describe('CRM 商品同步', () => {
     } finally {
       wrapper.unmount()
       vi.useRealTimers()
+    }
+  })
+
+  it('shows connector binding status and retries a receipt that needs review', async () => {
+    const black = { bindingTaskId: 18, itemCode: 'NBA4030012201', crmSkuId: 'crm-230', localSkuId: null,
+      status: 'pending_review', reason: '同步台账的 CRM SKU ID 与主产品系列中的同码 SKU 不一致' }
+    const clear = { bindingTaskId: 19, itemCode: 'NBA4030012202', crmSkuId: 'crm-231', localSkuId: null,
+      status: 'waiting', reason: '等待 PLM 建立正式成品 SKU' }
+    const status = { jobs: [], receipts: [], modelSync: [], link: null, skuBindingTasks: [black, clear] }
+    api.getCrmSyncOptions.mockResolvedValue({
+      ...status, enabled: true, canWrite: true, canPublish: false, canUnpublish: false,
+      product: { id: 35, name: '亮甲 2.0', launched: false, onSale: true }, skus: [], mappings: [],
+    })
+    api.getCrmDictionaries.mockResolvedValue({ catalog: [], brands: [] })
+    api.getCrmSyncStatus.mockResolvedValue({
+      ...status, skuBindingTasks: [{ ...black, status: 'bound', reason: '', localSkuId: 230 }, clear],
+    })
+    api.retryCrmSkuBinding.mockResolvedValue({ bindingTaskId: 18 })
+    const wrapper = openLaunchDialog([], true, false)
+    try {
+      await wrapper.setProps({ contextId: 99, modelProjectName: '亮甲 2.0 · 0122' })
+      await flushPromises()
+      const table = wrapper.get('.el-table')
+      expect(table.text()).toContain(black.reason)
+      expect(table.text()).toContain('待核对')
+      expect(table.text()).toContain('待绑定')
+      const retries = table.findAll('button').filter(button => button.text() === '重新核验')
+      expect(retries).toHaveLength(1)
+      await retries[0]!.trigger('click')
+      await flushPromises()
+      expect(api.retryCrmSkuBinding).toHaveBeenCalledWith(99, 18)
+      expect(table.text()).toContain('已绑定')
+      expect(table.text()).not.toContain(black.reason)
+    } finally {
+      wrapper.unmount()
     }
   })
 

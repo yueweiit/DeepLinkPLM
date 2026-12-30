@@ -30,10 +30,19 @@ export interface CrmSyncJob {
   error?: string
   result?: { publication?: string; syncStatus?: string; errors?: string[]; sellabilityErrors?: string[] }
 }
+export interface CrmSkuBindingTask {
+  bindingTaskId: number
+  itemCode: string
+  crmSkuId: string | null
+  localSkuId: number | null
+  status: 'waiting' | 'running' | 'bound' | 'pending_review' | 'failed'
+  reason: string
+}
 export interface CrmSyncStatus {
   jobs: CrmSyncJob[]
   receipts: { externalSkuId: string; localSkuId?: number; mappingId?: number; crmSkuId: string; itemCode: string;
     moldStatus?: '1' | '2' | null; relatedCrmSkuIds?: string[] }[]
+  skuBindingTasks: CrmSkuBindingTask[]
   modelSync: { phoneId: number; name: string; state: string; error?: string }[]
   link: { crmProductId: string; seriesId: string; catalog: Record<string, unknown> } | null
 }
@@ -224,4 +233,7 @@ export async function submitCrmSync(id: number, input: CrmSyncInput): Promise<{ 
 }
 export async function retryCrmSync(id: number, job: number): Promise<{ jobId: number }> {
   return unwrapResponse(await request.post(base(id) + '/jobs/' + job + '/retry', {}))
+}
+export async function retryCrmSkuBinding(id: number, taskId: number): Promise<{ bindingTaskId: number }> {
+  return unwrapResponse(await request.post(`${base(id)}/sku-binding-tasks/${taskId}/retry`, {}))
 }

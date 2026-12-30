@@ -56,7 +56,40 @@ class CrmCatalogData {
     }
 
     List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility) {
-        return skus(line, projectId, phoneId, visibility, null);
+        return skus(line, projectId, phoneId, visibility, null, null);
+    }
+
+    List<Long> formalSkuIds(long line, String itemCode) {
+        String history = PhoneProductEvidence.historicalSkuSql("s");
+        return jdbc.queryForList("""
+                select s.product_id
+                  from plm_product s join plm_product p on p.product_id=s.parent_product_id
+                 where (case when p.product_type='product_line' then p.product_id else p.parent_product_id end)=?
+                   and s.finished_product_code=? and s.deleted_flag=0 and p.deleted_flag=0
+                   and (s.product_type='sku' or %s)
+                   and (s.status='released' or (s.status='archived' and %s))
+                 order by s.product_id
+                """.formatted(history, history), Long.class, line, itemCode);
+    }
+
+    Sku formalSku(Product line, long skuId, String itemCode) {
+        return skus(line, null, null, " and s.status in ('released','archived')", skuId, itemCode).stream()
+                .filter(sku -> sku.phoneId() != null).findFirst()
+                .orElseThrow(() -> invalid("PLM 正式 SKU 的产品、成品工序、手机码或颜色码需核对：" + itemCode));
+    }
+
+    Set<String> visibleProjectPhoneCodes(long line, long context, String visibility) {
+        return Set.copyOf(jdbc.queryForList("""
+                select distinct c.code_value
+                  from plm_product s
+                  join plm_phone_model_member m on m.id=s.phone_model_member_id
+                       and m.status='enabled' and m.deleted_flag=0
+                  join plm_code_item c on c.code_item_id=m.code_item_id and c.code_type='phone_model'
+                       and c.status='enabled' and c.deleted_flag=0
+                 where s.product_type='model_variant' and s.deleted_flag=0 and s.parent_product_id=?
+                   and (? or s.product_id=?)
+                   and coalesce(nullif(s.phone_model_code,''),c.code_value)=c.code_value
+                """ + visibility, String.class, line, context == line, context));
     }
 
     Map<Long, Sku> pairingSkus(Product line) {
@@ -110,12 +143,13 @@ class CrmCatalogData {
     }
 
     Sku connectorSku(Product line, long skuId, String expectedCode) {
-        return skus(line, null, null, " and s.status='released'", skuId).stream()
+        return skus(line, null, null, " and s.status='released'", skuId, null).stream()
                 .filter(sku -> sku.phoneId() != null && sku.itemCode().equals(expectedCode)).findFirst()
                 .orElseThrow(() -> invalid("PLM 正式普通 SKU 或成品码已变化，请核对后重放审批"));
     }
 
-    private List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility, Long skuId) {
+    private List<Sku> skus(Product line, Long projectId, Long phoneId, String visibility, Long skuId,
+                           String itemCode) {
         String history = PhoneProductEvidence.historicalSkuSql("s");
         var args = new ArrayList<Object>();
         args.add(line.id());
@@ -133,6 +167,10 @@ class CrmCatalogData {
         if (skuId != null) {
             selection += " and s.product_id=?";
             args.add(skuId);
+        }
+        if (itemCode != null) {
+            selection += " and s.finished_product_code=?";
+            args.add(itemCode);
         }
         var rows = jdbc.query("""
                 select s.product_id,s.parent_product_id,s.product_name,s.finished_product_code,s.product_code,

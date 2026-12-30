@@ -27,6 +27,11 @@ public class CrmCatalogController {
     @GetMapping("/status") public ResponseVO<?> status(@PathVariable long context, HttpServletRequest request) {
         return ok(service.status(context),request);
     }
+    @PostMapping("/sku-binding-tasks/{taskId}/retry")
+    public ResponseVO<?> retrySkuBinding(@PathVariable long context, @PathVariable long taskId,
+                                          HttpServletRequest request) {
+        return ok(service.retrySkuBinding(context, taskId), request);
+    }
     @GetMapping("/sku-pairing")
     public ResponseVO<?> pairingOptions(@PathVariable long context, HttpServletRequest request) {
         return ok(service.pairingOptions(context), request);

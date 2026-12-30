@@ -151,43 +151,7 @@ class CrmCatalogPostgresTest {
         admin.execute("create schema "+schema);
         try {
             var jdbc=new JdbcTemplate(new DriverManagerDataSource(url+"?currentSchema="+schema,"postgres",""));
-            jdbc.execute("""
-                    create table plm_product(
-                      product_id bigint primary key,parent_product_id bigint,product_type text,project_kind text,development_mode text,
-                      status text not null,deleted_flag integer not null default 0,master_data_status text not null default 'active',
-                      lock_status text,product_name text,product_code text,product_specific_code text,sales_status text,
-                      finished_product_code text,phone_model_member_id bigint,phone_model_code text,color_code text,color text
-                    );
-                    create table plm_product_development_state(product_id bigint primary key,data jsonb not null);
-                    create table plm_phone_model_member(id bigint primary key,code_item_id bigint,brand_id bigint,
-                      model_name text,deleted_flag integer not null default 0,status text default 'enabled');
-                    create table plm_phone_brand(id bigint primary key,name text,deleted_flag integer not null default 0,status text default 'enabled');
-                    create table plm_code_item(code_item_id bigint primary key,code_type text,code_value text,
-                      status text default 'enabled',deleted_flag integer not null default 0);
-                    create table plm_finished_product_mapping(mapping_id bigint primary key,product_line_id bigint,
-                      mapping_code text,hole_type text,reference_phone_model_id bigint,reference_phone_model_code text,color_code text,status text);
-                    create table plm_finished_product_mapping_sku(mapping_id bigint,product_id bigint,phone_model_id bigint);
-                    create table plm_finished_product_mapping_mold_basis(mapping_id bigint,entity_id bigint,mold_set_id bigint,
-                      mapping_code_id bigint,phone_model_id bigint,mapping_code text,material_code text);
-                    create table plm_mold_entity_identity(entity_id bigint,mold_set_id bigint,status text,structure_description text);
-                    create table plm_mold_entity_code_mapping(mapping_code_id bigint,entity_id bigint,phone_model_id bigint,status text,mapping_code text);
-                    create table plm_collaboration_mold_set(mold_set_id bigint primary key,item_id bigint,set_name text,
-                      master_data_status text default 'active',deleted_flag integer default 0,actual_mexico_arrival_date date);
-                    create table plm_collaboration_item(item_id bigint primary key,product_line_id bigint,master_data_status text default 'active',deleted_flag int default 0);
-                    create table plm_collaboration_item_project(item_id bigint,project_id bigint);
-                    create table plm_collaboration_phone_set_compatibility(item_id bigint,mold_set_id bigint,phone_model_id bigint,pc_confirmed boolean,tpu_confirmed boolean);
-                    create table plm_mold_share_confirmation(confirmation_id bigint primary key,product_line_id bigint,phone_model_id bigint,mold_set_id bigint);
-                    create table plm_mold_application(product_line_id bigint,phone_model_id bigint,mold_set_id bigint,project_id bigint,deleted_flag int default 0);
-                    """);
-            for (String name : List.of("V20261201_1200__crm_catalog_sync.sql",
-                    "V20261201_2200__crm_catalog_legacy_receipt.sql",
-                    "V20261215_1200__dingtalk_connector_sync_identity.sql",
-                    "V20261221_1100__crm_catalog_sku_pairing.sql")) {
-                var migration=new ClassPathResource("db/migration/"+name);
-                try (var stream=migration.getInputStream()) {
-                    jdbc.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-                }
-            }
+            prepareCatalogSchema(jdbc);
             jdbc.execute("""
                     insert into plm_phone_brand(id,name) values(1,'Apple');
                     insert into plm_code_item(code_item_id,code_type,code_value) values(101,'phone_model','0121'),(102,'phone_model','0122');
@@ -249,7 +213,7 @@ class CrmCatalogPostgresTest {
             when(access.visibleSqlClause("product","s.product_id")).thenReturn("true");
             var bindingWorkflow = new CrmCatalogWorkflow(bindingCrm,store,data,json,new CrmSkuWriteCoordinator(jdbc),
                     new com.yuewei.plm.module.moldapplication.DingTalkExternalSyncCoordinator(jdbc,json));
-            var service = new CrmCatalogService(bindingCrm,data,store,bindingWorkflow,access,json);
+            var service = new CrmCatalogService(bindingCrm,data,store,bindingWorkflow,access,json,mock(CrmSkuBindingTasks.class));
             var bindingInput = json.createObjectNode().put("action","UPDATE").put("requestId","bind-test")
                     .put("existingCrmProductId","crm-product");
             assertThat(data.skus(data.product(35),99L,null,"")).isEmpty();
@@ -424,4 +388,44 @@ class CrmCatalogPostgresTest {
             admin.execute("drop schema "+schema+" cascade");
         }
     }
+    static void prepareCatalogSchema(JdbcTemplate jdbc) throws java.io.IOException {
+        jdbc.execute("""
+                create table plm_product(
+                  product_id bigint primary key,parent_product_id bigint,product_type text,project_kind text,development_mode text,
+                  status text not null,deleted_flag integer not null default 0,master_data_status text not null default 'active',
+                  lock_status text,product_name text,product_code text,product_specific_code text,sales_status text,
+                  finished_product_code text,phone_model_member_id bigint,phone_model_code text,color_code text,color text
+                );
+                create table plm_product_development_state(product_id bigint primary key,data jsonb not null);
+                create table plm_phone_model_member(id bigint primary key,code_item_id bigint,brand_id bigint,
+                  model_name text,deleted_flag integer not null default 0,status text default 'enabled');
+                create table plm_phone_brand(id bigint primary key,name text,deleted_flag integer not null default 0,status text default 'enabled');
+                create table plm_code_item(code_item_id bigint primary key,code_type text,code_value text,
+                  status text default 'enabled',deleted_flag integer not null default 0);
+                create table plm_finished_product_mapping(mapping_id bigint primary key,product_line_id bigint,
+                  mapping_code text,hole_type text,reference_phone_model_id bigint,reference_phone_model_code text,color_code text,status text);
+                create table plm_finished_product_mapping_sku(mapping_id bigint,product_id bigint,phone_model_id bigint);
+                create table plm_finished_product_mapping_mold_basis(mapping_id bigint,entity_id bigint,mold_set_id bigint,
+                  mapping_code_id bigint,phone_model_id bigint,mapping_code text,material_code text);
+                create table plm_mold_entity_identity(entity_id bigint,mold_set_id bigint,status text,structure_description text);
+                create table plm_mold_entity_code_mapping(mapping_code_id bigint,entity_id bigint,phone_model_id bigint,status text,mapping_code text);
+                create table plm_collaboration_mold_set(mold_set_id bigint primary key,item_id bigint,set_name text,
+                  master_data_status text default 'active',deleted_flag integer default 0,actual_mexico_arrival_date date);
+                create table plm_collaboration_item(item_id bigint primary key,product_line_id bigint,master_data_status text default 'active',deleted_flag int default 0);
+                create table plm_collaboration_item_project(item_id bigint,project_id bigint);
+                create table plm_collaboration_phone_set_compatibility(item_id bigint,mold_set_id bigint,phone_model_id bigint,pc_confirmed boolean,tpu_confirmed boolean);
+                create table plm_mold_share_confirmation(confirmation_id bigint primary key,product_line_id bigint,phone_model_id bigint,mold_set_id bigint);
+                create table plm_mold_application(product_line_id bigint,phone_model_id bigint,mold_set_id bigint,project_id bigint,deleted_flag int default 0);
+                """);
+        for (String name : List.of("V20261201_1200__crm_catalog_sync.sql",
+                "V20261201_2200__crm_catalog_legacy_receipt.sql",
+                "V20261215_1200__dingtalk_connector_sync_identity.sql",
+                "V20261221_1100__crm_catalog_sku_pairing.sql")) {
+            var migration=new ClassPathResource("db/migration/"+name);
+            try (var stream=migration.getInputStream()) {
+                jdbc.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
 }

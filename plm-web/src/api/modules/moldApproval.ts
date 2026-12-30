@@ -2,7 +2,7 @@ import request,{unwrapResponse} from '../request'
 
 export type MoldApprovalSource='model'|'research'
 export type MoldApprovalAction='PLM_CODE_FORMALIZE'|'ERP_MATERIAL_SYNC'|'CRM_SKU_SYNC'|'CRM_MARK_MOLDED'
-export type MoldApprovalActionStatus='pending'|'running'|'completed'|'retry'|'pending_review'|'waiting_dependency'
+export type MoldApprovalActionStatus='pending'|'running'|'completed'|'retry'|'pending_review'|'waiting_dependency'|'waiting_binding'
 export interface MoldApprovalActionRecord {actionEventId:number;stepNo:number;actionCode:MoldApprovalAction;status:MoldApprovalActionStatus;lastError:string|null;attemptCount:number;updatedAt:string;waitingDependencyCount:number}
 export type MoldApprovalNodeType='approval'|'cc'|'condition'|'action'
 export interface MoldApprovalBranch {value:'China'|'Mexico';label:string;nodes:MoldApprovalNode[]}

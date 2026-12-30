@@ -327,6 +327,31 @@ class CrmCatalogWorkflowTest {
         verify(store).complete(job,done,true);
     }
 
+    @Test void approvalWithoutSkuSyncUsesAnExistingReceiptAndRequiresItWhenMissing() {
+        var sku = sku(230,22,"1122","01");
+        var job = job("APPROVAL_MOLD_STATUS", """
+                {"skuCodes":["NBA4030112201"]}
+                """);
+        when(store.receipts(35)).thenReturn(List.of());
+        assertThatThrownBy(() -> workflow.run(job)).hasMessageContaining("缺少").hasMessageContaining(sku.itemCode());
+        verify(crm, never()).sync(any());
+
+        when(store.receipts(35)).thenReturn(List.of(Map.of("externalSkuId","230","localSkuId",230L,
+                "crmSkuId","crm-230","itemCode",sku.itemCode(),"moldStatus","2")));
+        when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
+        var updated = result("PUBLISHED","SYNCED",sku);
+        ((ObjectNode)updated.path("skus").get(0)).put("moldStatus","1");
+        when(crm.sync(any())).thenReturn(updated);
+
+        workflow.run(job);
+
+        verify(crm).sync(argThat(value -> value instanceof JsonNode request
+                && "230".equals(request.at("/skus/0/externalSkuId").asText())
+                && "1".equals(request.at("/skus/0/moldStatus").asText())));
+        verify(crm, never()).bindSkus(any());
+        verify(store).complete(job,updated,true);
+    }
+
     @Test void ambiguousOrConflictingDingTalkSkusDoNotBindOrCreate() {
         var sku = sku(230,22,"1122","01");
         when(data.skus(product,null,null,"")).thenReturn(List.of(sku));
@@ -383,13 +408,55 @@ class CrmCatalogWorkflowTest {
                   "phoneModelId":"phone-2","modelCode":"1122","productSeriesId":"series",
                   "organizationId":"org","colorShortCode":"01","colorCode":"01"}]}
                 """));
-        when(data.skus(product,null,null," and s.status='released'")).thenReturn(List.of(sku));
+        when(data.formalSkuIds(35,sku.itemCode())).thenReturn(List.of(230L));
+        when(data.formalSku(product,230,sku.itemCode())).thenReturn(sku);
+        when(data.lockPairingSkus(product,List.of(230L))).thenReturn(Map.of(230L,sku));
+        when(crm.bindSkus(any())).thenReturn(read("""
+                {"productSeriesId":"series","mappings":[{"externalSkuId":"230","crmSkuId":"crm-230"}]}
+                """));
 
-        var result=connector.reconcileExternal(35,sku.itemCode(),"BA","1122","01",
-                "亮甲 2.0","Samsung","SM A17 5G","黑色","https://crm.example",true);
+        var identity = bindingIdentity(sku.itemCode());
+        assertThatThrownBy(() -> connector.bindCompletedReceipt(35,sku.itemCode(),identity,"https://crm.example","crm-other"))
+                .hasMessageContaining("CRM SKU ID");
+        verify(store,never()).rememberExternalReceipt(anyLong(),anyLong(),anyString(),anyString());
+        verify(crm,never()).bindSkus(any());
 
-        assertThat(result).containsEntry("status","existing").containsEntry("skuId","crm-230");
+        when(crm.result(35)).thenReturn(read("""
+                {"productId":"crm-product","productSeriesId":"series",
+                 "skus":[{"externalSkuId":"230","skuId":"crm-other","itemCode":"NBA4030112202"}]}
+                """));
+        assertThatThrownBy(() -> connector.bindCompletedReceipt(35,sku.itemCode(),identity,"https://crm.example","crm-230"))
+                .hasMessageContaining("已关联其他 CRM SKU");
+        verify(crm,never()).bindSkus(any());
+
+        when(crm.result(35)).thenReturn(result("PUBLISHED","SYNCED"));
+        var result=connector.bindCompletedReceipt(35,sku.itemCode(),identity,"https://crm.example","crm-230");
+
+        assertThat(result).containsEntry("status","existing").containsEntry("skuId","crm-230").containsEntry("localSkuId",230L);
         verify(store).rememberExternalReceipt(35,230,sku.itemCode(),"crm-230");
+        verify(crm).bindSkus(Map.of("externalSystem","PLM","externalProductId","35","mappings",
+                List.of(Map.of("externalSkuId","230","crmSkuId","crm-230"))));
+    }
+
+    @Test void connectorReceiptWaitsForFormalSkuAndRejectsMissingReceiptIdAndDuplicateLocalCodes() {
+        var connector = new DingTalkCrmSkuDelivery(crm,data,store,writes);
+        when(crm.configured()).thenReturn(true);
+        String code = "NBA4030112201";
+        var identity = bindingIdentity(code);
+        assertThatThrownBy(() -> connector.bindCompletedReceipt(35,code,identity,"https://crm.example",null))
+                .hasMessageContaining("SKU ID");
+        assertThat(connector.bindCompletedReceipt(35,code,identity,"https://crm.example","crm-230"))
+                .containsEntry("status","waiting").containsEntry("reason","等待 PLM 建立正式成品 SKU");
+        when(data.formalSkuIds(35,code)).thenReturn(List.of(230L,231L));
+        assertThatThrownBy(() -> connector.bindCompletedReceipt(35,code,identity,"https://crm.example","crm-230"))
+                .hasMessageContaining("多个同码正式成品");
+        verify(crm,never()).result(35);
+        verify(crm,never()).bindSkus(any());
+    }
+
+    private ObjectNode bindingIdentity(String code) {
+        return json.createObjectNode().put("itemCode",code).put("productSpecificCode","BA")
+                .put("phoneModelCode","1122").put("colorCode","01");
     }
 
     @Test void connectorReceiptDoesNotBindWhenItsCrmSiteDiffersFromPlm() {
@@ -766,7 +833,7 @@ class CrmCatalogWorkflowTest {
         when(access.actorId()).thenReturn(18L);
         when(data.productId(35)).thenReturn(35L);
         when(crm.ready()).thenReturn(true);
-        return new CrmCatalogService(crm,data,store,workflow,access,json);
+        return new CrmCatalogService(crm,data,store,workflow,access,json,mock(CrmSkuBindingTasks.class));
     }
 
     private ObjectNode result(String publication,String sync,CrmCatalogData.Sku... skus) {
