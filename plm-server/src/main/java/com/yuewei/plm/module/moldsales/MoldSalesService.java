@@ -176,21 +176,17 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
     }
     private Map<String,Object> currentJob(){
         if(("archive".equals(job.get("kind"))||"historyReview".equals(job.get("kind")))&&job.containsKey("status"))return job;
-        recoverStaleSyncJob();var rows=jdbc.queryForList("""
-            select job_id::text as id,job_status as status,job_kind as kind,job_message as message,
+        var rows=jdbc.queryForList("""
+            select job_id::text as id,
+                   case when job_status='running' and job_started_at<now()-(? * interval '1 millisecond')
+                        then 'failed' else job_status end as status,
+                   job_kind as kind,
+                   case when job_status='running' and job_started_at<now()-(? * interval '1 millisecond')
+                        then '上次 CRM 更新任务中断，原数据保留' else job_message end as message,
                    job_result::text as result,last_successful_sync_at::text as "lastSuccessfulSyncAt"
               from plm_mold_sales_sync_control where control_key=?
-            """,CRM_SYNC_CONTROL_KEY);
+            """,SYNC_JOB_LEASE.toMillis(),SYNC_JOB_LEASE.toMillis(),CRM_SYNC_CONTROL_KEY);
         return rows.isEmpty()?Map.of("status","idle"):syncJob(rows.get(0));
-    }
-    private void recoverStaleSyncJob(){
-        jdbc.update("""
-            update plm_mold_sales_sync_control set job_status='failed',job_started_at=null,
-                   job_message='上次 CRM 更新任务中断，原数据保留',job_result=null,
-                   next_auto_attempt_at=now()+(? * interval '1 millisecond'),updated_at=now()
-             where control_key=? and job_status='running'
-               and job_started_at<now()-(? * interval '1 millisecond')
-            """,AUTO_SYNC_RETRY_DELAY.toMillis(),CRM_SYNC_CONTROL_KEY,SYNC_JOB_LEASE.toMillis());
     }
     private Map<String,Object> syncJob(Map<String,Object> state){
         var result=new LinkedHashMap<String,Object>();result.put("status",state.get("status"));
