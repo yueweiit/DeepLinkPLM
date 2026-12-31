@@ -78,6 +78,8 @@ class MoldSalesAnalyticsServiceTest {
         var colors = (List<Map<String, Object>>) result.get("colors");
         @SuppressWarnings("unchecked")
         var models = (List<Map<String, Object>>) result.get("models");
+        var optionSql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(jdbc, org.mockito.Mockito.times(2)).queryForList(optionSql.capture());
         assertThat(products).singleElement().satisfies(product -> assertThat(product)
             .containsEntry("source", "partner").containsEntry("productKey", "partner:45"));
         assertThat(colors).singleElement().satisfies(color -> assertThat(color)
@@ -85,6 +87,8 @@ class MoldSalesAnalyticsServiceTest {
         assertThat(models).hasSize(2).anySatisfy(model -> assertThat(model)
             .containsEntry("modelCode", "1801").containsEntry("modelName", "Apple iPhone 18 Pro")
             .containsEntry("aliases", List.of("Apple iPhone 18 Pro", "iPhone 18 Pro", "iPhone 18P")));
+        assertThat(optionSql.getAllValues().get(1)).contains("to_jsonb(m)->>'deleted_flag'", "to_jsonb(b)->>'deleted_flag'")
+            .doesNotContain("m.deleted_flag", "b.deleted_flag");
     }
 
     @Test

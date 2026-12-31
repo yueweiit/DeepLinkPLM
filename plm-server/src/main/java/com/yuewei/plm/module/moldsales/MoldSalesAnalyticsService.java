@@ -100,8 +100,10 @@ public class MoldSalesAnalyticsService {
                    b.name as "brandName",
                    model_alias.alias as "modelAlias"
             from plm_code_item c
-            left join plm_phone_model_member m on m.code_item_id=c.code_item_id and m.deleted_flag=0
-            left join plm_phone_brand b on b.id=m.brand_id and b.deleted_flag=0
+            left join plm_phone_model_member m on m.code_item_id=c.code_item_id
+                and coalesce((to_jsonb(m)->>'deleted_flag')::int,0)=0
+            left join plm_phone_brand b on b.id=m.brand_id
+                and coalesce((to_jsonb(b)->>'deleted_flag')::int,0)=0
             left join lateral unnest(coalesce(m.aliases, array[]::text[])) as model_alias(alias) on true
             where c.code_type='phone_model' and c.deleted_flag=0 and c.code_value ~ '^[0-9]{4}$'
             order by c.code_value, m.model_name, model_alias.alias

@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -51,6 +52,9 @@ public class PlmAiAssistantService {
     private record KnowledgeContext(String text, List<Map<String, Object>> evidence) {}
 
     private static final Pattern SALES_WORDS = Pattern.compile("销量|卖得|卖了|卖的怎么样|卖得怎么样|卖得好吗|卖得好不好|好不好卖|销售情况|销售表现|销售如何|销量如何|销售|订单量|排行|排名|多少.*件|哪个.*(?:卖|销量|销售)|(?:颜色|型号|机型|产品).*(?:卖|销量|销售|多少|排行|表现|好卖|最好|最差|趋势|占比|热销|畅销|热卖)|(?:卖|销量|销售|多少|表现|好卖|最好|最差|趋势|占比|热销|畅销|热卖).*(?:颜色|型号|机型|产品)|合作.*(?:卖|销量|销售|表现)|自有.*(?:卖|销量|销售|表现)");
+    private static final Pattern MODEL_CODE_REFERENCE = Pattern.compile("(?:型号|机型)\\s*(?:代码|编码|编号)\\s*[:：]?\\s*([0-9]{4})");
+    private static final Pattern SHORT_MODEL_VERSION = Pattern.compile("(?<![0-9])([0-9]{1,2})(?![0-9])");
+    private static final ObjectMapper HISTORY_JSON = new ObjectMapper();
     private static final String DEFAULT_PROMPT = "你是 PLM 产品研发协同平台的 AI 助手。回答要清楚、简洁，涉及销量时只依据系统提供的统计结果，不推测缺失的产品、型号、颜色或订单身份。用户要求普通聊天时正常对话。";
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -230,8 +234,9 @@ public class PlmAiAssistantService {
             var evidence = new ArrayList<Map<String, Object>>();
             String answer;
             boolean salesQuestion = looksLikeSalesQuestion(question);
-            boolean hasPreviousSales = hasSalesAnalyticsHistory(orderedHistory);
-            Map<String, Object> salesOptions = config.enableSalesAnalytics() && (salesQuestion || hasPreviousSales)
+            boolean hasSalesContext = hasSalesContext(orderedHistory);
+            Map<String, Object> salesOptions = config.enableSalesAnalytics()
+                && (salesQuestion || shouldInspectSalesFollowUp(question, orderedHistory, hasSalesContext))
                 ? analytics.options() : null;
             if (config.enableSalesAnalytics() && (salesQuestion || isSalesFollowUp(question, orderedHistory, salesOptions))) {
                 capability = "sales_analytics";
@@ -241,13 +246,15 @@ public class PlmAiAssistantService {
                 MoldSalesAnalyticsService.Query query = parseSalesPlan(planReply.content());
                 query = applyKnownModel(query, question, orderedHistory, salesOptions);
                 query = applyColorFollowUp(query, question, orderedHistory);
+                query = applySalesFollowUpContext(query, question, orderedHistory, salesOptions);
                 var result = analytics.query(query);
                 @SuppressWarnings("unchecked") List<Map<String, Object>> statisticsRows = (List<Map<String, Object>>) result.get("rows");
                 BigDecimal totalQuantity = statisticsRows.stream().map(row -> number(row.get("quantity"), 0)).reduce(BigDecimal.ZERO, BigDecimal::add);
                 String dataContext = "已按用户权限执行的 PLM 销量统计结果。查询条件、全量精确合计和排序靠前的明细如下。明细最多展示前 40 行，精确合计覆盖全部结果。\n"
                     + json.writeValueAsString(Map.of("query", query, "rowCount", statisticsRows.size(), "totalQuantity", totalQuantity,
+                        "requestedModels", selectedModelDetails(query.modelCodes(), salesOptions),
                         "topRows", statisticsRows.stream().limit(40).toList()));
-                String analysisPrompt = systemPrompt(config, null) + "\n\n销量分析规则：总件数必须使用 totalQuantity，不能把 topRows 的数量相加当作总数。用户问颜色整体表现时，说明颜色名称、件数和统计范围。用户要求与全部颜色比较时，按各颜色结果比较。没有对照数据时明确说明。结论简洁，使用规范 Markdown 标题、列表和表格，不输出原始 Markdown 标记作为普通文本。\n\n" + dataContext;
+                String analysisPrompt = systemPrompt(config, null) + "\n\n销量分析规则：回答当前问题，只依据本轮查询结果。续问也要先按上下文重新查询，不要求用户重复说明或再次提醒查询。总件数必须使用 totalQuantity，不能把 topRows 的数量相加当作总数。用户问颜色整体表现时，说明颜色名称、件数和统计范围。用户要求与全部颜色比较时，按各颜色结果比较。零结果时说明本轮实际使用的筛选条件和没有匹配记录，不要把数字单独猜成颜色或型号。如果按上下文补全了短型号问法，明确说明对应的型号名称和编码。结论简洁，使用规范 Markdown 标题、列表和表格，不输出原始 Markdown 标记作为普通文本。\n\n" + dataContext;
                 var reply = complete(config, analysisPrompt, orderedHistory);
                 answer = reply.content(); inputTokens += reply.inputTokens(); outputTokens += reply.outputTokens();
                 evidence.add(Map.of("type", "sales_statistics", "source", query.source(), "startDate", text(query.startDate()), "endDate", text(query.endDate()), "groupBy", query.groupBy(), "rowCount", statisticsRows.size(), "totalQuantity", totalQuantity, "query", query));
@@ -354,21 +361,58 @@ public class PlmAiAssistantService {
                                                      List<Map<String, Object>> history,
                                                      Map<String, Object> options) {
         MoldSalesAnalyticsService.Query previous = previousSalesQuery(history);
-        List<String> modelCodes = modelCodesInQuestion(question, options);
+        List<String> modelCodes = modelCodesInQuestion(question, options, history);
         if (modelCodes.isEmpty()) return planned;
 
         String lower = question.toLowerCase(Locale.ROOT);
         boolean sourceWasSpecified = lower.contains("合作") || lower.contains("自有")
             || lower.contains("全部来源") || lower.contains("所有来源");
         MoldSalesAnalyticsService.Query basis = previous == null ? planned : previous;
+        List<String> colorKeys = hasColorReference(question, options) ? planned.colorKeys()
+            : previous == null ? List.of() : basis.colorKeys();
         return new MoldSalesAnalyticsService.Query(
             planned.startDate().isBlank() ? basis.startDate() : planned.startDate(),
             planned.endDate().isBlank() ? basis.endDate() : planned.endDate(),
             previous != null && !sourceWasSpecified ? previous.source() : planned.source(),
             planned.productKeys().isEmpty() ? basis.productKeys() : planned.productKeys(),
             modelCodes,
-            planned.colorKeys().isEmpty() ? basis.colorKeys() : planned.colorKeys(),
+            colorKeys,
             List.of("model"));
+    }
+
+    MoldSalesAnalyticsService.Query applySalesFollowUpContext(MoldSalesAnalyticsService.Query planned, String question,
+                                                                List<Map<String, Object>> history,
+                                                                Map<String, Object> options) {
+        MoldSalesAnalyticsService.Query previous = previousSalesQuery(history);
+        if (previous == null) return planned;
+
+        List<String> dimensions = requestedDimensions(question);
+        List<String> modelCodes = modelCodesInQuestion(question, options, history);
+        String pendingQuestion = "";
+        if (dimensions.isEmpty() && isStatsRetryQuestion(question)) {
+            pendingQuestion = latestPendingDimensionQuestion(history, question);
+            dimensions = requestedDimensions(pendingQuestion);
+        }
+        if (dimensions.isEmpty() && !isStatsRetryQuestion(question) && modelCodes.isEmpty()) return planned;
+
+        boolean sourceWasSpecified = containsAny(question, "合作", "自有", "全部来源", "所有来源");
+        boolean explicitDates = containsAny(question, "本月", "上个月", "上月", "本周", "上周", "今年", "去年", "最近", "近")
+            || question.matches(".*20[0-9]{2}.*");
+        boolean clearProducts = containsAny(question, "所有产品", "全部产品", "全部產品", "所有產品", "哪些产品", "哪几个产品", "什么产品", "哪些產品", "哪幾個產品", "什麼產品");
+        boolean clearModels = containsAny(question, "所有型号", "全部型号", "所有机型", "全部机型", "所有型号的", "全部型号的");
+        boolean clearColors = containsAny(question, "所有颜色", "全部颜色", "各个颜色", "其他颜色", "其它颜色", "别的颜色");
+        boolean hasColorReference = hasColorReference(question, options);
+        List<String> groupBy = dimensions.isEmpty() && !modelCodes.isEmpty() ? List.of("model")
+            : dimensions.isEmpty() ? previous.groupBy() : dimensions;
+
+        return new MoldSalesAnalyticsService.Query(
+            explicitDates && !planned.startDate().isBlank() ? planned.startDate() : previous.startDate(),
+            explicitDates && !planned.endDate().isBlank() ? planned.endDate() : previous.endDate(),
+            sourceWasSpecified ? planned.source() : previous.source(),
+            clearProducts ? List.of() : previous.productKeys(),
+            clearModels ? List.of() : modelCodes.isEmpty() ? previous.modelCodes() : modelCodes,
+            clearColors ? List.of() : hasColorReference ? planned.colorKeys() : previous.colorKeys(),
+            groupBy);
     }
 
     MoldSalesAnalyticsService.Query parseSalesPlan(String content) {
@@ -439,33 +483,99 @@ public class PlmAiAssistantService {
     }
 
     static boolean isSalesFollowUp(String question, List<Map<String, Object>> history, Map<String, Object> options) {
-        return hasSalesAnalyticsHistory(history)
-            && (isAllResultsFollowUp(question) || !modelCodesInQuestion(question, options).isEmpty());
+        return hasSalesContext(history)
+            && (isAllResultsFollowUp(question) || isStatsRetryQuestion(question)
+                || !requestedDimensions(question).isEmpty()
+                || isModelSalesFollowUp(question, options, history));
     }
 
     static boolean looksLikeSalesQuestion(String question) {
         return SALES_WORDS.matcher(question).find();
     }
 
-    private static boolean hasSalesAnalyticsHistory(List<Map<String, Object>> history) {
-        return history.stream().anyMatch(message -> "assistant".equals(text(message.get("role")))
-            && "sales_analytics".equals(text(message.get("capability"))));
+    private static boolean hasSalesContext(List<Map<String, Object>> history) {
+        return history.stream().anyMatch(message -> ("assistant".equals(text(message.get("role")))
+                && "sales_analytics".equals(text(message.get("capability"))))
+            || ("user".equals(text(message.get("role"))) && looksLikeSalesQuestion(text(message.get("content")))));
     }
 
-    private static List<String> modelCodesInQuestion(String question, Map<String, Object> options) {
-        Object rawModels = options == null ? null : options.get("models");
-        if (!(rawModels instanceof List<?> models) || question == null || question.isBlank()) return List.of();
+    private static boolean isModelSalesFollowUp(String question, Map<String, Object> options,
+                                                List<Map<String, Object>> history) {
+        List<String> modelCodes = modelCodesInQuestion(question, options, history);
+        if (modelCodes.isEmpty()) return false;
+        if (looksLikeSalesQuestion(question) || containsAny(question, "呢", "怎么样", "如何", "好不好", "多少", "表现",
+            "只要", "就要", "型号代码", "型号编码", "机型代码", "机型编码")) return true;
+        String normalizedQuestion = normalizeModelText(question);
+        return modelOptions(options).stream().filter(model -> modelCodes.contains(text(model.get("modelCode"))))
+            .flatMap(model -> modelAliases(model).stream())
+            .map(PlmAiAssistantService::normalizeModelText).anyMatch(normalizedQuestion::equals);
+    }
+
+    private static boolean shouldInspectSalesFollowUp(String question, List<Map<String, Object>> history,
+                                                       boolean hasSalesContext) {
+        if (!hasSalesContext) return false;
+        if (isAllResultsFollowUp(question) || isStatsRetryQuestion(question) || !requestedDimensions(question).isEmpty()
+            || MODEL_CODE_REFERENCE.matcher(text(question)).find()) return true;
+        String trimmed = text(question).trim();
+        if (trimmed.matches("(?is).*[a-z].*[0-9].*|.*[0-9].*[a-z].*")) return true;
+        return !previousModelCodes(history).isEmpty() && trimmed.matches("^(?:那|那麼|那么)?[0-9]{1,2}(?:的)?(?:呢)?[？?。]?$");
+    }
+
+    private static List<String> modelCodesInQuestion(String question, Map<String, Object> options,
+                                                      List<Map<String, Object>> history) {
+        List<String> exactNames = modelCodesByName(question, options);
+        if (!exactNames.isEmpty()) return exactNames;
+
+        var explicitCodes = new LinkedHashSet<String>();
+        var codeMatcher = MODEL_CODE_REFERENCE.matcher(text(question));
+        while (codeMatcher.find()) {
+            String code = codeMatcher.group(1);
+            if (modelOptionHasCode(options, code)) explicitCodes.add(code);
+        }
+        if (!explicitCodes.isEmpty()) return List.copyOf(explicitCodes);
+        List<String> familyCodes = modelCodesByExplicitFamilyVersion(question, options);
+        return familyCodes.isEmpty() ? modelCodesByContextVersion(question, options, history) : familyCodes;
+    }
+
+    private static List<String> modelCodesByExplicitFamilyVersion(String question, Map<String, Object> options) {
+        String normalizedQuestion = normalizeModelText(question);
+        var matches = new LinkedHashSet<String>();
+        for (Map<String, Object> model : modelOptions(options)) {
+            String code = text(model.get("modelCode"));
+            for (String alias : modelAliases(model)) {
+                Matcher aliasVersion = SHORT_MODEL_VERSION.matcher(alias);
+                if (!aliasVersion.find()) continue;
+                String version = aliasVersion.group(1);
+                String[] prefixWords = alias.substring(0, aliasVersion.start()).trim().split("\\s+");
+                for (int firstWord = 0; firstWord < prefixWords.length; firstWord++) {
+                    String prefix = normalizeModelText(String.join(" ", java.util.Arrays.copyOfRange(prefixWords, firstWord, prefixWords.length)));
+                    if (prefix.length() >= 4 && normalizedQuestion.contains(prefix + version)) {
+                        matches.add(code);
+                        break;
+                    }
+                }
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    private static List<Map<String, String>> selectedModelDetails(List<String> modelCodes, Map<String, Object> options) {
+        return modelOptions(options).stream()
+            .filter(model -> modelCodes.contains(text(model.get("modelCode"))))
+            .map(model -> Map.of("modelCode", text(model.get("modelCode")), "modelName", text(model.get("modelName"))))
+            .toList();
+    }
+
+    private static List<String> modelCodesByName(String question, Map<String, Object> options) {
+        List<Map<String, Object>> models = modelOptions(options);
+        if (models.isEmpty() || question == null || question.isBlank()) return List.of();
         String normalizedQuestion = normalizeModelText(question);
         int longestMatch = 0;
         var matchedCodes = new LinkedHashSet<String>();
-        for (Object rawModel : models) {
-            if (!(rawModel instanceof Map<?, ?> model)) continue;
+        for (Map<String, Object> model : models) {
             String modelCode = text(model.get("modelCode"));
             if (!modelCode.matches("[0-9]{4}")) continue;
-            var aliases = new LinkedHashSet<String>();
-            aliases.add(text(model.get("modelName")));
-            aliases.addAll(stringValues(model.get("aliases")));
-            for (String alias : aliases) {
+            for (String alias : modelAliases(model)) {
                 String normalizedAlias = normalizeModelText(alias);
                 if (normalizedAlias.length() < 3 || !normalizedQuestion.contains(normalizedAlias)) continue;
                 if (normalizedAlias.length() > longestMatch) {
@@ -476,6 +586,141 @@ public class PlmAiAssistantService {
             }
         }
         return List.copyOf(matchedCodes);
+    }
+
+    private static List<Map<String, Object>> modelOptions(Map<String, Object> options) {
+        Object rawModels = options == null ? null : options.get("models");
+        if (!(rawModels instanceof List<?> models)) return List.of();
+        var result = new ArrayList<Map<String, Object>>();
+        for (Object rawModel : models) {
+            if (!(rawModel instanceof Map<?, ?> model)) continue;
+            var normalized = new LinkedHashMap<String, Object>();
+            model.forEach((key, value) -> normalized.put(Objects.toString(key, ""), value));
+            result.add(normalized);
+        }
+        return result;
+    }
+
+    private static List<String> modelAliases(Map<String, Object> model) {
+        var aliases = new LinkedHashSet<String>();
+        aliases.add(text(model.get("modelName")));
+        aliases.addAll(stringValues(model.get("aliases")));
+        return aliases.stream().filter(alias -> !alias.isBlank()).toList();
+    }
+
+    private static boolean modelOptionHasCode(Map<String, Object> options, String requestedCode) {
+        return modelOptions(options).stream().anyMatch(model -> requestedCode.equals(text(model.get("modelCode"))));
+    }
+
+    private static List<String> modelCodesByContextVersion(String question, Map<String, Object> options,
+                                                            List<Map<String, Object>> history) {
+        Matcher requestedVersionMatcher = SHORT_MODEL_VERSION.matcher(text(question));
+        if (!requestedVersionMatcher.find()) return List.of();
+        String requestedVersion = requestedVersionMatcher.group(1);
+        if (requestedVersionMatcher.find()) return List.of();
+
+        List<String> referenceCodes = previousModelCodes(history);
+        if (referenceCodes.isEmpty()) {
+            for (int index = history.size() - 1; index >= 0; index--) {
+                var message = history.get(index);
+                if (!"user".equals(text(message.get("role"))) || text(message.get("content")).equals(question)) continue;
+                referenceCodes = modelCodesByName(text(message.get("content")), options);
+                if (!referenceCodes.isEmpty()) break;
+            }
+        }
+        if (referenceCodes.isEmpty()) return List.of();
+
+        var familyPrefixes = new LinkedHashSet<String>();
+        for (Map<String, Object> model : modelOptions(options)) {
+            if (!referenceCodes.contains(text(model.get("modelCode")))) continue;
+            for (String alias : modelAliases(model)) {
+                Matcher versionMatcher = SHORT_MODEL_VERSION.matcher(alias);
+                if (!versionMatcher.find()) continue;
+                String prefix = normalizeModelText(alias.substring(0, versionMatcher.start()));
+                if (prefix.length() >= 5) familyPrefixes.add(prefix + requestedVersion);
+            }
+        }
+        if (familyPrefixes.isEmpty()) return List.of();
+
+        var matchedCodes = new LinkedHashSet<String>();
+        for (Map<String, Object> model : modelOptions(options)) {
+            for (String alias : modelAliases(model)) {
+                String normalizedAlias = normalizeModelText(alias);
+                if (familyPrefixes.stream().anyMatch(normalizedAlias::startsWith)) {
+                    matchedCodes.add(text(model.get("modelCode")));
+                    break;
+                }
+            }
+        }
+        return List.copyOf(matchedCodes);
+    }
+
+    private static List<String> previousModelCodes(List<Map<String, Object>> history) {
+        MoldSalesAnalyticsService.Query previous = null;
+        for (int index = history.size() - 1; index >= 0; index--) {
+            var message = history.get(index);
+            if (!"assistant".equals(text(message.get("role"))) || !"sales_analytics".equals(text(message.get("capability")))) continue;
+            try {
+                JsonNode evidence = HISTORY_JSON.readTree(text(message.get("evidence")));
+                for (JsonNode item : evidence) {
+                    JsonNode query = item.path("query");
+                    if (item.path("type").asText().equals("sales_statistics") && query.isObject()) {
+                        previous = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), strings(query.path("modelCodes")), List.of(), List.of());
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+                return List.of();
+            }
+            if (previous != null) break;
+        }
+        if (previous != null && !previous.modelCodes().isEmpty()) return previous.modelCodes();
+        return List.of();
+    }
+
+    private static List<String> requestedDimensions(String question) {
+        String lower = text(question).toLowerCase(Locale.ROOT);
+        var dimensions = new ArrayList<String>();
+        if (containsAny(lower, "按产品", "按產品", "产品区分", "產品區分", "各产品", "各產品", "产品分别", "產品分別", "哪些产品", "哪几个产品", "什么产品", "哪些產品", "哪幾個產品", "什麼產品")) {
+            dimensions.add("product");
+        }
+        if (containsAny(lower, "按型号", "按机型", "型号区分", "机型区分", "各型号", "各机型", "型号分别", "机型分别")) {
+            dimensions.add("model");
+        }
+        if (containsAny(lower, "按颜色", "颜色区分", "各颜色", "颜色分别")) dimensions.add("color");
+        return dimensions;
+    }
+
+    private static boolean isStatsRetryQuestion(String question) {
+        String normalized = text(question).toLowerCase(Locale.ROOT).replaceAll("[\\s，。！？、,.!?]", "");
+        return normalized.matches("^(查一下|查下|查一遍|重新查|重新统计|再查一下|再查|查查|统计一下|重新跑一下|执行查询)$");
+    }
+
+    private static String latestPendingDimensionQuestion(List<Map<String, Object>> history, String currentQuestion) {
+        for (int index = history.size() - 1; index >= 0; index--) {
+            var message = history.get(index);
+            if ("assistant".equals(text(message.get("role"))) && "sales_analytics".equals(text(message.get("capability")))) break;
+            if (!"user".equals(text(message.get("role"))) || currentQuestion.equals(text(message.get("content")))) continue;
+            if (!requestedDimensions(text(message.get("content"))).isEmpty()) return text(message.get("content"));
+        }
+        return "";
+    }
+
+    private static boolean hasColorReference(String question, Map<String, Object> options) {
+        String normalizedQuestion = normalizeModelText(question);
+        for (Object rawColor : options == null ? List.of() : (List<?>) options.getOrDefault("colors", List.of())) {
+            if (!(rawColor instanceof Map<?, ?> color)) continue;
+            String name = normalizeModelText(text(color.get("colorName")));
+            String code = normalizeModelText(text(color.get("colorCode")));
+            if (name.length() >= 2 && normalizedQuestion.contains(name)) return true;
+            if (code.length() == 2 && normalizedQuestion.contains(code)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsAny(String value, String... fragments) {
+        for (String fragment : fragments) if (value.contains(fragment)) return true;
+        return false;
     }
 
     private static List<String> stringValues(Object value) {

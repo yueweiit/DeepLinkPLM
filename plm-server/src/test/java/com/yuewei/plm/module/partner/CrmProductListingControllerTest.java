@@ -33,14 +33,15 @@ class CrmProductListingControllerTest {
         var service = mock(PartnerCrmListingApplicationService.class);
         var mvc = MockMvcBuilders.standaloneSetup(new PartnerCrmListingController(service)).build();
         var expected = new CrmListingPublication(new CrmListingPublication.Target("product-1", "series-1", "合作款"),
-                "template-1", 2, "EXTERNAL_PURCHASE", false, List.of(), List.of(),
-                new CrmListingPublication.Sales(false, false, List.of("NO_PRINT")),
-                Map.of(101L, new CrmListingPublication.Sku(new BigDecimal("55.25"), null, null, null, Map.of("length", "12"))));
+                "CRM", "template-1", 2, null, null, null, "EXTERNAL_PURCHASE", false,
+                List.of(), List.of(), new CrmListingPublication.Sales(false, false, List.of("NO_PRINT")),
+                Map.of(101L, new CrmListingPublication.Sku(new BigDecimal("55.25"), null, null, null,
+                        Map.of("length", "12"), null, null, null)), false);
         mvc.perform(post("/api/v1/partner-operations/catalog/listings/crm-pushes").contentType("application/json")
                 .content("""
                         {"requestId":"valid-request","items":[{"listingId":88,"snapshotVersion":"%s","internalSkuIds":[101],
                          "publication":{"target":{"crmProductId":"product-1","productSeriesId":"series-1","productName":"合作款"},
-                         "templateId":"template-1","templateRevision":2,"source":"EXTERNAL_PURCHASE","supplierIds":[],"tagIds":[],
+                         "catalogMode":"CRM","templateId":"template-1","templateRevision":2,"source":"EXTERNAL_PURCHASE","supplierIds":[],"tagIds":[],
                          "sales":{"mold":false,"production":false,"orderModes":["NO_PRINT"]},
                          "skus":{"101":{"basePrice":55.25,"specValues":{"length":"12"}}}}}]}
                         """.formatted("a".repeat(64))))

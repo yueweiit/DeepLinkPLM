@@ -49,11 +49,13 @@ class PlmAiAssistantServiceTest {
         var options = Map.<String, Object>of("models", List.of(Map.of(
             "modelCode", "1801",
             "modelName", "iPhone 18 Pro",
-            "aliases", List.of("Apple iPhone 18 Pro"))));
+            "aliases", List.of("Apple iPhone 18 Pro")), Map.of("modelCode", "1152", "modelName", "Apple iPhone 17")));
         var planned = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of(),
             List.of("product", "model", "color"));
 
         assertThat(PlmAiAssistantService.isSalesFollowUp("Apple iPhone 18 Pro呢", List.of(previous), options)).isTrue();
+        assertThat(PlmAiAssistantService.isSalesFollowUp("Apple iPhone 18 Pro好看吗", List.of(previous), options)).isFalse();
+        assertThat(PlmAiAssistantService.isSalesFollowUp("我只要型号代码1152的", List.of(previous), options)).isTrue();
         var query = service.applyKnownModel(planned, "Apple iPhone 18 Pro呢", List.of(previous), options);
 
         assertThat(query.source()).isEqualTo("self");
@@ -63,9 +65,79 @@ class PlmAiAssistantServiceTest {
         assertThat(query.modelCodes()).containsExactly("1801");
         assertThat(query.groupBy()).containsExactly("model");
 
-        var firstQuestion = service.applyKnownModel(planned, "iPhone 18 Pro卖的怎么样", List.of(), options);
+        var misparsedColor = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of("18"), List.of("color"));
+        var firstQuestion = service.applyKnownModel(misparsedColor, "iPhone 18 Pro卖的怎么样", List.of(), options);
         assertThat(firstQuestion.modelCodes()).containsExactly("1801");
+        assertThat(firstQuestion.colorKeys()).isEmpty();
         assertThat(firstQuestion.groupBy()).containsExactly("model");
+    }
+
+    @Test
+    void resolvesAStandaloneModelGenerationFromTheLastModelFamilyAndClearsNumericColorGuess() {
+        var previous = Map.<String, Object>of(
+            "role", "assistant",
+            "capability", "sales_analytics",
+            "evidence", "[{\"type\":\"sales_statistics\",\"query\":{\"source\":\"all\",\"startDate\":\"\",\"endDate\":\"\",\"productKeys\":[],\"modelCodes\":[\"1800\"],\"colorKeys\":[],\"groupBy\":[\"model\"]}}]");
+        var options = Map.<String, Object>of("models", List.of(
+            Map.of("modelCode", "1800", "modelName", "Apple iPhone 18 Pro"),
+            Map.of("modelCode", "1700", "modelName", "Apple iPhone 17"),
+            Map.of("modelCode", "1701", "modelName", "Apple iPhone 17 Pro")));
+        var planned = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of("17"), List.of("color"));
+
+        assertThat(PlmAiAssistantService.isSalesFollowUp("17的销量呢", List.of(previous), options)).isTrue();
+        var modelQuery = service.applyKnownModel(planned, "17的销量呢", List.of(previous), options);
+        var query = service.applySalesFollowUpContext(modelQuery, "17的销量呢", List.of(previous), options);
+
+        assertThat(query.modelCodes()).containsExactly("1700", "1701");
+        assertThat(query.colorKeys()).isEmpty();
+        assertThat(query.groupBy()).containsExactly("model");
+    }
+
+    @Test
+    void resolvesAModelFamilyFromItsNameAndGenerationWithoutAnExactVariantName() {
+        var options = Map.<String, Object>of("models", List.of(
+            Map.of("modelCode", "1800", "modelName", "Apple iPhone 18 Pro Max", "aliases", List.of("iPhone 18 Pro Max")),
+            Map.of("modelCode", "1801", "modelName", "Apple iPhone 18 Pro", "aliases", List.of("iPhone 18 Pro"))));
+        var planned = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of(), List.of("product", "model", "color"));
+
+        var query = service.applyKnownModel(planned, "iPhone 18卖的怎么样", List.of(), options);
+
+        assertThat(query.modelCodes()).containsExactly("1800", "1801");
+        assertThat(query.groupBy()).containsExactly("model");
+    }
+
+    @Test
+    void rerunsARequestedProductBreakdownWhenTheUserSaysCheckIt() {
+        var previous = Map.<String, Object>of(
+            "role", "assistant",
+            "capability", "sales_analytics",
+            "evidence", "[{\"type\":\"sales_statistics\",\"query\":{\"source\":\"all\",\"startDate\":\"\",\"endDate\":\"\",\"productKeys\":[\"self:12\"],\"modelCodes\":[\"1152\"],\"colorKeys\":[],\"groupBy\":[\"model\"]}}]");
+        var pendingBreakdown = Map.<String, Object>of("role", "user", "content", "按产品区分");
+        var rejectedBreakdown = Map.<String, Object>of("role", "assistant", "capability", "chat", "content", "好的");
+        var retry = Map.<String, Object>of("role", "user", "content", "查一下");
+        var history = List.of(previous, pendingBreakdown, rejectedBreakdown, retry);
+        var planned = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of(), List.of("model"));
+
+        assertThat(PlmAiAssistantService.isSalesFollowUp("查一下", history)).isTrue();
+        var query = service.applySalesFollowUpContext(planned, "查一下", history, Map.of("models", List.of()));
+
+        assertThat(query.modelCodes()).containsExactly("1152");
+        assertThat(query.productKeys()).containsExactly("self:12");
+        assertThat(query.groupBy()).containsExactly("product");
+    }
+
+    @Test
+    void findsProductsForAQuestionAboutWhichProductsSold() {
+        var previous = Map.<String, Object>of(
+            "role", "assistant",
+            "capability", "sales_analytics",
+            "evidence", "[{\"type\":\"sales_statistics\",\"query\":{\"source\":\"all\",\"startDate\":\"\",\"endDate\":\"\",\"productKeys\":[\"self:12\"],\"modelCodes\":[\"1152\"],\"colorKeys\":[],\"groupBy\":[\"model\"]}}]");
+        var planned = new MoldSalesAnalyticsService.Query("", "", "all", List.of(), List.of(), List.of(), List.of("model"));
+        var query = service.applySalesFollowUpContext(planned, "都是哪些产品卖的？", List.of(previous), Map.of("models", List.of()));
+
+        assertThat(query.productKeys()).isEmpty();
+        assertThat(query.modelCodes()).containsExactly("1152");
+        assertThat(query.groupBy()).containsExactly("product");
     }
 
     @Test
