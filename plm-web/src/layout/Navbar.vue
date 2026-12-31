@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { t as uiText } from '@/locales'
 
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Bell, Expand, Fold } from '@element-plus/icons-vue'
+import { ArrowLeft, Bell, ChatDotRound, Expand, Fold } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import { useAppStore } from '@/stores/app'
@@ -16,6 +16,8 @@ import { isMobileNavigationRoot, mobileBottomRootForPath, parseMobileLocation } 
 import { t } from '@/locales'
 import LanguageSwitcher from '@/components/LanguageSwitcher/index.vue'
 import { getUnreadNotificationCount } from '@/api/modules/notifications'
+import { getAiAssistantStatus } from '@/api/modules/aiAssistant'
+import AiAssistantDrawer from '@/components/AiAssistantDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,6 +26,9 @@ const userStore = useUserStore()
 const clientUpdate=useClientUpdate()
 const phone=useMediaQuery('(max-width:767px)')
 const unreadCount = ref(0)
+const aiEnabled=ref(false),aiOpen=ref(false)
+const aiAllowed=computed(()=>userStore.hasPermission('collaboration:view')||userStore.hasPermission('partner:view'))
+const showAiAssistant=computed(()=>aiAllowed.value&&aiEnabled.value)
 let unreadRefreshTimer: number | undefined
 function toggleNavigation(){appStore.toggleSidebar()}
 
@@ -37,6 +42,12 @@ async function refreshUnreadCount() {
   } catch {
     // The notification badge should not prevent the rest of the navigation from rendering.
   }
+}
+
+async function refreshAiStatus(){
+  if(!userStore.token||!aiAllowed.value){aiEnabled.value=false;return}
+  try{const status=await getAiAssistantStatus();aiEnabled.value=status.enabled&&status.modelConfigured&&status.apiKeyConfigured}
+  catch{aiEnabled.value=false}
 }
 
 function openNotifications() {
@@ -112,10 +123,13 @@ async function handleLogout() {
 
 onMounted(() => {
   void refreshUnreadCount()
+  void refreshAiStatus()
   window.addEventListener('focus', refreshUnreadCount)
   window.addEventListener('plm-notifications-changed', refreshUnreadCount)
   unreadRefreshTimer = window.setInterval(refreshUnreadCount, 60000)
 })
+
+watch(()=>[userStore.token,userStore.profile?.userId,aiAllowed.value],()=>void refreshAiStatus())
 
 onUnmounted(() => {
   window.removeEventListener('focus', refreshUnreadCount)
@@ -137,13 +151,13 @@ onUnmounted(() => {
     <span v-else class="navbar__mobile-spacer" aria-hidden="true" />
     <div class="navbar__mobile-title"><strong>{{ mobileTitle }}</strong><small v-if="route.path === '/mobile' && !['more', 'profile'].includes(String(route.query.view || ''))">{{ t('产品研发协同平台') }}</small></div>
     <div class="navbar__mobile-actions">
+      <el-button v-if="showAiAssistant" text :icon="ChatDotRound" aria-label="AI 助手" title="AI 助手" @click="aiOpen=true" />
       <el-badge :value="unreadCount > 99 ? '99+' : unreadCount" :hidden="unreadCount === 0" class="navbar__notification-badge">
         <el-button text :icon="Bell" :aria-label="uiText('系统通知')" :title="uiText('系统通知')" @click="openNotifications" />
       </el-badge>
       <LanguageSwitcher />
     </div>
   </header>
-
   <header v-else class="navbar">
     <div class="navbar__left">
       <el-button circle :icon="appStore.sidebarCollapsed ? Expand : Fold" :aria-label="uiText('切换侧栏')" @click="toggleNavigation" />
@@ -157,6 +171,7 @@ onUnmounted(() => {
       </div>
     </div>
     <div class="navbar__right">
+      <el-button v-if="showAiAssistant" circle text :icon="ChatDotRound" aria-label="AI 助手" title="AI 助手" @click="aiOpen=true" />
       <el-badge :value="unreadCount > 99 ? '99+' : unreadCount" :hidden="unreadCount === 0" class="navbar__notification-badge">
         <el-button circle text :icon="Bell" :aria-label="uiText('系统通知')" :title="uiText('系统通知')" @click="openNotifications" />
       </el-badge>
@@ -169,6 +184,7 @@ onUnmounted(() => {
       <el-button class="navbar__logout" text @click="handleLogout">{{ t('退出') }}</el-button>
     </div>
   </header>
+  <AiAssistantDrawer v-model="aiOpen" />
 </template>
 
 <style scoped>

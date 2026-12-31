@@ -76,6 +76,7 @@ const menuGroups: MenuGroup[] = [
       { path: '/system/users', title: '组织账号', icon: 'Avatar', permission: 'pilot:admin' },
       { path: '/system/roles', title: '角色权限', icon: 'Key', permission: 'pilot:admin' },
       { path: '/system/notifications', title: '通知设置', icon: 'Bell', permission: 'pilot:admin' },
+      { path: '/system/ai-assistant', title: 'AI 助手', icon: 'ChatDotRound', permission: 'pilot:admin' },
       { path: '/system/operation-log', title: '系统日志', icon: 'Tickets', permission: 'admin:log' },
       { path: '/approval-center/mold-workflows', title: '审批中心', icon: 'Checked', permission: 'approval:view' },
       { path: '/system/integrations', title: '系统对接', icon: 'Connection', permission: 'integration:view' },

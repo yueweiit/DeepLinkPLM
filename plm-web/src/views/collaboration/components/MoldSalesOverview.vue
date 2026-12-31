@@ -18,6 +18,7 @@ const emit=defineEmits<{maintain:[itemId?:number]}>()
 const production=computed(()=>props.mode==='production'),workspace=useCollaborationWorkspace()
 const route=useRoute(),router=useRouter(),user=useUserStore()
 const data=ref<api.SalesPage>(),matrix=ref<api.MoldSalesMatrixPage>(),keyword=ref(''),filter=ref('all'),brandId=ref<number>(),page=ref(1),size=ref(50),loading=ref(false),recalculating=ref(false),error=ref(''),mobileFiltersExpanded=ref(false)
+const salesDateRange=ref<string[]>([]),salesStartDate=computed(()=>salesDateRange.value?.[0]||undefined),salesEndDate=computed(()=>salesDateRange.value?.[1]||undefined)
 const preferences=useMoldSalesPreferences(props.mode),presentation=computed(()=>production.value?'detail':preferences.view.value)
 const metadata=ref<api.MoldSalesOptions>({products:[],brands:[]}),ready=ref(false),productSearch=ref(''),productsOpen=ref(false)
 const options=computed(()=>metadata.value.products),brands=computed(()=>metadata.value.brands)
@@ -33,7 +34,7 @@ const matrixOrder=computed<api.MoldSalesMatrixOrder>(()=>{
 })
 const sortKey=computed(()=>presentation.value==='matrix'?(matrixOrder.value.productKey??matrixOrder.value.sort):preferences.sort.value)
 const sortDirection=computed(()=>presentation.value==='matrix'?matrixOrder.value.direction:'desc')
-const activeMobileFilterCount=computed(()=>Number(sortKey.value!=='phoneCodeDesc'||sortDirection.value==='asc')+Number(brandId.value!=null)+Number(filter.value!=='all')+Number(selectedProductScopeChanged.value))
+const activeMobileFilterCount=computed(()=>Number(sortKey.value!=='phoneCodeDesc'||sortDirection.value==='asc')+Number(brandId.value!=null)+Number(filter.value!=='all')+Number(selectedProductScopeChanged.value)+Number(Boolean(salesStartDate.value||salesEndDate.value)))
 const baseSortOptions=computed<{value:api.MoldSalesSort;label:string}[]>(()=>presentation.value==='matrix'
  ? [{value:'phoneCodeDesc',label:uiText('型号编码')},{value:'openedDateDesc',label:uiText('开模日期')},{value:'quantityDesc',label:uiText('已选产品合计')}]
  : [{value:'phoneCodeDesc',label:uiText('型号编码：新到旧')},{value:'openedDateDesc',label:uiText('开模日期：新到旧')},{value:'quantityDesc',label:production.value?uiText('累计产量：多到少'):uiText('累计订单：多到少')}])
@@ -62,13 +63,14 @@ const historyOpen=ref(false),history=ref<Awaited<ReturnType<typeof api.getMoldSa
 const costOpen=ref(false),costGroupId=ref<number>(),costWritable=ref(false)
 const archiveOpen=ref(false),archiveSources=ref<api.SalesArchiveSource[]>([]),archiveHash=ref(''),archiveLoading=ref(false),archiveSaving=ref(false),archiveError=ref(''),archiveUnknown=ref(false)
 const archiveSource=computed(()=>archiveSources.value.find(source=>source.sha256===archiveHash.value))
-let epoch=0,detailEpoch=0,optionsEpoch=0,archiveEpoch=0,readyAuth='',readyOwner:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,poll:ReturnType<typeof setTimeout>|undefined,disposed=false
+let epoch=0,detailEpoch=0,optionsEpoch=0,archiveEpoch=0,readyAuth='',readyOwner:number|undefined,autoSyncAuth='',autoSyncOwner:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,poll:ReturnType<typeof setTimeout>|undefined,disposed=false
 const status=computed(()=>current.value?.status),isRunning=computed(()=>job.value?.status==='running')
 const qty=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFormat('zh-CN',{maximumFractionDigits:0}).format(n)
 const money=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4}).format(n)
 const date=(s:string|null|undefined)=>{
  if(!s)return '尚未更新'
  if(/^\d{4}-\d{2}-\d{2}$/.test(s))return formatDate(s)
+ if(/^\d{10,13}$/.test(s))return formatDate(s,'YYYY/M/D')
  const formatted=formatDateTime(s)
  return formatted==='--'?'日期待核对':formatted
 }
@@ -95,7 +97,8 @@ async function load(){
  const ticket=++epoch,auth=user.token,isMatrix=presentation.value==='matrix'
  loading.value=true;error.value=''
  const params={page:page.value,size:size.value,keyword:keyword.value.trim(),filter:filter.value,brandId:brandId.value,
-  ...(options.value.some(p=>p.productKey)?{productKeys:selectedKeys.value.join(',')}:{productLineIds:selectedIds.value.join(',')})}
+  ...(options.value.some(p=>p.productKey)?{productKeys:selectedKeys.value.join(',')}:{productLineIds:selectedIds.value.join(',')}),
+  ...(!production.value?{startDate:salesStartDate.value,endDate:salesEndDate.value}:{})}
  try{
   const result=isMatrix
    ? await api.getMoldSalesMatrix({...params,sort:matrixOrder.value.sort,sortDirection:matrixOrder.value.direction,sortProductKey:matrixOrder.value.productKey})
@@ -125,10 +128,25 @@ async function refresh(){
   if(ticket!==optionsEpoch||auth!==user.token||owner!==user.profile?.userId)return
   readyAuth=auth;readyOwner=owner;ready.value=true
   await load()
+  await autoSyncIfDue()
  }catch(e){
   if(ticket===optionsEpoch&&auth===user.token&&owner===user.profile?.userId){
    error.value=e instanceof Error?e.message:'产品与品牌读取失败，请重试';loading.value=false
   }
+ }
+}
+async function autoSyncIfDue(){
+ if(!production.value||!status.value?.canSync)return
+ const auth=user.token,owner=user.profile?.userId
+ if(autoSyncAuth===auth&&autoSyncOwner===owner)return
+ autoSyncAuth=auth;autoSyncOwner=owner
+ try{
+  const next=await api.syncMoldSalesIfDue()
+  if(disposed||auth!==user.token||owner!==user.profile?.userId)return
+  if(next.status==='running'){job.value=next;schedulePoll()}
+  else if(next.status==='skipped'&&next.message?.includes('未成功'))error.value=next.message
+ }catch(e){
+  if(!disposed&&auth===user.token&&owner===user.profile?.userId)error.value=e instanceof Error?`自动更新 CRM 订单失败，仍显示上次数据。${e.message}`:'自动更新 CRM 订单失败，仍显示上次数据。可手动更新。'
  }
 }
 async function refreshStatistics(){
@@ -140,6 +158,7 @@ async function refreshStatistics(){
 }
 function reset(){page.value=1;void load()}
 watch(keyword,()=>{clearTimeout(timer);timer=setTimeout(reset,300)})
+watch(salesDateRange,()=>{reset();if(detailOpen.value)void loadDetail()})
 watch(()=>workspace.revision,()=>{void refresh();if(detailOpen.value&&detail.value)void loadDetail()});
 watch([filter,brandId,size,presentation,sortKey,sortDirection,()=>selectedKeys.value.join(','),()=>route.query.itemId],reset)
 function openGroup(target:number|string,tab='orders'){detailTarget.value=target;detail.value=undefined;detailOpen.value=true;detailPage.value=1;detailTab.value=tab;return loadDetail(target)}
@@ -168,13 +187,14 @@ async function open(row:api.MoldSalesGroup,tab='orders'){const target=row.groupI
 async function loadDetail(id=detailTarget.value){
  if(id==null||!detailOpen.value)return
  const ticket=++detailEpoch,auth=user.token;detailLoading.value=true;detailError.value=''
- try{const next=await (typeof id==='string'?api.getMoldSalesSourceDetail(id,detailPage.value,props.mode):production.value?api.getMoldSalesDetail(id,detailPage.value,'production'):api.getMoldSalesDetail(id,detailPage.value));if(ticket===detailEpoch&&auth===user.token)detail.value=next}
+ try{const dates=production.value?{}:{startDate:salesStartDate.value,endDate:salesEndDate.value};const hasDate=Boolean(dates.startDate||dates.endDate);const next=await (typeof id==='string'?hasDate?api.getMoldSalesSourceDetail(id,detailPage.value,props.mode,dates):api.getMoldSalesSourceDetail(id,detailPage.value,props.mode):production.value?api.getMoldSalesDetail(id,detailPage.value,'production'):hasDate?api.getMoldSalesDetail(id,detailPage.value,'sales',dates):api.getMoldSalesDetail(id,detailPage.value));if(ticket===detailEpoch&&auth===user.token)detail.value=next}
  catch(e){if(ticket===detailEpoch&&auth===user.token){const code=(e as {code?:string})?.code;detailError.value=code==='ECONNABORTED'||code==='ETIMEDOUT'||e instanceof Error&&/^timeout of \d+ms exceeded$/i.test(e.message)?'明细读取超时，请重试':'明细读取失败，请重试'}}
  finally{if(ticket===detailEpoch)detailLoading.value=false}
 }
 watch(detailOpen,opened=>{if(!opened){++detailEpoch;detail.value=undefined;detailTarget.value=undefined;detailLoading.value=false;detailError.value=''}},{flush:'sync'})
 async function openHistory(){const auth=user.token;try{const next=await api.getMoldSalesHistory();if(auth===user.token){history.value=next;historyOpen.value=true}}catch(e){error.value=e instanceof Error?e.message:'读取历史失败'}}
 function openUnmatched(classification:api.HistoryClassification|'all'='all'){historyClassification.value=classification;unmatchedOpen.value=true}
+function refreshOnEntry(){autoSyncAuth='';autoSyncOwner=undefined;void refresh()}
 async function loadArchiveSources(){
  const ticket=++archiveEpoch,auth=user.token;archiveLoading.value=true;archiveError.value=''
  try{const sources=await api.getSalesArchiveSources();if(disposed||ticket!==archiveEpoch||auth!==user.token||!archiveOpen.value)return;archiveSources.value=sources;if(!sources.some(source=>source.sha256===archiveHash.value))archiveHash.value=(sources.find(source=>source.prepared&&!source.imported)||sources[0])?.sha256||''}
@@ -198,8 +218,8 @@ function moldItem(itemId:number){void router.push({path:'/molds',query:{itemId}}
 function mold(row:api.MoldSalesGroup){if(!row.readonly&&row.groupId!=null)moldItem(row.groupId)}
 watch(()=>user.token,()=>{++epoch;++detailEpoch;++optionsEpoch;++archiveEpoch;clearTimeout(poll);clearTimeout(timer);ready.value=false;data.value=undefined;matrix.value=undefined;metadata.value={products:[],brands:[]};detail.value=undefined;detailTarget.value=undefined;detailOpen.value=false;history.value=[];historyOpen.value=false;unmatchedOpen.value=false;choiceRows.value=[];choiceOpen.value=false;productsOpen.value=false;brandId.value=undefined;job.value=undefined;recalculating.value=false;error.value='';loading.value=false;detailLoading.value=false;costOpen.value=false;costGroupId.value=undefined;archiveOpen.value=false;archiveSources.value=[];archiveHash.value='';archiveError.value='';archiveUnknown.value=false;archiveLoading.value=false;archiveSaving.value=false})
 watch(()=>user.profile?.userId,(next,previous)=>{if(next&&next!==previous&&user.token)void refresh()})
+defineExpose({refresh,refreshOnEntry})
 onMounted(()=>void refresh())
-defineExpose({refresh})
 onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiveEpoch;clearTimeout(timer);clearTimeout(poll)})
 </script>
 <template>
@@ -210,6 +230,7 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
    <el-button class="mobile-filter-search" type="primary" :icon="Search" :aria-label='uiText("查询")' :title='uiText("查询")' @click="reset"/>
    <el-button class="mobile-filter-toggle" :type="mobileFiltersExpanded||activeMobileFilterCount?'primary':'default'" :icon="Filter" :aria-label='uiText("更多筛选")' :title='uiText("更多筛选")' :aria-expanded="mobileFiltersExpanded" @click="mobileFiltersExpanded=!mobileFiltersExpanded"><span v-if="activeMobileFilterCount" class="mobile-filter-count">{{activeMobileFilterCount}}</span></el-button>
    <div class="filters__advanced">
+    <el-date-picker v-if="!production" v-model="salesDateRange" type="daterange" value-format="YYYY-MM-DD" :range-separator='uiText("至")' :start-placeholder='uiText("开始日期")' :end-placeholder='uiText("结束日期")' :aria-label='uiText("销量订单日期范围")' size="small" clearable unlink-panels/>
    <el-select :model-value="sortKey" :aria-label='uiText("排序方式")' size="small" @update:model-value="chooseSort">
     <el-option v-for="option in baseSortOptions" :key="option.value" :value="option.value" :label="sortLabel(option.value,option.label)"/>
     <el-option v-for="product in presentation==='matrix'?selectedProducts:[]" :key="productKey(product)" :value="productKey(product)" :label="sortLabel(productKey(product),product.productName)"/>
@@ -221,6 +242,7 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
    <span class="totals">{{ uiText("当前筛选 ") }}{{qty(current?.totalElements)}} {{presentation==='matrix'?uiText('款型号'):uiText('组')}} · {{production?uiText('有效订单'):uiText('已选产品销量')}} {{qty(production?current?.totalOrderQuantity:current?.totalSalesQuantity)}}{{ uiText(" 件") }}</span>
   </div>
   <p v-if="presentation!=='matrix'||status?.archive&&!status.archive.imported" class="source-scope"><template v-if="presentation!=='matrix'">{{ uiText("2025年前：数据来自 eccount；2025年起：数据来自 crm。三家公司按订单量合计。") }}</template><span v-if="status?.archive&&!status.archive.imported">{{ uiText("历史订单尚未导入。") }}</span></p>
+  <p v-if="!production&&(salesStartDate||salesEndDate)" class="source-scope">{{ uiText("销量与订单明细按所选业务日期筛选；模具成本、每件分摊和回本销量仍按全周期销量计算。") }}</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button text @click="refresh">{{ uiText("重试") }}</el-button></el-alert>
   <p v-if="isRunning" class="notice" role="status">{{job?.message||uiText('正在只读更新 CRM 订单，完成前仍显示上次成功数据。')}}</p>
   <div v-if="status?.canReadHistoryReview" class="reconciliation-notices"><p class="notice"><el-button link type="primary" @click="openUnmatched()">{{ uiText("历史资料") }}</el-button><el-button v-if="status.historyReview?.applied" link type="primary" @click="openUnmatched('pending')">{{ uiText("当前待补 ") }}{{qty(Number(status.historyReview.summary?.categories.pending.quantity||0))}}{{ uiText(" 件") }}</el-button><span v-else-if="current?.unassignedQuantity"> · {{qty(current.unassignedQuantity)}}{{ uiText(" 件待核对，原单原码保留") }}</span></p></div>
@@ -244,8 +266,9 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
   <el-drawer v-model="choiceOpen" :title='uiText("选择查看依据")' size="min(620px,96vw)"><p class="notice">{{ uiText("同一型号下有多份档案，分别查看原订单及成本。") }}</p><button v-for="value in choiceRows" :key="value.sourceGroupKey||(value.groupId?`g${value.groupId}`:value.applicationId?`a${value.applicationId}`:`m${value.itemId}`)" class="evidence-choice" @click="chooseEvidence(value)"><strong>{{value.productName}}</strong><span>{{value.modelNames.join(' / ')}}</span><small>{{ uiText("编码 ") }}{{value.phoneCodes.join(' / ')||uiText('待核对')}} · {{value.groupId?uiText('档案 ')+value.groupId:value.sourceGroupKey?uiText('历史订单'):value.applicationId?uiText('申请 ')+value.applicationId:uiText('模具档案 ')+value.itemId}}<template v-if="value.salesQuantity!=null"> · {{qty(value.salesQuantity)}}{{ uiText(" 件") }}</template></small></button></el-drawer>
   <el-drawer v-model="detailOpen" class="sales-detail" :title="production?uiText('累计产量与订单依据'):uiText('模具销量与成本明细')" size="min(1080px,96vw)" :destroy-on-close="true">
    <div v-loading="detailLoading" :element-loading-text="uiText('加载中')" class="detail-content"><el-alert v-if="detailError" :title="uiText(detailError)" type="error" :closable="false"><el-button text @click="loadDetail()">{{ uiText("重试") }}</el-button></el-alert><template v-else-if="detail">
-    <p class="opening-date detail-opening-date">{{ uiText("开模日期") }}：{{detail.group.openedDate||'—'}}<small v-if="detail.group.openedDateSource==='first_order'">{{ uiText("按首笔有效订单日期补充") }}</small></p><h3>{{detail.group.productName||detail.group.styleName}} · {{detail.group.modelNames.join(' / ')}}</h3>
+     <p class="opening-date detail-opening-date">{{ uiText("开模日期") }}：{{detail.group.openedDate||'—'}}<small v-if="detail.group.openedDateSource==='first_order'">{{ uiText("按首笔有效订单日期补充") }}</small></p><h3>{{detail.group.productName||detail.group.styleName}} · {{detail.group.modelNames.join(' / ')}}</h3>
     <div class="detail-summary"><span v-if="production">{{ uiText("有效订单 ") }}{{qty(detail.group.production?.orderQuantity)}}{{ uiText(" 件 · PC ") }}{{qty(detail.group.production?.pcTotal)}} · TPU {{qty(detail.group.production?.tpuTotal)}}{{ uiText(" · 成品 ") }}{{qty(detail.group.production?.finishedTotal)}}</span><span v-else>{{ uiText("有效销量 ") }}{{qty(detail.group.salesQuantity)}}{{ uiText(" 件") }}</span><span v-if="!production&&status?.canReadCost&&detail.group.cost&&!detail.group.costConflict">{{costLabel(detail.group.cost,detail.group)}} ¥{{money(detail.group.cost.totalCost)}}{{ uiText(" · 每件分摊 ¥") }}{{money(detail.group.cost.perUnitCost)}}</span><el-button v-if="!production&&canMaintainRowCost(detail.group)" size="small" @click="editCost(detail.group)">{{ uiText("维护成本") }}</el-button><el-button v-if="!detail.group.readonly&&detail.group.groupId!=null" size="small" @click="mold(detail.group)">{{ uiText("核对模具与共模机型") }}</el-button></div>
+     <p v-if="!production&&(salesStartDate||salesEndDate)&&detail.group.fullCycleSalesQuantity!=null" class="notice">{{ uiText("筛选期间销量 ") }}{{qty(detail.group.salesQuantity)}}{{ uiText(" 件；成本金额、每件分摊和回本销量按全周期销量 ") }}{{qty(detail.group.fullCycleSalesQuantity)}}{{ uiText(" 件计算。") }}</p>
     <p v-if="detail.group.sourceOnly" class="notice source-only-note">{{ uiText("历史订单只读 · 实物套数待核") }}</p><p v-if="detail.group.sourceBreakdown" class="notice detail-sources">{{sourceBreakdown(detail.group.sourceBreakdown)}}{{ uiText("；三家公司按订单量合计，不代表集团对外唯一实销。") }}</p>
     <p class="notice">{{ uiText("手机型号编码：") }}{{detail.group.phoneCodes.join(' / ')||uiText('待核对')}}</p>
     <p v-if="detail.group.coverageLabel||detail.group.unmapped" class="notice coverage-evidence"><span v-if="detail.group.coverageLabel">{{uiText(String((detail.group.coverageLabel) ?? ''))}}</span><span v-if="detail.group.unmapped">{{detail.group.sourceOnly?uiText(' · 原型号保留，适配关系待核对。'):uiText(' · 型号关联资料未齐，请在模具资料中补充真实适用手机。')}}</span></p>
@@ -270,7 +293,7 @@ onBeforeUnmount(()=>{disposed=true;++epoch;++detailEpoch;++optionsEpoch;++archiv
       <template v-else-if="detail.group.cost">
        <dl v-if="detail.group.cost.source==='actual'&&detail.group.cost.actual" class="cost-breakdown actual-cost-breakdown"><dt>{{ uiText("制模费") }}</dt><dd>¥{{money(detail.group.cost.actual.manufacturingCost)}}</dd><dt>{{ uiText("运费") }}</dt><dd>¥{{money(detail.group.cost.actual.freightCost)}}</dd><dt>{{ uiText("清关费") }}</dt><dd>¥{{money(detail.group.cost.actual.customsCost)}}</dd><dt>{{ uiText("其他费用") }}</dt><dd>¥{{money(detail.group.cost.actual.otherCost)}}</dd><dt>{{ uiText("本组实际成本") }}</dt><dd>¥{{money(detail.group.cost.totalCost)}}</dd><dt>{{ uiText("最近维护") }}</dt><dd>{{detail.group.cost.actual.updatedBy}} · {{date(detail.group.cost.actual.updatedAt)}}</dd></dl>
        <p v-else class="notice">{{detail.group.sourceOnly?uiText("单套参考成本；实物套数待核，未计为实际总成本。"):uiText("尚未维护实际成本，当前金额仅为预算参考。")}}</p>
-       <p class="cost-apportionment">{{detail.group.sourceOnly?uiText("单套参考分摊：¥"):uiText("本组分摊：¥")}}{{money(detail.group.cost.totalCost)}} ÷ {{qty(detail.group.salesQuantity)}}{{ uiText(" 件 = ") }}{{detail.group.cost.perUnitCost==null?uiText('暂无销量，暂不计算'):'¥'+money(detail.group.cost.perUnitCost)+uiText('/件')}}</p>
+       <p class="cost-apportionment">{{detail.group.sourceOnly?uiText("单套参考分摊：¥"):uiText("本组分摊：¥")}}{{money(detail.group.cost.totalCost)}} ÷ {{qty(detail.group.fullCycleSalesQuantity??detail.group.salesQuantity)}}{{ uiText(" 件 = ") }}{{detail.group.cost.perUnitCost==null?uiText('暂无销量，暂不计算'):'¥'+money(detail.group.cost.perUnitCost)+uiText('/件')}}</p>
        <section class="break-even-evidence"><h4>{{ uiText("参考回本销量") }}</h4><template v-if="detail.group.cost.breakEvenUnits!=null"><p class="break-even-result"><strong>{{qty(detail.group.cost.breakEvenUnits)}}{{ uiText(" 件") }}</strong><span v-if="detail.group.cost.remainingUnits!=null">{{detail.group.cost.remainingUnits>0?uiText('还差 ')+qty(detail.group.cost.remainingUnits)+uiText(' 件'):uiText('已达到参考销量')}}</span></p><p v-if="detail.group.cost.basis" class="notice">{{ uiText("本组") }}{{detail.group.cost.source==='actual'?uiText('实际成本'):uiText('预算')}} ¥{{money(detail.group.cost.totalCost)}}{{ uiText(" ÷（参考售价 ¥") }}{{detail.group.cost.basis.referenceSellingPrice}}{{ uiText(" − 单件生产成本 ¥") }}{{detail.group.cost.basis.referenceUnitProductionCost}}{{ uiText("），向上取整。") }}</p><p class="notice">{{ uiText("按订单量估算，不代表已收到货款或收回实际投入。") }}</p></template><p v-else class="notice">{{breakEvenIssue(detail.group.cost)}}</p></section>
        <el-button v-if="!detail.group.readonly&&detail.group.groupId!=null" size="small" @click="editCost(detail.group)">{{ uiText("查看成本记录") }}</el-button>
        <dl v-if="detail.group.cost.basis?.referenceOnly" class="cost-breakdown reference-cost-evidence"><dt>{{ uiText("单套参考成本") }}</dt><dd>¥{{money(Number(detail.group.cost.basis.landedTotal))}}</dd><dt>{{ uiText("成本依据") }}</dt><dd>{{ uiText("用户确认的人民币单套参考金额") }}</dd><dt>{{ uiText("其他费用、售价及单件成本") }}</dt><dd>{{ uiText("未提供") }}</dd></dl><details v-else-if="detail.group.cost.basis" class="budget-evidence"><summary>{{ uiText("查看原预算依据") }}</summary><dl class="cost-breakdown"><dt>{{ uiText("原表款式") }}</dt><dd>{{detail.group.cost.basis.sourceStyleName}}</dd><dt>{{ uiText("制模成本／套") }}</dt><dd>¥{{money(Number(detail.group.cost.basis.moldManufacturing))}}</dd><dt>{{ uiText("运输／套") }}</dt><dd>{{detail.group.cost.basis.weightKg}} kg × ¥{{detail.group.cost.basis.freightPerKg}} = ¥{{money(Number(detail.group.cost.basis.freight))}}</dd><dt>{{ uiText("清关／套") }}</dt><dd>¥{{money(Number(detail.group.cost.basis.customs))}}</dd><dt>{{ uiText("燃油附加／套") }}</dt><dd>{{detail.group.cost.basis.weightKg}} kg × ¥{{detail.group.cost.basis.fuelPerKg}} = ¥{{money(Number(detail.group.cost.basis.fuel))}}</dd><dt>{{ uiText("预算合计／套") }}</dt><dd>¥{{money(Number(detail.group.cost.basis.landedTotal))}}</dd><dt>{{ uiText("本组预算参考") }}</dt><dd>¥{{money(detail.group.cost.budgetTotalCost??(detail.group.cost.source==='actual'?null:detail.group.cost.totalCost))}}</dd></dl><p class="notice">{{ uiText("来源：模具成本预算.xlsx，") }}{{detail.group.cost.basis.sourceSheet}}{{ uiText(" 第 ") }}{{detail.group.cost.basis.sourceRow}}{{ uiText(" 行。预算沿用原公式费率。参考回本不能据此认定已收到货款或收回实际投入。") }}</p></details>

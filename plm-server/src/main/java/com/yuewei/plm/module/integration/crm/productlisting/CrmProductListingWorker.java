@@ -168,9 +168,22 @@ public class CrmProductListingWorker {
             }
             var evidence=map(sku.get("evidence"));
             if(!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_partner_record where record_id=? and kind='inspection' and status='signed' and deleted_flag=0 and data->>'basisHash'=? and jsonb_exists(data,'referenceSample'))",Boolean.class,number(evidence.get("inspectionId")),text(evidence.get("inspectionHash")))))return false;
-            String catalogKey=text(evidence.get("catalogSpecKey"));
-            String scope=catalogKey.isEmpty()?"x->>'specId'=?":"x->>'catalogSpecKey'=?";
-            var newer=jdbc.queryForList("select record_id from plm_partner_record q where q.kind='inspection' and q.deleted_flag=0 and q.status in ('pending_signature','signed') and q.record_id>? and q.supplier_code=? and exists(select 1 from jsonb_array_elements(coalesce(q.data->'resultSnapshot'->'scope','[]'::jsonb)) x where "+scope+")",number(evidence.get("inspectionId")),text(sku.get("supplierCode")),catalogKey.isEmpty()?text(evidence.get("specId")):catalogKey);
+            String catalogKey=text(evidence.get("sourceCatalogSpecKey"));
+            if(catalogKey.isBlank())catalogKey=text(evidence.get("catalogSpecKey"));
+            List<Map<String,Object>> newer;
+            if("MODEL_RANGE".equals(text(evidence.get("evidenceMode")))) {
+                newer=jdbc.queryForList("""
+                        select q.record_id from plm_partner_record q
+                        where q.kind='inspection' and q.deleted_flag=0 and q.status in ('pending_signature','signed')
+                          and q.record_id>? and q.supplier_code=? and q.data->>'catalogStyleId'=?
+                          and exists(select 1 from jsonb_array_elements(coalesce(q.data->'resultSnapshot'->'scope','[]'::jsonb)) x
+                                     where x->>'colorId'=? and x->>'catalogConfigurationKey'=?)
+                        """,number(evidence.get("inspectionId")),text(sku.get("supplierCode")),
+                        text(sku.get("catalogStyleId")),Long.toString(number(sku.get("colorId"))),text(sku.get("catalogConfigurationKey")));
+            } else {
+                String scope=catalogKey.isEmpty()?"x->>'specId'=?":"x->>'catalogSpecKey'=?";
+                newer=jdbc.queryForList("select record_id from plm_partner_record q where q.kind='inspection' and q.deleted_flag=0 and q.status in ('pending_signature','signed') and q.record_id>? and q.supplier_code=? and exists(select 1 from jsonb_array_elements(coalesce(q.data->'resultSnapshot'->'scope','[]'::jsonb)) x where "+scope+")",number(evidence.get("inspectionId")),text(sku.get("supplierCode")),catalogKey.isEmpty()?text(evidence.get("specId")):catalogKey);
+            }
             if(!newer.isEmpty())return false;
         }
         var publication=map(snapshot.get("publication"));

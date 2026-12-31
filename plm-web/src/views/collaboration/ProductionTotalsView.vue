@@ -5,16 +5,18 @@ import {ref,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import ArchiveLedger from './components/ArchiveLedger.vue'
 import MoldSalesOverview from './components/MoldSalesOverview.vue'
+import MoldSalesAnalytics from './components/MoldSalesAnalytics.vue'
 import {productionFields} from '@/utils/collaboration'
 defineOptions({name:'ProductionTotalsView'})
 const router=useRouter(),tab=ref('sales'),manualOpen=ref(false),manualItemId=ref<number>()
 const salesView=ref<InstanceType<typeof MoldSalesOverview>>(),productionView=ref<InstanceType<typeof MoldSalesOverview>>()
-watch(tab,value=>{void (value==='sales'?salesView.value:productionView.value)?.refresh()})
+watch(tab,value=>{if(value==='sales')void salesView.value?.refresh();else if(value==='production')productionView.value?.refreshOnEntry()})
 function maintain(id?:number){manualItemId.value=id;manualOpen.value=true}
 </script>
 <template>
  <el-tabs v-model="tab" class="production-tabs">
   <el-tab-pane :label='uiText("销量与成本")' name="sales" lazy><MoldSalesOverview ref="salesView"/></el-tab-pane>
+  <el-tab-pane :label='uiText("多维销量统计")' name="analytics" lazy><MoldSalesAnalytics/></el-tab-pane>
   <el-tab-pane :label='uiText("累计产量记录")' name="production" lazy><MoldSalesOverview ref="productionView" mode="production" @maintain="maintain"><template #tools><el-button size="small" @click="maintain()">{{ uiText("补录／更正产量") }}</el-button></template></MoldSalesOverview></el-tab-pane>
  </el-tabs>
  <el-drawer v-model="manualOpen" class="manual-production" :title='uiText("补录与更正产量")' size="min(1280px,96vw)">

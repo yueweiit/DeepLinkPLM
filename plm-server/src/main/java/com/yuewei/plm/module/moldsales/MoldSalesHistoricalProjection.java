@@ -7,6 +7,7 @@ import com.yuewei.plm.common.util.ProductBusinessCodeGenerator;
 import com.yuewei.plm.module.moldreference.PhoneProductEvidence;
 import com.yuewei.plm.module.pilot.PilotAccessService;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -171,10 +172,21 @@ final class MoldSalesHistoricalProjection {
         var result=metadata(initial);int from=(int)Math.min(rows.size(),(long)(page-1)*size),to=(int)Math.min(rows.size(),(long)page*size);result.put("content",rows.subList(from,to));result.put("page",page);result.put("size",size);result.put("totalElements",rows.size());result.put("totalPages",(rows.size()+size-1)/size);return result;
     }
     Map<String,Object> reviewDetail(String key,int page,int size){var group=reviewByKey.get(key);require(group!=null,"历史资料不存在或未获授权");var result=orders(key,page,size);result.put("group",group);result.put("sourceLabel","原始销售订单");result.put("mappingScope","sales_attribution_only");return result;}
-    Map<String,Object> orders(String key,int page,int size){
-        require(page>0&&size>0&&size<=100,"分页参数无效");var buckets=selections.get(key);require(buckets!=null&&!buckets.isEmpty(),"历史销量组不存在或未获授权");var args=new ArrayList<Object>();String where=selectionSql(buckets,args);var total=jdbc.queryForObject("select count(*) from plm_mold_sales_fact f where "+eligible+" and ("+where+")",Long.class,args.toArray());args.add(size);args.add((long)(page-1)*size);
+    Map<String,Object> orders(String key,int page,int size){return orders(key,page,size,null,null);}
+    Map<String,Object> orders(String key,int page,int size,LocalDate start,LocalDate end){
+        require(page>0&&size>0&&size<=100,"分页参数无效");var buckets=selections.get(key);require(buckets!=null&&!buckets.isEmpty(),"历史销量组不存在或未获授权");var args=new ArrayList<Object>();String where=selectionSql(buckets,args)+datePredicate("f.business_date",start,end,args);var total=jdbc.queryForObject("select count(*) from plm_mold_sales_fact f where "+eligible+" and ("+where+")",Long.class,args.toArray());args.add(size);args.add((long)(page-1)*size);
         String fields="f.source_id as \"sourceId\",f.order_id as \"orderId\",f.order_no as \"orderNo\",f.order_status as \"orderStatus\",f.item_code as \"itemCode\",f.phone_code as \"phoneCode\",f.quantity,f.unit,'eligible' as eligibility,coalesce(f.source_data->>'name','') as name,coalesce(f.source_data->>'name','') as \"originalName\","+ORIGINAL_PRODUCT+" as \"originalProductName\",f.source_data->>'spec' as specification,f.business_date::text as \"orderDate\",f.business_date::text as \"businessDate\",f.source_kind as source,f.company,f.source_file as \"sourceFile\",f.source_sheet as \"sourceSheet\",f.source_row as \"sourceRow\",hh.display_phone_code as \"displayPhoneCode\",hh.display_name as \"displayName\",hh.mapping_reason as \"mappingReason\"";
         var rows=jdbc.queryForList("select "+fields+" from (select * from plm_mold_sales_fact where "+eligible+") f left join plm_mold_sales_history_line hh on f.source_kind='eccount' and hh.source_id="+sealedSourceId("f")+" where ("+where+") order by f.business_date desc,f.source_id limit ? offset ?",args.toArray());var result=new LinkedHashMap<String,Object>();result.put("orders",rows);result.put("totalElements",total);result.put("page",page);result.put("size",size);return result;
+    }
+    Map<String,BigDecimal> sourceTotalsInRange(String key,LocalDate start,LocalDate end){
+        var buckets=selections.get(key);if(buckets==null||buckets.isEmpty())return Map.of("eccount",BigDecimal.ZERO,"crm",BigDecimal.ZERO);
+        var args=new ArrayList<Object>();String where=selectionSql(buckets,args)+datePredicate("f.business_date",start,end,args);
+        var result=new LinkedHashMap<String,BigDecimal>(Map.of("eccount",BigDecimal.ZERO,"crm",BigDecimal.ZERO));
+        for(var row:jdbc.queryForList("select f.source_kind as source,sum(f.quantity) as quantity from plm_mold_sales_fact f where "+eligible+" and ("+where+") group by f.source_kind",args.toArray()))result.put(text(row.get("source")),amount(row.get("quantity")));
+        return result;
+    }
+    private static String datePredicate(String column,LocalDate start,LocalDate end,List<Object> args){
+        var parts=new ArrayList<String>();if(start!=null){parts.add(column+" >= ?");args.add(start);}if(end!=null){parts.add(column+" <= ?");args.add(end);}return parts.isEmpty()?"":" and "+String.join(" and ",parts);
     }
     String attributedSql(String key,List<Object> args){var buckets=extras.get(key);return buckets==null?"false":selectionSql(buckets,args);}
     private String selectionSql(List<Bucket> buckets,List<Object> args){

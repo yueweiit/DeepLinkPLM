@@ -165,6 +165,6 @@ public class PartnerCatalogStyles {
   result.put("sourceColors",PartnerReceiptColors.sourceNames(frozen,receiptColors));
   if(colorPlan.splitColorList())result.put("splitColorList",true);
   result.put("refs",samplePhotos(selection,frozen.get("refs")));
-  var origin=map(found.get("catalogSourceSnapshot"));result.put("sourceRecordId",origin.getOrDefault("recordId",selection));result.put("sourceRowId",origin.getOrDefault("rowId",rowId));result.put("sourceVersion",dynamic?current.get("sourceRecordVersion"):origin.getOrDefault("recordVersion",head.get("version")));return result;
+  var origin=map(found.get("catalogSourceSnapshot"));var sourcePhoneIds=PartnerSelectionService.scopeIds(origin.get("phoneModelIds"));if(sourcePhoneIds.isEmpty())sourcePhoneIds=new ArrayList<>(chosen);result.put("sourcePhoneModelIds",sourcePhoneIds);result.put("sourceRecordId",origin.getOrDefault("recordId",selection));result.put("sourceRowId",origin.getOrDefault("rowId",rowId));result.put("sourceVersion",dynamic?current.get("sourceRecordVersion"):origin.getOrDefault("recordVersion",head.get("version")));return result;
  }
 }

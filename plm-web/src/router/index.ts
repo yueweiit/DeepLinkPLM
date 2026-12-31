@@ -411,6 +411,16 @@ const routes: RouteRecordRaw[] = [
         } satisfies RouteMetaConfig
       },
       {
+        path: 'system/ai-assistant',
+        name: 'SystemAiAssistant',
+        component: () => import('@/views/system/SystemAiAssistantView.vue'),
+        meta: {
+          title: 'AI 助手',
+          permission: 'pilot:admin',
+          breadcrumb: ['系统管理', 'AI 助手']
+        } satisfies RouteMetaConfig
+      },
+      {
         path: 'notifications',
         name: 'NotificationInbox',
         component: () => import('@/views/system/SystemNotificationInboxView.vue'),

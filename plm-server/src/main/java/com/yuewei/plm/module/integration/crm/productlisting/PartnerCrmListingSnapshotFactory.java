@@ -155,6 +155,8 @@ public class PartnerCrmListingSnapshotFactory {
                     option.put("phoneBrandNameEs", text(phones.get(0).get("brandNameEs")));
                     var generatedInput = new LinkedHashMap<String,Object>(spec);
                     generatedInput.putAll(option);
+                    generatedInput.putAll(map(spec.get("dynamicSpecValues")));
+                    generatedInput.putAll(map(spec.get("dynamicSpecValueLabels")));
                     generatedInput.putAll(map(link.get("dynamicSpecValues")));
                     generatedInput.putAll(map(link.get("dynamicSpecValueLabels")));
                     var generated = PartnerDynamicSkuGenerator.generate(dynamicTemplate, generatedInput);

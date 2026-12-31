@@ -25,11 +25,16 @@ import org.springframework.transaction.annotation.Isolation;
 
 @Service
 public class MoldSalesService {
+    private static final String CRM_SYNC_CONTROL_KEY="crm_orders";
+    private static final Duration AUTO_SYNC_INTERVAL=Duration.ofHours(24);
+    private static final Duration AUTO_SYNC_RETRY_DELAY=Duration.ofMinutes(30);
+    private static final Duration SYNC_JOB_LEASE=Duration.ofMinutes(30);
     private final JdbcTemplate jdbc;private final ObjectMapper json;private final PilotAccessService access;
     private final OperationLogService audit;private final TransactionTemplate tx;
     private final MoldActualCostStore actualCosts;
     private final MoldSalesArchiveStore archive;
     private final MoldSalesHistoryReviewStore historyReview;
+    private record SyncStart(Map<String,Object> job,boolean started) {}
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private volatile Map<String,Object> job=Map.of("status","idle");
     @Value("${app.mold-sales.root:}") private String root;
@@ -52,17 +57,22 @@ public class MoldSalesService {
         read();var review=MoldSalesReconciliation.load(jdbc,json);return status(new MoldSalesHistoricalProjection(jdbc,json,access,groups(review),finishedProfiles(),review.ignoredKeys()));
     }
     private Map<String,Object> status(MoldSalesHistoricalProjection historical){
-        var s=latest();boolean admin=access.hasPermission("sales-archive:manage");var history=archive.metadata();var out=new LinkedHashMap<String,Object>();
+        var s=latest();boolean admin=canReadGlobalSalesArchive();var history=archive.metadata();var out=new LinkedHashMap<String,Object>();
         out.put("connected",s!=null||Boolean.TRUE.equals(history.get("imported")));out.put("canSync",admin&&!root.isBlank()&&!exporter.isBlank());out.put("canRecalculate",admin&&!root.isBlank()&&s!=null&&text(s.get("sourceFile")).matches("crm-sales-[A-Za-z0-9-]+\\.jsonl\\.gz")&&Files.isRegularFile(Path.of(root).resolve("snapshots").resolve(text(s.get("sourceFile"))))&&Files.isRegularFile(Path.of(root).resolve("cost-baseline.json")));out.put("canImportArchive",admin&&!root.isBlank());out.put("canReadCost",access.hasPermission("finance:read"));out.put("canWriteCost",access.hasPermission("finance:read")&&access.hasPermission("finance:write"));out.put("capturedAt",s==null?null:s.get("capturedAt"));out.put("sourceHash",s==null?null:s.get("sourceHash"));
         String start=s==null?null:node(s.get("summary")).path("periodStart").asText();String end=s==null?null:node(s.get("summary")).path("periodEnd").asText();
         // Ordinary object-scoped users are not given global archive quantities or dates.
         if(admin&&history.get("periodStart")!=null&&(start==null||history.get("periodStart").toString().compareTo(start)<0))start=history.get("periodStart").toString();
         if(admin&&end==null&&history.get("periodEnd")!=null)end=history.get("periodEnd").toString();
         out.put("periodStart",start);out.put("periodEnd",end);out.put("archive",admin?history:archive.status(false));
-        if(admin){if(historical!=null)out.put("historyReview",historical.metadata(historyReview.metadata()));out.put("canReadHistoryReview",true);out.put("sourceRows",s==null?null:s.get("sourceRows"));out.put("sourceSummary",s==null?null:node(s.get("summary")));out.put("job",job);}return out;
+        if(historical!=null){
+            if(admin)out.put("historyReview",historical.metadata(historyReview.metadata()));
+            else out.put("historyReview",Map.of("applied",historyReview.metadata().get("applied")));
+        }
+        if(admin){out.put("canReadHistoryReview",true);out.put("sourceRows",s==null?null:s.get("sourceRows"));out.put("sourceSummary",s==null?null:node(s.get("summary")));out.put("job",currentJob());}return out;
     }
     public List<Map<String,Object>> archiveSources(){read();access.requirePermission("sales-archive:manage");return archive.sources(root);}
-    public Map<String,Object> archiveStatus(){read();return archive.status(access.hasPermission("sales-archive:manage"));}
+    public Map<String,Object> archiveStatus(){read();return archive.status(canReadGlobalSalesArchive());}
+    private boolean canReadGlobalSalesArchive(){return access.hasPermission("sales-archive:manage")&&(access.actor().allPermissions()||access.canUseUnscoped("sales-archive:manage"));}
     public synchronized Map<String,Object> importArchive(MoldSalesArchiveStore.ImportRequest request){
         read();access.requirePermission("sales-archive:manage");
         try{MoldSalesArchiveStore.source(root,request);}catch(IOException failure){throw new BusinessException(40001,"历史订单来源文件不可用，请核对预备资料");}
@@ -72,7 +82,7 @@ public class MoldSalesService {
             catch(Exception failure){boolean unknown=!(failure instanceof BusinessException);String message=unknown?"历史订单导入结果尚未确认，请刷新历史来源状态核对；不要重复追加":failure.getMessage();job=Map.of("id",id,"status","failed","kind","archive","sourceHash",request.sha256(),"resultUnknown",unknown,"message",message);org.slf4j.LoggerFactory.getLogger(getClass()).warn("Mold sales archive import failed: {}",failure.getClass().getSimpleName());}
             finally{CurrentUserContext.clear();}});return job;
     }
-    private void historyRead(){read();access.requirePermission("sales-archive:manage");}
+    private void historyRead(){read();access.requireAdministrator();access.requirePermission("sales-archive:manage");}
     public List<Map<String,Object>> historyReviewSources(){historyRead();return historyReview.sources(root);}
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> previewHistoryReview(MoldSalesHistoryReviewStore.SourceRequest request){historyRead();return historyReview.preview(root,request,finishedProfiles());}
@@ -87,11 +97,111 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
         var actor=access.actor();String id=UUID.randomUUID().toString();job=Map.of("id",id,"status","running","kind","historyReview","sourceHash",request.sha256(),"message","正在保存已确认的历史分类和型号对照，原单及成本保留");
         executor.submit(()->{CurrentUserContext.set(actor);try{historyRead();var result=historyReview.apply(root,request,finishedProfiles(),actor);job=Map.of("id",id,"status","completed","kind","historyReview","sourceHash",request.sha256(),"message","历史分类和型号对照已保存，实物模具与成本未合并","result",result);}catch(Exception failure){boolean unknown=!(failure instanceof BusinessException);job=Map.of("id",id,"status","failed","kind","historyReview","sourceHash",request.sha256(),"resultUnknown",unknown,"message",unknown?"历史处理结果尚未确认，请刷新处理状态核对，不要重复追加":failure.getMessage());org.slf4j.LoggerFactory.getLogger(getClass()).warn("Historical sales classification failed: {}",failure.getClass().getSimpleName());}finally{CurrentUserContext.clear();}});return job;
     }
-    public synchronized Map<String,Object> sync(){read();access.requirePermission("sales-archive:manage");require(!root.isBlank()&&!exporter.isBlank(),"CRM 只读连接尚未配置");if("running".equals(job.get("status")))return job;
-        var actor=access.actor();String id=UUID.randomUUID().toString();job=Map.of("id",id,"status","running","message","正在读取 CRM 有效订单与历史明细");
-        executor.submit(()->{CurrentUserContext.set(actor);try{var imported=fetchAndImport(actor);job=Map.of("id",id,"status","completed","message","CRM 订单已更新","result",imported);}catch(Exception e){job=Map.of("id",id,"status","failed","message","更新未完成，原数据保留。请核对服务器连接或来源数据后重试。");org.slf4j.LoggerFactory.getLogger(getClass()).warn("Mold sales read/import failed: {}",e.getClass().getSimpleName());}finally{CurrentUserContext.clear();}});return job;
+    public synchronized Map<String,Object> sync(){return requestSync(false);}
+    public synchronized Map<String,Object> syncIfDue(){return requestSync(true);}
+    private Map<String,Object> requestSync(boolean automatic){
+        read();access.requirePermission("sales-archive:manage");
+        require(!root.isBlank()&&!exporter.isBlank(),"CRM 只读连接尚未配置");
+        if("running".equals(job.get("status"))&&!"crm".equals(job.get("kind")))return job;
+        SyncStart start=tx.execute(transaction->claimSync(automatic));
+        if(start==null||!start.started())return start==null?currentJob():start.job();
+        job=start.job();var actor=access.actor();String id=text(job.get("id"));
+        try{
+            executor.submit(()->{
+                CurrentUserContext.set(actor);
+                try{var imported=fetchAndImport(actor);finishSync(id,imported,null);}
+                catch(Exception failure){finishSync(id,null,failure);org.slf4j.LoggerFactory.getLogger(getClass()).warn("Mold sales read/import failed: {}",failure.getClass().getSimpleName());}
+                finally{CurrentUserContext.clear();}
+            });
+        }catch(RejectedExecutionException rejected){finishSync(id,null,rejected);}
+        return job;
     }
-    public Map<String,Object> job(){read();access.requirePermission("sales-archive:manage");return job;}
+    private SyncStart claimSync(boolean automatic){
+        Map<String,Object> state=jdbc.queryForMap("""
+            select job_id::text as id,job_status as status,job_kind as kind,job_started_at,
+                   job_message as message,job_result::text as result,
+                   last_successful_sync_at::text as "lastSuccessfulSyncAt",
+                   job_status='running' and job_started_at<now()-(? * interval '1 millisecond') as "staleJob",
+                   last_successful_sync_at>now()-(? * interval '1 millisecond') as "withinCooldown",
+                   next_auto_attempt_at>now() as "retryBlocked"
+              from plm_mold_sales_sync_control where control_key=? for update
+            """,SYNC_JOB_LEASE.toMillis(),AUTO_SYNC_INTERVAL.toMillis(),CRM_SYNC_CONTROL_KEY);
+        if("running".equals(state.get("status"))){
+            if(!Boolean.TRUE.equals(state.get("staleJob")))return new SyncStart(syncJob(state),false);
+            jdbc.update("""
+                update plm_mold_sales_sync_control set job_status='failed',job_started_at=null,
+                       job_message='上次 CRM 更新任务中断，原数据保留',job_result=null,
+                       next_auto_attempt_at=now()+(? * interval '1 millisecond'),updated_at=now()
+                 where control_key=? and job_id=?::uuid and job_status='running'
+                """,AUTO_SYNC_RETRY_DELAY.toMillis(),CRM_SYNC_CONTROL_KEY,state.get("id"));
+            state=jdbc.queryForMap("""
+                select job_id::text as id,job_status as status,job_kind as kind,job_started_at,
+                       job_message as message,job_result::text as result,
+                       last_successful_sync_at::text as "lastSuccessfulSyncAt",
+                       false as "staleJob",false as "withinCooldown",
+                       next_auto_attempt_at>now() as "retryBlocked"
+                  from plm_mold_sales_sync_control where control_key=? for update
+                """,CRM_SYNC_CONTROL_KEY);
+        }
+        if(automatic&&Boolean.TRUE.equals(state.get("withinCooldown")))
+            return new SyncStart(skippedSync(state,"24 小时内已有成功的 CRM 更新"),false);
+        if(automatic&&Boolean.TRUE.equals(state.get("retryBlocked")))
+            return new SyncStart(skippedSync(state,"上次 CRM 更新未成功，请稍后重试或手动更新"),false);
+        String id=UUID.randomUUID().toString();
+        jdbc.update("""
+            update plm_mold_sales_sync_control set job_id=?::uuid,job_kind='crm',job_status='running',
+                   job_started_at=now(),job_message='正在读取 CRM 有效订单与历史明细',job_result=null,
+                   next_auto_attempt_at=now()+(? * interval '1 millisecond'),updated_at=now()
+             where control_key=?
+            """,id,AUTO_SYNC_RETRY_DELAY.toMillis(),CRM_SYNC_CONTROL_KEY);
+        return new SyncStart(Map.of("id",id,"status","running","kind","crm","message","正在读取 CRM 有效订单与历史明细"),true);
+    }
+    private Map<String,Object> skippedSync(Map<String,Object> state,String message){
+        var result=new LinkedHashMap<String,Object>();result.put("status","skipped");result.put("kind","crm");result.put("message",message);
+        if(state.get("lastSuccessfulSyncAt")!=null)result.put("lastSuccessfulSyncAt",state.get("lastSuccessfulSyncAt"));return result;
+    }
+    private void finishSync(String id,Map<String,Object> imported,Exception failure){
+        boolean successful=failure==null;String message=successful?"CRM 订单已更新":"更新未完成，原数据保留。请核对服务器连接或来源数据后重试。";
+        var completed=new LinkedHashMap<String,Object>();completed.put("id",id);completed.put("status",successful?"completed":"failed");completed.put("kind","crm");completed.put("message",message);
+        if(successful)completed.put("result",imported);
+        String result=successful?encode(imported):null;
+        jdbc.update("""
+            update plm_mold_sales_sync_control set job_status=?,job_started_at=null,job_message=?,job_result=?::jsonb,
+                   last_successful_sync_at=case when ? then now() else last_successful_sync_at end,
+                   next_auto_attempt_at=case when ? then null else now()+(? * interval '1 millisecond') end,
+                   updated_at=now()
+             where control_key=? and job_id=?::uuid
+            """,successful?"completed":"failed",message,result,successful,successful,AUTO_SYNC_RETRY_DELAY.toMillis(),CRM_SYNC_CONTROL_KEY,id);
+        if(Objects.equals(job.get("id"),id))job=completed;
+    }
+    private Map<String,Object> currentJob(){
+        if(("archive".equals(job.get("kind"))||"historyReview".equals(job.get("kind")))&&job.containsKey("status"))return job;
+        recoverStaleSyncJob();var rows=jdbc.queryForList("""
+            select job_id::text as id,job_status as status,job_kind as kind,job_message as message,
+                   job_result::text as result,last_successful_sync_at::text as "lastSuccessfulSyncAt"
+              from plm_mold_sales_sync_control where control_key=?
+            """,CRM_SYNC_CONTROL_KEY);
+        return rows.isEmpty()?Map.of("status","idle"):syncJob(rows.get(0));
+    }
+    private void recoverStaleSyncJob(){
+        jdbc.update("""
+            update plm_mold_sales_sync_control set job_status='failed',job_started_at=null,
+                   job_message='上次 CRM 更新任务中断，原数据保留',job_result=null,
+                   next_auto_attempt_at=now()+(? * interval '1 millisecond'),updated_at=now()
+             where control_key=? and job_status='running'
+               and job_started_at<now()-(? * interval '1 millisecond')
+            """,AUTO_SYNC_RETRY_DELAY.toMillis(),CRM_SYNC_CONTROL_KEY,SYNC_JOB_LEASE.toMillis());
+    }
+    private Map<String,Object> syncJob(Map<String,Object> state){
+        var result=new LinkedHashMap<String,Object>();result.put("status",state.get("status"));
+        if(state.get("id")!=null)result.put("id",state.get("id"));
+        if(state.get("kind")!=null)result.put("kind",state.get("kind"));
+        if(state.get("message")!=null)result.put("message",state.get("message"));
+        if(state.get("lastSuccessfulSyncAt")!=null)result.put("lastSuccessfulSyncAt",state.get("lastSuccessfulSyncAt"));
+        if(state.get("result")!=null&&!text(state.get("result")).isBlank())result.put("result",node(state.get("result")));
+        return result;
+    }
+    public Map<String,Object> job(){read();access.requirePermission("sales-archive:manage");return currentJob();}
     private Map<String,Object> fetchAndImport(CurrentUser actor)throws Exception{
         Path folder=Path.of(root).toAbsolutePath().normalize();Files.createDirectories(folder.resolve("snapshots"));
         var args=new ArrayList<>(List.of("python3",Path.of(exporter).toAbsolutePath().toString(),"--output",folder.resolve("snapshots").toString(),"--host",sshHost));
@@ -112,11 +222,15 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
                 audit.logRequired(OperationLogCreateCommand.builder().action("MOLD_SALES_RECALCULATE").businessType("MOLD_SALES").businessId(prior.get("snapshot_id").toString()).detailJson(encode(Map.of("sourceHash",hash,"previousCosts",node(prior.get("costs")),"costs",costs,"ordersUnchanged",true))).build(),actor);
                 return Map.of("snapshotId",prior.get("snapshot_id"),"alreadyImported",true,"costsChanged",true);
             }
-            var profiles=finishedProfiles();UUID id=duplicate.isEmpty()?UUID.randomUUID():(UUID)duplicate.get(0).get("snapshot_id");long seen=0,stored=0;JsonNode header=null,footer=null;var counts=new TreeMap<String,BigDecimal>();var rows=new ArrayList<Map<String,Object>>();
+            var profiles=finishedProfiles();UUID id=duplicate.isEmpty()?UUID.randomUUID():(UUID)duplicate.get(0).get("snapshot_id");long seen=0,stored=0;JsonNode header=null,footer=null;var counts=new TreeMap<String,BigDecimal>();var rows=new ArrayList<Map<String,Object>>();var partnerSkuMappings=new HashMap<String,Optional<Map<String,Object>>>();var knownPartnerSkus=new HashMap<String,Boolean>();boolean partnerFactAvailable=partnerSalesFactTableExists();
             try(var stream=new BufferedReader(new InputStreamReader(new GZIPInputStream(Files.newInputStream(source)),java.nio.charset.StandardCharsets.UTF_8))){
                 String line;while((line=stream.readLine())!=null){var r=json.readTree(line);String kind=r.path("kind").asText();
-                    if(kind.equals("header")){require(header==null&&seen==0,"来源头重复");header=r;require(r.path("format").asInt()==1&&r.path("organizations").asInt()==1&&!r.path("organization").asText().isBlank(),"来源组织或格式无效");if(duplicate.isEmpty())jdbc.update("insert into plm_mold_sales_snapshot(snapshot_id,source_hash,source_file,organization_id,captured_at,row_count,costs,source_summary,created_by) values(?,?,?,?,?,?,?::jsonb,'{}',?)",id,hash,source.getFileName().toString(),r.path("organization").asText(),OffsetDateTime.parse(r.path("capturedAt").asText()),r.path("rows").asLong(),encode(costs),actor.username());jdbc.execute("delete from plm_mold_sales_line");}
-                    else if(kind.equals("line")){require(header!=null&&footer==null,"来源顺序错误");var businessDate=LocalDate.parse(r.path("businessDate").asText());require("2025-01-01".equals(header.path("periodStart").asText())&&!LocalDate.parse(header.path("periodEnd").asText()).isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))&&!businessDate.isBefore(LocalDate.of(2025,1,1))&&!businessDate.isAfter(LocalDate.parse(header.path("periodEnd").asText())),"订单业务日期不在本次统计范围");seen++;var fact=MoldSalesRules.identity(r,profiles);counts.merge(fact.eligibility(),fact.quantity(),BigDecimal::add);
+                    if(kind.equals("header")){require(header==null&&seen==0,"来源头重复");header=r;require(r.path("format").asInt()==1&&r.path("organizations").asInt()==1&&!r.path("organization").asText().isBlank(),"来源组织或格式无效");if(duplicate.isEmpty())jdbc.update("insert into plm_mold_sales_snapshot(snapshot_id,source_hash,source_file,organization_id,captured_at,row_count,costs,source_summary,created_by) values(?,?,?,?,?,?,?::jsonb,'{}',?)",id,hash,source.getFileName().toString(),r.path("organization").asText(),OffsetDateTime.parse(r.path("capturedAt").asText()),r.path("rows").asLong(),encode(costs),actor.username());jdbc.execute("delete from plm_mold_sales_line");if(partnerSalesFactTableExists())jdbc.execute("delete from plm_partner_sales_fact");}
+                    else if(kind.equals("line")){require(header!=null&&footer==null,"来源顺序错误");var businessDate=LocalDate.parse(r.path("businessDate").asText());require("2025-01-01".equals(header.path("periodStart").asText())&&!LocalDate.parse(header.path("periodEnd").asText()).isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))&&!businessDate.isBefore(LocalDate.of(2025,1,1))&&!businessDate.isAfter(LocalDate.parse(header.path("periodEnd").asText())),"订单业务日期不在本次统计范围");seen++;
+                        String crmSkuId=r.path("skuId").asText("").strip();boolean knownPartner=partnerFactAvailable&&!crmSkuId.isBlank()&&knownPartnerSkus.computeIfAbsent(crmSkuId,this::knownPartnerSku);
+                        var partnerMapping=!partnerFactAvailable||crmSkuId.isBlank()?Optional.<Map<String,Object>>empty():partnerSkuMappings.computeIfAbsent(crmSkuId,key->Optional.ofNullable(partnerSalesSkuMapping(key)));
+                        if(knownPartner||partnerMapping.isPresent()){if(partnerSalesOrderEligible(r))writePartnerSalesFact(id,r,businessDate,partnerSkuMappings);continue;}
+                        var fact=MoldSalesRules.identity(r,profiles);counts.merge(fact.eligibility(),fact.quantity(),BigDecimal::add);
                         if(fact.style()==null)continue;
                         rows.add(new LinkedHashMap<>(Map.ofEntries(Map.entry("source_id",r.path("id").asText()),Map.entry("order_id",r.path("orderId").asText()),Map.entry("order_no",r.path("orderNo").asText()),Map.entry("order_status",r.path("status").asText()),Map.entry("item_code",r.path("code").asText()),Map.entry("style_code",fact.style()),Map.entry("phone_code",fact.phone()),Map.entry("quantity",fact.quantity()),Map.entry("eligibility",fact.eligibility()),Map.entry("source_data",r))));stored++;
                         if(rows.size()>=1000){writeRows(id,rows);rows.clear();}
@@ -132,9 +246,67 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
         });
     }
     private void writeRows(UUID id,List<Map<String,Object>> rows){jdbc.update("insert into plm_mold_sales_line select x.source_id,?,x.order_id,x.order_no,x.order_status,x.item_code,x.style_code,x.phone_code,x.quantity,x.eligibility,x.source_data from jsonb_to_recordset(?::jsonb) as x(source_id text,order_id text,order_no text,order_status text,item_code text,style_code text,phone_code text,quantity numeric,eligibility text,source_data jsonb)",id,encode(rows));}
+    private void writePartnerSalesFact(UUID snapshotId,JsonNode row,LocalDate businessDate,Map<String,Optional<Map<String,Object>>> partnerSkuMappings){
+        String crmSkuId=row.path("skuId").asText("").strip();if(crmSkuId.isEmpty())return;
+        var mapping=partnerSkuMappings.computeIfAbsent(crmSkuId,key->Optional.ofNullable(partnerSalesSkuMapping(key)));
+        if(mapping.isEmpty())return;
+        var link=mapping.get();
+        if(Boolean.TRUE.equals(link.get("ambiguous")))return;
+        String phone=row.path("phoneCode").asText("").strip();
+        String mappedPhone=text(link.get("mapped_phone_code"));
+        if(!phone.matches("[0-9]{4}"))phone=mappedPhone;if(!phone.matches("[0-9]{4}"))return;
+        if(mappedPhone.matches("[0-9]{4}")&&!mappedPhone.equals(phone))return;
+        String color=text(link.get("color_code"));if(!color.matches("[0-9]{2}"))color="";
+        String supplierColor="";
+        String supplierCode=text(link.get("supplier_code"));
+        if("SUPPLIER_PRIVATE".equals(link.get("color_code_source"))&&color.matches("[0-9]{2}")&&supplierCode.matches("[A-Za-z0-9_-]{1,32}"))supplierColor=supplierCode+":"+
+            (!text(link.get("supplier_color_id")).isBlank()?text(link.get("supplier_color_id")):color);
+        if(supplierColor.length()>128)supplierColor="";
+        jdbc.update("""
+            insert into plm_partner_sales_fact(source_id,snapshot_id,partner_id,partner_spec_id,sku_source_id,
+                order_id,order_no,order_status,company,business_date,item_code,product_name,model_code,color_code,color_name,
+                supplier_color_key,quantity,source_data)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)
+            """,row.path("id").asText(),snapshotId,link.get("partner_id"),link.get("partner_spec_id"),crmSkuId,
+            row.path("orderId").asText(),row.path("orderNo").asText(""),row.path("status").asText(""),
+            row.path("company").asText(""),businessDate,row.path("code").asText(""),link.get("product_name"),phone,
+            color,link.get("color_name"),supplierColor,new BigDecimal(row.path("quantity").asText("0")),encode(row));
+    }
+    private boolean partnerSalesFactTableExists(){return Boolean.TRUE.equals(jdbc.queryForObject("select to_regclass('plm_partner_sales_fact') is not null",Boolean.class));}
+    private boolean knownPartnerSku(String crmSkuId){
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from plm_master_data_source where source_system='crm' and source_kind='product_sku' and source_id=? and object_type='partner')",Boolean.class,crmSkuId));
+    }
+    private Map<String,Object> partnerSalesSkuMapping(String crmSkuId){
+        var links=jdbc.queryForList("""
+            select partner.record_id as partner_id,spec.spec_id as partner_spec_id,source.source_id as sku_source_id,
+                   source.phone_model_id,phone.code_value as mapped_phone_code,source.source_data->>'colorCode' as color_code,
+                   coalesce(source.source_data->>'colorCodeSource','') as color_code_source,
+                   coalesce(source.source_data->>'supplierColorId','') as supplier_color_id,
+                   coalesce(source.source_data->>'colorNameZh',source.source_data->>'colorName','') as color_name,
+                   coalesce(partner.supplier_code,'') as supplier_code,partner.name as product_name
+              from plm_master_data_source source
+              join plm_partner_spec spec on spec.spec_id=source.partner_spec_id and spec.deleted_flag=0
+              join plm_partner_record partner on partner.record_id=source.object_id and partner.kind='product' and partner.deleted_flag=0
+              left join plm_phone_model_member member on member.id=source.phone_model_id
+              left join plm_code_item phone on phone.code_item_id=member.code_item_id and phone.code_type='phone_model'
+             where source.source_system='crm' and source.source_kind='product_sku' and source.source_id=?
+               and source.object_type='partner' and source.partner_spec_id is not null
+               and source.source_status is distinct from 'inactive'
+            """,crmSkuId);
+        if(links.size()==1)return links.get(0);
+        if(links.size()>1)return Map.of("ambiguous",true);
+        return null;
+    }
+    private static boolean partnerSalesOrderEligible(JsonNode row){
+        JsonNode deleted=row.path("deleted");if(deleted.asBoolean(false)||deleted.asInt(0)!=0)return false;
+        String status=row.path("status").asText("").strip().toLowerCase(Locale.ROOT);
+        if(status.contains("cancel")||status.contains("取消")||status.contains("作废"))return false;
+        try{BigDecimal quantity=new BigDecimal(row.path("quantity").asText());return quantity.signum()>0&&quantity.stripTrailingZeros().scale()<=0;}
+        catch(NumberFormatException invalid){return false;}
+    }
     private static void validateCosts(JsonNode data){require(data.path("rows").isArray()&&!data.path("sourceSha256").asText().isBlank(),"缺少成本依据");Set<String> styles=new HashSet<>();for(var r:data.path("rows")){require(r.path("styleCode").asText().matches("[A-Z]{2}")&&styles.add(r.path("styleCode").asText()),"成本款式代码无效或重复");BigDecimal sum=BigDecimal.ZERO;for(String k:List.of("moldManufacturing","freight","customs","fuel")){var n=new BigDecimal(r.path(k).asText());require(n.signum()>=0,"成本不能为负数");sum=sum.add(n);}require(sum.compareTo(new BigDecimal(r.path("landedTotal").asText()))==0,"成本分项合计不一致");require("CNY".equals(r.path("currency").asText()),"成本币种须保留原表人民币");require(new BigDecimal(r.path("referenceSellingPrice").asText()).signum()>=0&&new BigDecimal(r.path("referenceUnitProductionCost").asText()).signum()>=0,"参考售价及生产成本不能为负数");}}
 
-    private Set<String> finishedProfiles(){
+    Set<String> finishedProfiles(){
         return new HashSet<>(jdbc.queryForList("select distinct substring(sku.finished_product_code,2,6) from plm_product sku left join plm_product parent on parent.product_id=sku.parent_product_id and parent.deleted_flag=0 left join plm_product line on line.product_id=case when parent.product_type='product_line' then parent.product_id else parent.parent_product_id end and line.product_type='product_line' and line.deleted_flag=0 where sku.deleted_flag=0 and "+com.yuewei.plm.module.moldreference.PhoneProductEvidence.historicalSkuSql("sku")+" and sku.finished_product_code ~ '^N[A-Z]{2}[0-9]{8}[A-Z0-9]{2}$' and substring(sku.finished_product_code,2,2)=line.product_specific_code",String.class));
     }
     private List<Map<String,Object>> groups(MoldSalesReconciliation review){
@@ -263,7 +435,11 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> page(int page,int size,String keyword,String filter,Long productLineId,Long itemId,String view,Long brandId,List<Long> productLineIds,List<String> productKeys,String sort){
-        checkSort(sort);var data=salesData(view);catalog().enrich(records(data.get("content")));return pageResult(data,page,size,keyword,filter,productLineId,itemId,view,brandId,productLineIds,productKeys,sort);
+        return page(page,size,keyword,filter,productLineId,itemId,view,brandId,productLineIds,productKeys,sort,null,null);
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> page(int page,int size,String keyword,String filter,Long productLineId,Long itemId,String view,Long brandId,List<Long> productLineIds,List<String> productKeys,String sort,String startDate,String endDate){
+        checkSort(sort);var sales=salesData(view,null);catalog().enrich(records(sales.data().get("content")));if(view.equals("sales"))applySalesPeriod(sales,startDate,endDate);return pageResult(sales.data(),page,size,keyword,filter,productLineId,itemId,view,brandId,productLineIds,productKeys,sort);
     }
     private Map<String,Object> pageResult(Map<String,Object> data,int page,int size,String keyword,String filter,Long productLineId,Long itemId,String view,Long brandId,List<Long> productLineIds,List<String> productKeys,String sort){
         checkPage(page,size,filter,view);
@@ -275,6 +451,44 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
             MoldSalesMatrixProjection.matches(g,keyword,filter)).toList());MoldSalesRules.sortRows(list,sort,view.equals("production"));
         data.put("totalSalesQuantity",Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected"))?list.stream().map(g->decimal(g.get("salesQuantity"))).filter(Objects::nonNull).reduce(BigDecimal.ZERO,BigDecimal::add):null);
         data.put("totalOrderQuantity",data.get("totalSalesQuantity"));if(Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected")))data.put("sourceBreakdown",sourceTotals(list));data.put("historyReviewRows",list.stream().mapToLong(r->number(r.get("historyReviewRows"))).sum());return paginate(data,list,page,size);
+    }
+    private record DateRange(LocalDate start,LocalDate end) {}
+    private static DateRange dateRange(String start,String end){
+        LocalDate from=null,to=null;
+        try{if(start!=null&&!start.isBlank())from=LocalDate.parse(start.trim());if(end!=null&&!end.isBlank())to=LocalDate.parse(end.trim());}
+        catch(DateTimeException failure){throw new BusinessException(40001,"订单业务日期格式无效");}
+        require(from==null||to==null||!from.isAfter(to),"开始日期不能晚于结束日期");return new DateRange(from,to);
+    }
+    private static String datePredicate(String column,DateRange range,List<Object> args){
+        var parts=new ArrayList<String>();if(range.start()!=null){parts.add(column+" >= ?");args.add(range.start());}if(range.end()!=null){parts.add(column+" <= ?");args.add(range.end());}return parts.isEmpty()?"":" and "+String.join(" and ",parts);
+    }
+    private void applySalesPeriod(SalesResult sales,String startDate,String endDate){
+        var range=dateRange(startDate,endDate);if(range.start()==null&&range.end()==null)return;
+        var data=sales.data();var groups=records(data.get("content"));var profiles=finishedProfiles();BigDecimal total=BigDecimal.ZERO;
+        for(var group:groups){
+            // Keep the denominator used by the full-cycle cost and payback calculations
+            // visible when the displayed sales quantity is narrowed to a date range.
+            group.put("fullCycleSalesQuantity",group.get("salesQuantity"));
+            var summary=periodAggregate(group,sales.historical(),profiles,range);BigDecimal quantity=decimal(summary.get("quantity"));
+            group.put("salesQuantity",quantity);group.put("sourceBreakdown",Map.of("eccount",summary.get("eccount"),"crm",summary.get("crm")));
+            var delivery=new LinkedHashMap<String,Object>();delivery.put("pendingQuantity",summary.get("pending"));delivery.put("partialOrderQuantity",summary.get("partial"));delivery.put("historyDeliveryUnknown",decimal(summary.get("eccount")).signum()>0);group.put("delivery",delivery);
+            total=total.add(quantity);
+        }
+        data.put("totalSalesQuantity",Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected"))?total:null);data.put("totalOrderQuantity",data.get("totalSalesQuantity"));if(Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected")))data.put("sourceBreakdown",sourceTotals(groups));
+        data.put("periodStart",range.start()==null?"":range.start().toString());data.put("periodEnd",range.end()==null?"":range.end().toString());
+    }
+    private Map<String,Object> periodAggregate(Map<String,Object> group,MoldSalesHistoricalProjection historical,Set<String> profiles,DateRange range){
+        String sourceGroupKey=text(group.get("sourceGroupKey"));
+        if(sourceGroupKey.startsWith("history:")){
+            var sources=historical.sourceTotalsInRange(sourceGroupKey,range.start(),range.end());BigDecimal quantity=sources.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add);
+            return Map.of("quantity",quantity,"eccount",sources.getOrDefault("eccount",BigDecimal.ZERO),"crm",sources.getOrDefault("crm",BigDecimal.ZERO),"pending",BigDecimal.ZERO,"partial",BigDecimal.ZERO);
+        }
+        var args=new ArrayList<Object>();var phoneCodes=strings(group.get("phoneCodes"));String direct;
+        if(phoneCodes.isEmpty())direct="false";else{direct="f.style_code=? and f.phone_code in ("+String.join(",",Collections.nCopies(phoneCodes.size(),"?"))+")";args.add(group.get("styleCode"));args.addAll(phoneCodes);}
+        var attributed=historical.attributedSql(MoldSalesHistoricalProjection.groupKey(group),args);
+        String scope="((("+direct+") and "+MoldSalesHistoricalProjection.PHYSICAL_FACT.replace("plm_mold_sales_fact.source_id","f.source_id")+") or ("+attributed+"))";
+        String sql="select coalesce(sum(f.quantity),0) quantity,coalesce(sum(f.quantity) filter(where f.source_kind='eccount'),0) eccount,coalesce(sum(f.quantity) filter(where f.source_kind='crm'),0) crm,coalesce(sum(f.quantity) filter(where f.source_kind='crm' and "+MoldSalesRules.pendingDeliverySql()+"),0) pending,coalesce(sum(f.quantity) filter(where f.source_kind='crm' and "+MoldSalesRules.partialDeliverySql()+"),0) partial from plm_mold_sales_fact f where "+MoldSalesRules.factEligibleSql(profiles)+" and "+scope+datePredicate("f.business_date",range,args);
+        return jdbc.queryForMap(sql,args.toArray());
     }
     private static void checkSort(String sort){require(Set.of("phoneCodeDesc","openedDateDesc","quantityDesc").contains(sort),"排序方式无效");}
     private static void checkPage(int page,int size,String filter,String view){
@@ -304,10 +518,14 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
     }
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> matrix(int page,int size,String keyword,String filter,Long brandId,List<Long> productLineIds,String view,List<String> productKeys,String sort,String sortProductKey,String sortDirection){
+        return matrix(page,size,keyword,filter,brandId,productLineIds,view,productKeys,sort,sortProductKey,sortDirection,null,null);
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> matrix(int page,int size,String keyword,String filter,Long brandId,List<Long> productLineIds,String view,List<String> productKeys,String sort,String sortProductKey,String sortDirection,String startDate,String endDate){
         checkSort(sort);checkPage(page,size,filter,view);
         require("asc".equals(sortDirection)||"desc".equals(sortDirection),"排序方向无效");
         boolean ascending="asc".equals(sortDirection);
-        var data=salesData(view);var catalog=catalog();var groups=records(data.get("content"));catalog.enrich(groups);
+        var sales=salesData(view,null);if(view.equals("sales"))applySalesPeriod(sales,startDate,endDate);var data=sales.data();var catalog=catalog();var groups=records(data.get("content"));catalog.enrich(groups);
         var selected=MoldSalesMatrixProjection.selectedProducts(catalog.productsIncluding(groups),productLineIds,productKeys);
         require(sortProductKey==null||selected.containsKey(sortProductKey),"排序产品不在已选产品中");
         boolean connected=Boolean.TRUE.equals(((Map<?,?>)data.get("status")).get("connected"));
@@ -335,6 +553,25 @@ public Map<String,Object> historyReviewDetail(String style,String phone,String s
         if(key.startsWith("item:")){try{return detail(Long.parseLong(key.substring(5)),page,size,view);}catch(NumberFormatException invalid){throw new BusinessException(40001,"模具档案标识无效");}}
         var data=salesData(view,key);var all=records(data.data().get("content"));var group=all.stream().filter(g->key.equals(g.get("sourceGroupKey"))).findFirst().orElseThrow(()->new BusinessException(40103,"历史销量组不存在或未获授权"));catalog().enrich(List.of(group));
         var result=data.historical().orders(key,page,size);result.put("group",group);result.put("status",data.data().get("status"));result.put("phoneSales",List.of(Map.of("phoneCode",strings(group.get("phoneCodes")).iterator().next(),"modelName",String.join(" / ",strings(group.get("modelNames"))),"quantity",group.get("salesQuantity"))));return result;
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> detail(long itemId,int page,int size,String view,String startDate,String endDate){
+        read();require(Set.of("sales","production").contains(view),"统计视图无效");access.requireItem(itemId);require(page>0&&size>0&&size<=100,"分页参数无效");
+        var data=salesData(view,"item:"+itemId);var group=records(data.data().get("content")).get(0);var historical=data.historical();var profiles=finishedProfiles();var eligible=MoldSalesRules.factEligibilitySql(profiles);var args=new ArrayList<Object>();String direct=where(group,args);if(direct.equals("false"))args.clear();else direct=direct.replace("style_code", "f.style_code").replace("phone_code", "f.phone_code");String attributed=historical.attributedSql(MoldSalesHistoricalProjection.groupKey(group),args);var range=view.equals("sales")?dateRange(startDate,endDate):new DateRange(null,null);String scope="((("+direct+") and "+MoldSalesHistoricalProjection.PHYSICAL_FACT.replace("plm_mold_sales_fact.source_id","f.source_id")+") or ("+attributed+"))"+datePredicate("f.business_date",range,args);
+        long total=jdbc.queryForObject("select count(*) from plm_mold_sales_fact f where "+eligible+" and "+scope,Long.class,args.toArray());args.add(size);args.add((page-1)*size);
+        String fields="f.source_id as \"sourceId\",f.order_id as \"orderId\",f.order_no as \"orderNo\",f.order_status as \"orderStatus\",f.item_code as \"itemCode\",f.phone_code as \"phoneCode\",f.quantity,"+MoldSalesRules.factEligibilitySql(profiles)+" as eligibility,coalesce(f.source_data->>'name','') as name,coalesce(f.source_data->>'spec','') as specification,coalesce(f.source_data->'raw'->>'product','') as \"originalProductName\",f.source_data->>'date' as date,f.source_data->>'orderDate' as \"orderDate\",f.source_kind as source,case when f.source_kind='eccount' then '数据来自 eccount' else '数据来自 crm' end as \"sourceLabel\",f.company,f.unit,f.source_file as \"sourceFile\",f.source_sheet as \"sourceSheet\",f.source_row as \"sourceRow\",f.business_date as \"businessDate\"";
+        var orders=jdbc.queryForList("select "+fields+" from plm_mold_sales_fact f where "+eligible+" and "+scope+" order by f.business_date desc nulls last,f.order_no,f.source_id limit ? offset ?",args.toArray());var summaryArgs=new ArrayList<>(args.subList(0,args.size()-2));var phoneSales=jdbc.queryForList("select f.phone_code as \"phoneCode\",sum(f.quantity) quantity from plm_mold_sales_fact f where "+eligible+" and "+scope+" group by f.phone_code order by f.phone_code",summaryArgs.toArray());
+        for(var phone:phoneSales){var names=jdbc.queryForList("select code_name from plm_code_item where code_type='phone_model' and code_value=? and deleted_flag=0 order by code_item_id",String.class,phone.get("phoneCode"));phone.put("modelName",names.isEmpty()?"编码 "+phone.get("phoneCode"):names.get(0));for(var alias:(List<JsonNode>)group.getOrDefault("salesAliases",List.of()))if(alias.path("phoneCode").asText().equals(phone.get("phoneCode"))){phone.put("originalModelName",phone.get("modelName"));phone.put("modelName",alias.path("targetBasis").path("modelName").asText());phone.put("historicalAlias",true);phone.put("targetPhoneCode",alias.path("targetBasis").path("phoneCode").asText());phone.put("associationReason",alias.path("reason").asText("历史订单已核实，按目标档案统计；原始订单编码保留"));}}
+        var shown=new LinkedHashMap<>(group);if(view.equals("sales")&&(range.start()!=null||range.end()!=null)){shown.put("fullCycleSalesQuantity",group.get("salesQuantity"));var summary=periodAggregate(group,historical,profiles,range);shown.put("salesQuantity",summary.get("quantity"));shown.put("sourceBreakdown",Map.of("eccount",summary.get("eccount"),"crm",summary.get("crm")));}
+        return Map.of("phoneSales",phoneSales,"group",shown,"orders",orders,"totalElements",total,"page",page,"size",size,"status",data.data().get("status"));
+    }
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> sourceDetail(String key,int page,int size,String view,String startDate,String endDate){
+        read();checkView(view);require(key!=null&&key.matches("[A-Za-z0-9:-]{1,200}")&&page>0&&size>0&&size<=100,"历史销量组或分页无效");
+        if(key.startsWith("item:")){try{return detail(Long.parseLong(key.substring(5)),page,size,view,startDate,endDate);}catch(NumberFormatException invalid){throw new BusinessException(40001,"模具档案标识无效");}}
+        var data=salesData(view,key);var groups=records(data.data().get("content"));var group=groups.stream().filter(row->key.equals(row.get("sourceGroupKey"))).findFirst().orElseThrow(()->new BusinessException(40103,"历史销量组不存在或未获授权"));catalog().enrich(List.of(group));var range=view.equals("sales")?dateRange(startDate,endDate):new DateRange(null,null);var result=data.historical().orders(key,page,size,range.start(),range.end());var shown=new LinkedHashMap<>(group);
+        if(view.equals("sales")&&(range.start()!=null||range.end()!=null)){shown.put("fullCycleSalesQuantity",group.get("salesQuantity"));var sources=data.historical().sourceTotalsInRange(key,range.start(),range.end());shown.put("salesQuantity",sources.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add));shown.put("sourceBreakdown",sources);}
+        result.put("group",shown);result.put("status",data.data().get("status"));result.put("phoneSales",List.of(Map.of("phoneCode",strings(group.get("phoneCodes")).iterator().next(),"modelName",String.join(" / ",strings(group.get("modelNames"))),"quantity",shown.get("salesQuantity"))));return result;
     }
     public List<Map<String,Object>> history(){read();access.requireUnscoped("finance:read");access.requirePermission("sales-archive:manage");return jdbc.queryForList("select snapshot_id as \"id\",captured_at as \"capturedAt\",row_count as \"sourceRows\",source_hash as \"sourceHash\",costs::text from plm_mold_sales_snapshot order by created_at desc limit 20").stream().peek(r->r.put("costs",node(r.get("costs")))).toList();}
     /** Three batch reads for the unresolved list; source IDs are evidence, never a fuzzy match. */

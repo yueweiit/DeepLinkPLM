@@ -138,7 +138,10 @@ public class PartnerCatalogTemplateService {
                     var group=groups.stream().filter(item->groupId.equals(text(item.get("id")))).findFirst().orElse(Map.of());
                     options=maps(group.get("options"));
                 }
-                require(!options.isEmpty(),"选择字段缺少编码组选项："+text(field.get("name")));
+                String source=text(field.getOrDefault("source",field.get("valueSource"))).toUpperCase(Locale.ROOT);
+                boolean dynamicField=Set.of("BRAND","MODEL").contains(role)
+                        || Set.of("PHONE_BRAND","PHONE_MODEL","PHONE_MODEL_CODE").contains(source);
+                require(dynamicField||!options.isEmpty(),"选择字段缺少编码组选项："+text(field.get("name")));
                 var normalizedOptions=new ArrayList<Map<String,Object>>();var optionIds=new HashSet<String>();var optionCodes=new HashSet<String>();
                 for(var rawOption:options) {
                     var option=new LinkedHashMap<>(rawOption);

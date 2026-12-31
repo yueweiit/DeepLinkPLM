@@ -33,4 +33,9 @@ final class PartnerCatalogSampleRules {
   for(String field:List.of("catalogStyleId","supplierCode","supplierItemCode","configKey","material","configuration"))basis.put(field,snapshot.get(field));
   basis.put("phoneModelId",pair.get("phoneModelId"));basis.put("colorId",pair.get("colorId"));return PartnerQualityRules.digest(json,basis);
  }
+ static String modelRangeQualityBasis(com.fasterxml.jackson.databind.ObjectMapper json,Map<String,Object> snapshot,Map<String,Object> pair){
+  var basis=new LinkedHashMap<String,Object>();
+  for(String field:List.of("catalogStyleId","supplierCode","supplierItemCode","configKey","material","configuration"))basis.put(field,snapshot.get(field));
+  basis.put("colorId",pair.get("colorId"));return PartnerQualityRules.digest(json,basis);
+ }
 }

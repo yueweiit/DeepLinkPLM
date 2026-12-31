@@ -9,12 +9,13 @@ import {listedCatalogPage,operationTarget,crmListingCapabilities,crmListingSync}
 import {partnerError} from '@/utils/partnerError'
 import type {ListedCatalogRow,CrmListingCapabilities,CrmListingSync} from '@/types/partnerLifecycle'
 import CrmListingPushDialog from './CrmListingPushDialog.vue'
+import CatalogModelSupplementDialog from './CatalogModelSupplementDialog.vue'
 import PartnerPhoto from '../PartnerPhoto.vue'
 import PhoneModelSummary from '../PhoneModelSummary.vue'
 import {catalogPhoneSummary} from '../catalog/catalogPresentation'
 const route=useRoute(),router=useRouter(),status=ref<'listed'|'pending'|'unlisted'|'all'>('listed'),keyword=ref(''),page=ref(1),total=ref(0),rows=ref<ListedCatalogRow[]>([]),loading=ref(false),error=ref('')
 const labels={listed:'已上架',pending:'待上架',unlisted:'已下架',all:'全部'} as const
-const selected=ref<number[]>([]),pushRows=ref<ListedCatalogRow[]>([]),readonlySync=ref(false),capabilities=ref<CrmListingCapabilities>(),syncs=ref<Record<number,CrmListingSync>>({}),syncError=ref(''),mobileFiltersOpen=ref(false)
+const selected=ref<number[]>([]),pushRows=ref<ListedCatalogRow[]>([]),supplementRow=ref<ListedCatalogRow>(),readonlySync=ref(false),capabilities=ref<CrmListingCapabilities>(),syncs=ref<Record<number,CrmListingSync>>({}),syncError=ref(''),mobileFiltersOpen=ref(false)
 const selectableRows=computed(()=>rows.value.filter(row=>!!row.listingId&&!row.legacyProduct))
 const allPageSelected=computed(()=>selectableRows.value.length>0&&selectableRows.value.every(row=>selected.value.includes(row.listingId!)))
 function selectPage(value:boolean){selected.value=value?selectableRows.value.slice(0,20).map(row=>row.listingId!):[]}
@@ -27,6 +28,8 @@ async function loadCrm(serial:number){
 }
 function push(){readonlySync.value=false;pushRows.value=rows.value.filter(row=>row.listingId&&selected.value.includes(row.listingId))}
 function addSkus(row:ListedCatalogRow){readonlySync.value=false;pushRows.value=[row]}
+function supplement(row:ListedCatalogRow){supplementRow.value=row}
+function supplementSaved(row:ListedCatalogRow){supplementRow.value=undefined;pushRows.value=[row];void load()}
 function showSync(row:ListedCatalogRow){readonlySync.value=true;pushRows.value=[row]}
 function selectRow(row:ListedCatalogRow,value:string|number|boolean){if(row.listingId)selected.value=value?[...selected.value,row.listingId]:selected.value.filter(id=>id!==row.listingId)}
 let generation=0
@@ -59,12 +62,13 @@ const phoneCount=(row:ListedCatalogRow)=>new Set((row.phones||[]).map(phone=>'ph
     <div class="listed-color"><span class="field-label">{{uiText('颜色')}}</span>{{row.color||uiText('见经营规格')}}</div>
     <div class="listed-status"><el-tag :type="row.status==='listed'?'success':row.status==='unlisted'?'info':'warning'">{{state(row)}}</el-tag><small v-if="row.listingId&&syncs[row.listingId]">{{syncLabels[syncs[row.listingId].status]}}</small><small v-if="row.integrationStatus==='not_connected'&&capabilities&&(!capabilities.enabled||!capabilities.adapterReady)">{{uiText('未接通')}}</small></div>
     <div class="listed-channel"><span class="field-label">{{uiText('渠道')}}</span>{{row.channel||uiText('未记录')}}</div>
-    <div class="listed-actions"><el-button link type="primary" @click="open(row)">{{uiText('查看依据')}}</el-button><el-button v-if="row.listingId&&!row.legacyProduct" link type="primary" @click="showSync(row)">CRM 同步</el-button><el-button v-if="row.listingId&&!row.legacyProduct&&row.status==='listed'&&capabilities?.canSubmit" link type="primary" @click="addSkus(row)">追加上架 SKU</el-button></div>
+    <div class="listed-actions"><el-button link type="primary" @click="open(row)">{{uiText('查看依据')}}</el-button><el-button v-if="row.listingId&&!row.legacyProduct" link type="primary" @click="showSync(row)">CRM 同步</el-button><el-button v-if="row.listingId&&!row.legacyProduct&&row.status==='listed'" link type="primary" @click="supplement(row)">补充型号</el-button><el-button v-if="row.listingId&&!row.legacyProduct&&row.status==='listed'&&capabilities?.canSubmit" link type="primary" @click="addSkus(row)">追加上架 SKU</el-button></div>
    </article>
    <el-empty v-if="!loading&&!rows.length" :description="status==='listed'?uiText('暂无已上架商品，准备记录可切到待上架查看'):uiText('当前范围暂无记录')"/>
   </div>
   <footer><span>{{uiText('共')}}{{total}}{{uiText('条')}}</span><el-pagination :current-page="page" :page-size="30" :total="total" :pager-count="5" layout="prev,pager,next" @current-change="router.replace({path:'/partner-listings',query:{...route.query,page:$event}})"/></footer>
   <CrmListingPushDialog v-if="pushRows.length" :rows="pushRows" :readonly="readonlySync" @close="pushRows=[]" @saved="load"/>
+  <CatalogModelSupplementDialog v-if="supplementRow" :row="supplementRow" @close="supplementRow=undefined" @saved="supplementSaved"/>
  </PageContainer>
 </template>
 <style scoped>

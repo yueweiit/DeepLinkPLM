@@ -55,17 +55,20 @@ final class PartnerDynamicSkuGenerator {
             String type = text(field.getOrDefault("type", "TEXT")).toUpperCase(Locale.ROOT);
             String value;
             if ("BRAND".equals(role) || "PHONE_BRAND".equals(source)) value = text(sku.get("phoneBrandName"));
-            else if ("MODEL".equals(role) || "PHONE_MODEL".equals(source))
+            else if (modelField(role, source))
                 value = "SELECT".equals(type) ? text(sku.get("phoneModelCode")) : text(sku.get("phoneModelName"));
-            else if ("COLOR".equals(role) || "COLOR".equals(source))
+            else if (colorField(role, source))
                 value = "SELECT".equals(type) ? text(sku.get("colorCode")) : text(sku.get("colorNameZh"));
             else value = fieldText(sku.get(id), "zh");
             if (Boolean.TRUE.equals(field.get("required"))) require(!value.isBlank(), "合作规格缺少必填字段 " + text(field.get("name")));
-            var option = selectOption(field, value, definition);
+            boolean dynamicSelect = "SELECT".equals(type) && dynamicField(role, source);
+            var option = dynamicSelect ? null : selectOption(field, value, definition);
             if ("SELECT".equalsIgnoreCase(text(field.get("type"))) && !value.isBlank()) {
-                require(option != null, "合作规格字段 " + text(field.get("name")) + " 缺少对应选项");
-                value = text(option.getOrDefault("id", option.get("code")));
-                require(!value.isBlank(), "合作规格字段 " + text(field.get("name")) + " 选项缺少稳定编号");
+                if (!dynamicSelect) {
+                    require(option != null, "合作规格字段 " + text(field.get("name")) + " 缺少对应选项");
+                    value = text(option.getOrDefault("id", option.get("code")));
+                    require(!value.isBlank(), "合作规格字段 " + text(field.get("name")) + " 选项缺少稳定编号");
+                }
             }
             if (!value.isBlank()) values.put(id, value);
             var label = new LinkedHashMap<String,String>();
@@ -77,11 +80,11 @@ final class PartnerDynamicSkuGenerator {
                 label.put("zh", text(sku.getOrDefault("phoneBrandNameZh", sku.get("phoneBrandName"))));
                 label.put("en", text(sku.get("phoneBrandNameEn")));
                 label.put("es", text(sku.get("phoneBrandNameEs")));
-            } else if ("MODEL".equals(role) || "PHONE_MODEL".equals(source)) {
+            } else if (modelField(role, source)) {
                 label.put("zh", text(sku.getOrDefault("phoneModelNameZh", sku.get("phoneModelName"))));
                 label.put("en", text(sku.get("phoneModelNameEn")));
                 label.put("es", text(sku.get("phoneModelNameEs")));
-            } else if ("COLOR".equals(role) || "COLOR".equals(source)) {
+            } else if (colorField(role, source)) {
                 label.put("zh", text(sku.get("colorNameZh")));
                 label.put("en", text(sku.get("colorNameEn")));
                 label.put("es", text(sku.get("colorNameEs")));
@@ -117,6 +120,22 @@ final class PartnerDynamicSkuGenerator {
                 .findFirst().orElse(null);
     }
 
+    private static boolean dynamicField(String role, String source) {
+        return brandField(role, source) || modelField(role, source) || colorField(role, source);
+    }
+
+    private static boolean brandField(String role, String source) {
+        return "BRAND".equals(role) || "PHONE_BRAND".equals(source);
+    }
+
+    private static boolean modelField(String role, String source) {
+        return "MODEL".equals(role) || Set.of("PHONE_MODEL", "PHONE_MODEL_CODE").contains(source);
+    }
+
+    private static boolean colorField(String role, String source) {
+        return "COLOR".equals(role) || Set.of("COLOR", "COLOR_CODE", "COLOR_ENCODING").contains(source);
+    }
+
     private static String fieldCode(Map<String,Object> template, String fieldId, Map<String,Object> sku) {
         var definition = map(template.get("definition"));
         var fields = maps(definition.get("fields"));
@@ -127,13 +146,13 @@ final class PartnerDynamicSkuGenerator {
         String source = text(field.getOrDefault("source", field.get("valueSource"))).toUpperCase(Locale.ROOT);
         String value;
         if ("BRAND".equals(role) || "PHONE_BRAND".equals(source)) value = text(sku.get("phoneBrandName"));
-        else if ("MODEL".equals(role) || "PHONE_MODEL".equals(source)) value = text(sku.get("phoneModelCode"));
-        else if ("COLOR".equals(role) || "COLOR".equals(source)) value = text(sku.get("colorCode"));
+        else if (modelField(role, source)) value = text(sku.get("phoneModelCode"));
+        else if (colorField(role, source)) value = text(sku.get("colorCode"));
         else {
             Object raw = sku.get(fieldId);
             value = raw instanceof Map<?,?> ? fieldText(raw, "zh") : text(raw);
         }
-        if ("SELECT".equalsIgnoreCase(text(field.get("type"))) && !value.isBlank()) {
+        if ("SELECT".equalsIgnoreCase(text(field.get("type"))) && !value.isBlank() && !dynamicField(role, source)) {
             var option = selectOption(field, value, definition);
             require(option != null, "编码字段 " + text(field.get("name")) + " 的选项不属于当前模板");
             return text(option.getOrDefault("code", option.get("id")));
